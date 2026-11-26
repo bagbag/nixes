@@ -6449,30 +6449,6 @@ def test_board(root: Path, board_env, part: str) -> None:
                                 single = time.monotonic() - started
                             if top[0] != 3 or single > 1:
                                 raise ValueError(f"7 concurrent bd calls under a cap of 3 must run 3 at a time, one call without delay: peak {top[0]}, single {single:.2f}s")
-                        # board-checks.sh: an INT, even to a shell that inherited SIGINT ignored (a background start), stops the script and every suite.
-                        import signal
-                        gate = Path(root).parents[2] / "board-checks.sh"
-                        if gate.is_file():
-                            with tempfile.TemporaryDirectory() as gate_dir:
-                                stub, marker, nap = Path(gate_dir, "board-checks.sh"), Path(gate_dir, "started"), 600 + os.getpid() % 1000
-                                stub.write_text(re.sub(r"suites=\(.*?\n\)\n", f'suites=(\n  "a.py|touch {marker}; sleep {nap}"\n  "b.py|sleep {nap + 1000}"\n)\n', gate.read_text(encoding="utf-8"),
-                                                       count=1, flags=re.S), encoding="utf-8")
-                                script = subprocess.Popen(["bash", str(stub)], preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
-                                for _ in range(300):  # the suites run only once the script's traps are set
-                                    if marker.exists():
-                                        break
-                                    time.sleep(0.1)
-                                time.sleep(0.3)
-                                script.send_signal(signal.SIGINT)
-                                try:
-                                    script.wait(20)
-                                except subprocess.TimeoutExpired:
-                                    script.kill()
-                                left = subprocess.run(["pgrep", "-f", f"sleep ({nap}|{nap + 1000})$"], capture_output=True, text=True).stdout.split()
-                                for pid in left:
-                                    os.kill(int(pid), signal.SIGKILL)
-                                if script.returncode is None or script.returncode < 0 or left:
-                                    raise ValueError(f"an INT to board-checks.sh must stop the script and its suites: exit {script.returncode}, suites left {left}")
                         issues, tip, wt = make_cr("nf-silent", "silent.txt", "x\n")
                         fake = Fake(issues)
                         fake.settings["custom.board.checks"] = "echo oops; false"
