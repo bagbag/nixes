@@ -49,7 +49,8 @@ findings or stops.
      lets you decide and list the two-way defaults in the hand-over
      (marking standing rules); raise every other choice as a question
      the affected part waits on, and continue unaffected parts.
-   - After each pass: run the item's gates, then commit and close its items
+   - After each pass: run the item's gates (targeted tests through
+     `agents board slot -- <command>`), then commit and close its items
      under [Change requests](../../shared/change-requests.md#change-requests)
      Items.
    Output: per pass: items, commit sha, gate lines; for a design, what each

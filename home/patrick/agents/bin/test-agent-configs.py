@@ -6374,7 +6374,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         if counter.read_text().count("run") != 2 or first != {("a.ts", "E1"): 1, ("b.ts", "E2"): 1} or any(r != first for r in results):
                             raise ValueError(f"the base run must happen once per (base commit, settings) however many hand-overs ask: {counter.read_text()!r} {results}")
                         # Machine-wide limits (nixes-ol927): a slot is an flock a dying holder frees, a waiter names the holders once, and a
-                        # check unit (tip check plus base check) takes one slot, so a one-slot limit cannot deadlock on its own base run.
+                        # check unit (tip check plus base check) takes one slot, so a pool that fits one check cannot deadlock on its own base run.
                         import threading
                         with tempfile.TemporaryDirectory() as limits_home, patch.dict(os.environ, {"XDG_STATE_HOME": limits_home}):
                             live, peak, lock = [0], [0], threading.Lock()
@@ -6413,7 +6413,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                                 late = threading.Thread(target=second)
                                 late.start()
                                 time.sleep(0.5)
-                                if "cr-holder" not in seen.getvalue() or seen.getvalue().count("waiting for a w slot") != 1:
+                                if "cr-holder" not in seen.getvalue() or seen.getvalue().count("waiting for 1 of 1 w units") != 1:
                                     raise ValueError(f"a waiting run must name the holders once: {seen.getvalue()!r}")
                             late.join(10)
                             if late.is_alive():
@@ -6421,13 +6421,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                             base_open = board_obj.settings["checks"]
                             board_obj.settings["checks"] = checks_cmd + "; :"
                             unit = []
-                            with patch.object(board, "CHECK_SLOTS", 1):
+                            with patch.object(board, "POOL_UNITS", board.CHECK_UNITS):
                                 runner = threading.Thread(target=lambda: unit.append(board.check_verdict(board_obj, dummy, Path(repo_root), Path(repo_root), base_tip_now)), daemon=True)
                                 runner.start()
                                 runner.join(60)
                             board_obj.settings["checks"] = base_open
                             if runner.is_alive() or not unit:
-                                raise ValueError("the base check must run inside its tip check's slot, not wait for a second one")
+                                raise ValueError("the base check must run inside its tip check's units, not wait for more")
                             # bd calls: a burst of cores + n concurrent calls runs at most BD_SLOTS at once; one call waits for nothing.
                             in_bd, top = [0], [0]
 
@@ -15501,6 +15501,64 @@ def test_dispatcher(root: Path) -> None:
 
 BOARD_RULES_SHARDS = 4  # the registered cases run in this many parts, side by side; "rest" runs the repros and the random sequences
 BOARD_RULES_PARTS = (*(f"cases-{shard}" for shard in range(BOARD_RULES_SHARDS)), "rest")
+
+
+@pytest.mark.board
+def test_board_test_pool(root: Path, board_env) -> None:
+    """The machine-wide test pool (nixes-fore1): 5 units, a full check takes 2 and any other run 1, so 2 checks and 1 run, or 5 runs, fit; a killed
+    holder frees its units; `board slot --` runs a command under one unit and passes its exit status through."""
+    import threading
+    board = board_env.board
+
+    def admitted(held: list[int], weight: int) -> bool:
+        """Whether a run of `weight` starts while holders of `held` weights hold their units: it waits, and a holder's release lets it in."""
+        started = threading.Event()
+
+        def run():
+            with board.slot("test", board.POOL_UNITS, None, weight):
+                started.set()
+
+        with contextlib.ExitStack() as holders:
+            for w in held:
+                holders.enter_context(board.slot("test", board.POOL_UNITS, "holder", w))
+            waiter = threading.Thread(target=run, daemon=True)
+            waiter.start()
+            entered = started.wait(0.5)
+            holders.close()
+            waiter.join(10)
+            if waiter.is_alive():
+                raise ValueError(f"a run of {weight} unit(s) must start once the holders {held} release")
+        return entered
+
+    for held, weight, fits in (([2, 2], 1, True), ([2, 2], 2, False), ([2, 2, 1], 1, False), ([2, 2, 1], 2, False), ([1] * 5, 1, False), ([1] * 4, 1, True),
+                               ([2, 1], 2, True), ([2, 1, 1], 2, False)):
+        if admitted(held, weight) != fits:
+            raise ValueError(f"a pool of {board.POOL_UNITS} with holders {held}: a run of {weight} must {'start' if fits else 'wait'}")
+    if (board.POOL_UNITS, board.CHECK_UNITS, board.RUN_UNITS) != (5, 2, 1):
+        raise ValueError("the pool is 5 units, a check 2, a run 1")
+    killer = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfiles = [open(f'{sys.argv[1]}/test.{i}', 'a+') for i in range(5)]\n"
+                               "[fcntl.flock(f, fcntl.LOCK_EX) for f in files]\nprint('held', flush=True)\ntime.sleep(60)",
+                               str(Path(os.environ["XDG_STATE_HOME"], "agents", "limits"))], stdout=subprocess.PIPE, text=True)
+    try:
+        killer.stdout.readline()
+        killer.kill()
+        killer.wait()
+        started = time.monotonic()
+        with board.slot("test", board.POOL_UNITS, "after-kill", board.POOL_UNITS):
+            pass
+        if time.monotonic() - started > 5:
+            raise ValueError("a killed holder must free its units")
+    finally:
+        killer.kill()
+    for command, expected in ((["sh", "-c", "exit 7"], 7), (["true"], 0), (["sh", "-c", "kill -9 $$"], 137)):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            code = board.main(["slot", "--", *command])
+        if code != expected:
+            raise ValueError(f"board slot -- {command} must exit {expected}: {code} {errors}")
+    with contextlib.redirect_stderr(io.StringIO()):
+        if board.main(["slot"]) == 0:
+            raise ValueError("board slot without a command must refuse")
 
 
 @pytest.mark.board

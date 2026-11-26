@@ -307,44 +307,73 @@ def server_holding(beads: Path) -> tuple[int, str] | None:
     return (int(pid), port) if 'sql-server' in args else None
 
 
-CHECK_SLOTS = 2  # concurrent project-check runs, machine-wide
+POOL_UNITS = 5  # machine-wide units of test work: a full check takes CHECK_UNITS, any other test run RUN_UNITS (so 2 checks and 1 run, or 5 runs)
+CHECK_UNITS, RUN_UNITS = 2, 1
 BD_SLOTS = os.cpu_count() or 1  # concurrent bd calls, machine-wide
 
 
 @contextlib.contextmanager
-def slot(name: str, count: int, label: str | None = None) -> Iterator[None]:
-    """One of `count` machine-wide slots: an flock on a file under the agents state dir, which the kernel frees when its holder dies.
-    A waiter with a label says once who holds the slots (each holder writes its label and pid into its file)."""
+def slot(name: str, count: int, label: str | None = None, weight: int = 1) -> Iterator[None]:
+    """`weight` of `count` machine-wide units: flocks on files under the agents state dir, which the kernel frees when their holder dies.
+    The units are taken together, one claimant at a time (the gate file), so two weighted runs never each hold part of what the other needs.
+    A waiter with a label says once who holds the units (each holder writes its label and pid into its files)."""
     folder = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local' / 'state') / 'agents' / 'limits'
     folder.mkdir(parents=True, exist_ok=True)
     files = [(folder / f'{name}.{i}').open('a+') for i in range(count)]
+    gate = (folder / f'{name}.gate').open('a+')
+    taken: list = []
     try:
         told = False
         while True:
+            fcntl.flock(gate, fcntl.LOCK_EX)
             for file in files:
                 try:
                     fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError:
                     continue
-                if label:
-                    file.seek(0)
-                    file.truncate()
-                    file.write(f'{label} (pid {os.getpid()})')
-                    file.flush()
-                try:
-                    yield
-                finally:
-                    if label:
-                        file.truncate(0)
-                return
+                taken.append(file)
+                if len(taken) == weight:
+                    break
+            else:
+                for file in taken:
+                    fcntl.flock(file, fcntl.LOCK_UN)
+                taken.clear()
+            fcntl.flock(gate, fcntl.LOCK_UN)
+            if taken:
+                break
             if label and not told:
-                held = [text for file in files if (text := Path(file.name).read_text(encoding='utf-8').strip())]
-                print(f"board: waiting for a {name} slot ({count} run at once); held by {', '.join(held) or 'unknown'}", file=sys.stderr)
+                held = list(dict.fromkeys(text for file in files if (text := Path(file.name).read_text(encoding='utf-8').strip())))
+                print(f"board: waiting for {weight} of {count} {name} units; held by {', '.join(held) or 'unknown'}", file=sys.stderr)
                 told = True
             time.sleep(0.05)
+        if label:
+            for file in taken:
+                file.seek(0)
+                file.truncate()
+                file.write(f'{label} (pid {os.getpid()})')
+                file.flush()
+        try:
+            yield
+        finally:
+            if label:
+                for file in taken:
+                    file.truncate(0)
     finally:
-        for file in files:
+        for file in (*files, gate):
             file.close()
+
+
+def slot_command(args) -> int:
+    """`board slot -- <command>`: the command niced under RUN_UNITS of the test pool, its exit status passed through (a signal as 128 + n)."""
+    argv = args.argv[1:] if args.argv[:1] == ['--'] else args.argv
+    if not argv:
+        raise fault('slot: no command; agents board slot -- <command> [args...]')
+    with slot('test', POOL_UNITS, f'{Path.cwd().name}: {argv[0]}', RUN_UNITS):
+        try:
+            code = subprocess.run(['nice', '-n', '10', *argv]).returncode
+        except KeyboardInterrupt:
+            return 130
+    return code if code >= 0 else 128 - code
 
 
 BD_GLOBALS: list[str] = []  # bd's global flags (-C, --actor, --db …) of the `board bd` call being run, for the reads and writes it makes
@@ -4665,9 +4694,9 @@ def base_failures(board: Board, cr: dict, main: Path, base_tip: str) -> dict[tup
 
 def check_verdict(board: Board, cr: dict, main: Path, wt: Path, base_tip: str) -> tuple[bool, str, dict | None]:
     """Runs the project check at the tip; passes when no (file, code) failure count rises from the base to the tip (q241).
-    The tip check and its base check run as one unit under one of CHECK_SLOTS machine-wide slots (the base check takes no second one, so
-    the units cannot deadlock each other)."""
-    with slot('check', CHECK_SLOTS, cr['id']):
+    The tip check and its base check run as one under CHECK_UNITS of the machine-wide test pool (the base check takes no units of its own,
+    so checks cannot deadlock each other)."""
+    with slot('test', POOL_UNITS, cr['id'], CHECK_UNITS):
         code, stdout, full = run_check(wt, board_setting(board, 'checks'))
         at_tip = failure_counts(stdout)
         # Exit status contract: 0 = ran, the `file code` lines on stdout are the failures; 1 = ran with failures, at least one such
@@ -8818,6 +8847,7 @@ EXAMPLES = {
     'related': 'agents board related --like draft.md tenancy --docs docs,README.md',
     'queue': 'agents board queue --root <milestone or change request>',
     'watch': 'agents board watch --timeout 600',
+    'slot': 'agents board slot -- python3 -B -m pytest -q path/to/test.py',
     'mine': 'agents board mine',
     'console': 'agents board console',
     'show': 'agents board show <id> --section Decision',
@@ -8862,12 +8892,12 @@ EXAMPLES = {
 
 
 # Commands that say nothing about the board, or that fix or run sync themselves: no pull first.
-NO_PULL = {'help', '-h', '--help', 'share', 'join', 'relocate'}
+NO_PULL = {'help', '-h', '--help', 'share', 'join', 'relocate', 'slot'}
 # bd verbs that never open the database: no server needed, so they also run inside a sandbox that cannot reach it.
 BD_NO_DATABASE = {'where', 'version', 'help'}
 BD_NO_PULL = {'dolt', 'sync', 'init', 'conflicts', 'sql', 'rename', 'flatten', 'vc', 'version', 'where', 'help', 'bootstrap'}
 # Commands that write nothing: a wrong entry costs a late sync, a missing one a cheap check.
-READS = {'health', 'position', 'holders', 'check', 'related', 'queue', 'watch', 'mine', 'console', 'show', 'help', '-h', '--help'}
+READS = {'health', 'position', 'holders', 'check', 'related', 'queue', 'watch', 'mine', 'console', 'show', 'slot', 'help', '-h', '--help'}
 # Writes that sync themselves, so no sync window opens after them; they need the model marker like any write.
 SYNCS_ITSELF = {'share', 'relocate'}
 BD_READS = {'list', 'ready', 'show', 'view', 'query', 'search', 'where', 'version', 'help', 'export', 'stats', 'blocked', 'lint',
@@ -9059,6 +9089,9 @@ def run_command(argv: list[str]) -> int:
     sub = add('console', 'JSON for the console pane from one snapshot: {noBoard, prefix, counts, forYou, items (mine), crs, waitingOnYou, queued, sessions, held (position)}, and sync, queueLine on a shared board',
               console, [scope])
     sub.set_defaults(items=set(), limit=0)
+    sub = add('slot', 'run a command (a test run) niced under one unit of the machine-wide test pool of 5 (a full check takes 2): it waits until the unit is free and its exit '
+              'status is the verb\'s; workers run targeted tests through it, after --', slot_command)
+    sub.add_argument('argv', nargs=argparse.REMAINDER, metavar='-- COMMAND [ARGS...]')
     sub = add('show', 'items with links, fields and newest comments, within the read budget', show)
     sub.add_argument('ids', nargs='+', type=board_id)
     sub.add_argument('--section', dest='sections', action=Values, default=[], metavar='NAME[,NAME...]',
@@ -9318,7 +9351,7 @@ def run_command(argv: list[str]) -> int:
         except BoardError as error:
             report_error(error)
             return refused
-    if args.run in (setup, share, join, move_board, create_command, comment_command, close_command, field_discard, defer_command, undefer_command, gate_create, gate_resolve):
+    if args.run in (setup, share, join, slot_command, move_board, create_command, comment_command, close_command, field_discard, defer_command, undefer_command, gate_create, gate_resolve):
         try:
             return args.run(args)
         except BoardError as error:

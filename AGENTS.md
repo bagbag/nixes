@@ -2,10 +2,11 @@
 
 ## Testing
 
-- Passes before hand-over run only the targeted tests covering what they touch:
-  `nix develop .#agent-tests --command python3 -B -m pytest -n auto -m <group> home/patrick/agents/bin/test-agent-configs.py`
+- Passes before hand-over run only the targeted tests covering what they touch, each command through
+  `agents board slot --` (a machine-wide test pool; it waits for a free unit and runs niced):
+  `agents board slot -- nix develop .#agent-tests --command python3 -B -m pytest -n auto -m <group> home/patrick/agents/bin/test-agent-configs.py`
   (or `-k <test>`; the groups are the markers in `home/patrick/agents/pytest.ini`) and
-  `python3 -B home/patrick/agents/bin/test-shared-board.py --only <name>,<name>`.
+  `agents board slot -- python3 -B home/patrick/agents/bin/test-shared-board.py --only <name>,<name>`.
 - The shared-board suite's `--shared` groups (sharing, sync), `--migrate` groups (board-migrate) and `--upgrade` groups
   (the soak and bd's guards, after a bd or Dolt upgrade) run on request, not in the full check: when a change touches what
   they cover (see the suite's docstring).
