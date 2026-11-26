@@ -2679,7 +2679,7 @@ def loaded_board(root: Path, tmp_path: Path):
             expected = fake.reads()  # reads only what it needs (none, the items it closes, a parent)
         elif argv[0] == "health":
             expected = fake.reads() if "export" in fake.reads() else ["list", "show"] if held_elsewhere else ["list"]
-        elif argv[0] in ("related", "check", "wait", "update", "link", "unlink", "reopen", "move") or argv[:2] in (["ruling", "check-replaces"], ["ruling", "revise"], ["ruling", "release"], ["ruling", "supersede"]):
+        elif argv[0] in ("related", "check", "wait", "update", "link", "unlink", "reopen", "move") or argv[:2] in (["cr", "prune"], ["ruling", "check-replaces"], ["ruling", "revise"], ["ruling", "release"], ["ruling", "supersede"]):
             expected = ["export"]
             if argv[:2] == ["ruling", "revise"] and (("--holds" in argv and argv[argv.index("--holds") + 1] != "none") ):
                 expected = ["export", "show"] if "fx-nowhere" in argv else ["export", "export"]  # unknown targets are checked before creation; otherwise read after to block the new question
@@ -6179,6 +6179,27 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, _, errors = invoke(["cr", "reject", "rej2", "the approach cannot work"], fake, "lead0001")
                         if code != 1 or fake.writes() or "close rej2.i --outcome dropped" not in errors or "move rej2.i --to" not in errors:
                             raise ValueError(f"board cr reject must refuse while an item is open, naming close and move: {code} {errors} {fake.writes()}")
+
+                        # Prune: only a rejected CR's branch and worktree go, with the commits they drop printed first; a live or landed CR, a dirty
+                        # worktree and an agent session are refused, leaving both in place.
+                        live_p, tip_p, wt_p = make_cr("pr1", "pr.txt", "p\n")
+                        gone_p = [cr_issue("pr1", "closed", outcome="dropped"), cr_item("pr1.i", "pr1", "closed")]
+                        for who, rows, needle in (("lead0001", live_p, "cr reject"), ("lead0001", [cr_issue("pr1", "closed", outcome="landed")], "landed"),
+                                                  ("aaaa1111", gone_p, "lead or solo")):
+                            fake = Fake(rows)
+                            code, _, errors = invoke(["cr", "prune", "pr1"], fake, who)
+                            if code != 1 or needle not in errors or fake.writes() or not wt_p.is_dir() or not git("rev-parse", "--verify", "cr/pr1"):
+                                raise ValueError(f"board cr prune must refuse {needle!r} and keep the branch and worktree: {code} {errors}")
+                        Path(wt_p, "scratch.txt").write_text("x\n", encoding="utf-8")
+                        code, _, errors = invoke(["cr", "prune", "pr1"], Fake(gone_p), "lead0001")
+                        if code != 1 or "uncommitted" not in errors or not wt_p.is_dir():
+                            raise ValueError(f"board cr prune must refuse a worktree with uncommitted changes: {code} {errors}")
+                        Path(wt_p, "scratch.txt").unlink()
+                        fake = Fake(gone_p)
+                        code, output, errors = invoke(["cr", "prune", "pr1"], fake, "lead0001")
+                        if code or fake.writes() or "pr1: pass" not in output or wt_p.exists() \
+                                or subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--verify", "-q", "refs/heads/cr/pr1"], capture_output=True).returncode == 0:
+                            raise ValueError(f"board cr prune must print the dropped commits and remove the worktree and branch: {code} {output} {errors}")
 
                         # A CR with commits of its own and no review cannot land: nothing but a stored review, or the user's own look, covers its series.
                         issues_nr, tip_nr, wt_nr = make_cr("nr1", "nr.txt", "n\n")
@@ -16718,6 +16739,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                                        writes=lambda w: all(x[:2] == ["update", "r-ir"] and "reviewing_tip=t1" in " ".join(x) for x in w))})
     add("status.land", {("cr land", "any"): refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "lead or solo", issues=land_world, actor=agent)})
     add("status.landing", {("cr land", "any"): refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "its check is", writes=seen_only, patches=land_git, issues=land_world, actor=lead)})
+    add("status.prune", {("cr prune", "any"): refused(["cr", "prune", "r-cr"], "lead or solo", actor=agent)})
     add("status.refresh", {("cr refresh", "any"): refused(["cr", "refresh", "r-cr"], "no worktree in use", actor=solo)})
     add("meta.review-unrecorded", {("return", "any"): refused(["return", "r-cr", "a finding"], "holds edits", issues=land_world, patches=with_edits, actor=lead),
                                    ("cr request-review", "any"): refused(["cr", "request-review", "r-cr"], "holds edits", issues=land_world, patches=with_edits, actor=lead),
@@ -16743,6 +16765,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                   "cr request-review": (["cr", "request-review", "r-cr"], land_world, land_git),
                   "cr refresh": ["cr", "refresh", "r-cr"], "cr edits": (["cr", "edits", "r-cr", "--tip", "t1", "--commit", "-m", "edits"], land_world, (*land_git, (board, "review_read", lambda board_, item: {**edits, "opened": "t1"}))), "review open": ["review", "open", "r-cr"],
                   "cr land": ["cr", "land", "r-cr", "--tip", "abc", "--base", "def"], "cr reject": ["cr", "reject", "r-cr", "x"],
+                  "cr prune": ["cr", "prune", "r-cr"],
                   "gate create": ["gate", "create", "--blocks", "r-t", "--reason", "x"], "gate resolve": ["gate", "resolve", "r-gate", "--reason", "x"],
                   "ruling record": ["ruling", "record", "r-dec", str(body)], "ruling revise": ["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"],
                   "ruling release": ["ruling", "release", "r-dec"], "ruling supersede": ["ruling", "supersede", "r-rule", "--with", "r-rule2"]}

@@ -6206,7 +6206,36 @@ def reject(board: Board, args) -> int:
             comment(other['id'], f"board cr reject: {args.id}, which this stacked on, was rejected ({args.reason}); back to planning with the base reset to the target.", session_text=False)
             back.append(other['id'])
     print(f"rejected {args.id}" + (f"; back to planning: {', '.join(back)}" if back else '')
-          + f"; branch {cr_branch(args.id)} and its worktree stay until you confirm deleting them")
+          + f"; branch {cr_branch(args.id)} and its worktree stay (the only copy) until agents board cr prune {args.id} deletes them")
+    return 0
+
+
+def prune(board: Board, args) -> int:
+    """`board cr prune <cr>`: deletes a rejected change request's branch and worktree, printing the commits it drops (the only copy)."""
+    if not may_attend(board):
+        raise refuse('status.prune', 'only a lead or solo session, or a person, prunes a rejected change request')
+    known_items(board, [args.id])
+    cr = board.by_id[args.id]
+    if not board.is_cr(args.id):
+        raise bad_input(f"{args.id}: agents board cr prune works on a change request")
+    if cr['status'] != 'closed':
+        raise refuse('status.prune', f"{args.id}: {cr['status']}, not rejected; agents board cr reject {args.id} \"<reason>\" closes it unlanded first")
+    if meta(cr).get('outcome') != 'dropped':
+        raise refuse('status.prune', f"{args.id}: landed; its commits are on the target and the branch is not the only copy")
+    main = main_root()
+    wt, branch = cr_worktree(main, args.id), cr_branch(args.id)
+    if wt.is_dir() and (why := tree_problem(wt)):
+        raise refuse('status.prune', f'{args.id}: {why}')
+    has_branch = rev(main, f'refs/heads/{branch}') is not None
+    if not has_branch and not wt.is_dir():
+        raise refuse('status.prune', f'{args.id}: no branch {branch} and no worktree {wt}: nothing to prune')
+    dropped = git_text(main, 'log', '--oneline', f'{target_branch(board, main)}..{branch}').strip() if has_branch else ''
+    print(f"{args.id}: dropping {len(dropped.splitlines())} commit(s) of {branch} beyond the target" + (f":\n{dropped}" if dropped else ''))
+    if wt.is_dir():
+        git(main, 'worktree', 'remove', str(wt))
+    if has_branch:
+        git(main, 'branch', '-D', branch)
+    print(f'pruned {args.id}: branch {branch} and worktree {wt} deleted')
     return 0
 
 
@@ -8977,6 +9006,7 @@ EXAMPLES = {
     'cr refresh': 'agents board cr refresh <cr>',
     'cr request-review': 'agents board cr request-review <cr> ["reason"]',
     'cr reject': 'agents board cr reject <cr> "approach X fails because Y"',
+    'cr prune': 'agents board cr prune <cr>',
     'cr edits': 'agents board cr edits <cr> --tip <sha> [--commit -m "fix typo" (--no-gate "docs only" | --gate "<cmd>" | --checks)] | agents board cr edits <cr> --merged <commit>',
     'review open': 'agents board review open <cr>',
     'review': 'agents board review open <cr>',
@@ -9085,7 +9115,7 @@ def pointer_for(word: str, rest: list[str], groups: dict) -> str | None:
 
 
 GIT_READERS = {'console', 'queue', 'health', 'position', 'check', 'mine'}  # change no git state: they read it through one GitView
-CR_AWARE = {'claim', 'handover', 'return', 'unclaim', 'take', 'cr land', 'cr reject', 'cr refresh', 'cr request-review', 'cr edits', 'review open', 'queue', 'health', 'position', 'console', 'check', 'mine', 'wait'}
+CR_AWARE = {'claim', 'handover', 'return', 'unclaim', 'take', 'cr land', 'cr reject', 'cr prune', 'cr refresh', 'cr request-review', 'cr edits', 'review open', 'queue', 'health', 'position', 'console', 'check', 'mine', 'wait'}
 
 
 def set_view(board: Board, chosen: str | None) -> None:
@@ -9141,7 +9171,7 @@ def run_command(argv: list[str]) -> int:
 
     # Kind groups (r15-q80): verbs that act on one kind of item; a bare group prints its verbs.
     groups = {}
-    for group, text in (('cr', 'change request verbs: land, refresh, request-review, edits, reject'), ('ruling', 'ruling verbs: record, revise, release, supersede'),
+    for group, text in (('cr', 'change request verbs: land, refresh, request-review, edits, reject, prune'), ('ruling', 'ruling verbs: record, revise, release, supersede'),
                         ('review', "the user's review of a change request: open"),
                         ('field', "an item's long fields (description, design, acceptance, notes): export, apply, discard"),
                         ('gate', 'human gates: create, resolve')):
@@ -9308,6 +9338,8 @@ def run_command(argv: list[str]) -> int:
     sub = add('reject', 'close a change request unlanded (no item may be open: close or move them first); change requests stacked on it go back to planning', reject, group='cr')
     sub.add_argument('id', type=board_id)
     sub.add_argument('reason', type=nonempty)
+    sub = add('prune', "delete a rejected change request's branch and worktree, printing the commits it drops (refused: a live or landed one, a worktree with uncommitted changes)", prune, group='cr')
+    sub.add_argument('id', type=board_id)
     sub = add('revise', 'open a revision question linked to the record it revises; prints its id', revise, group='ruling')
     sub.add_argument('old', type=board_id)
     sub.add_argument('--title', required=True, type=nonempty)
@@ -9464,7 +9496,7 @@ def run_command(argv: list[str]) -> int:
     try:
         # Status views read non-closed items. These read closed items too (check: closed decisions named in text;
         # wait, revise, release, supersede: a closed blocker or old record; move: a closed parent or record, refused by its rule) or comments (related, check).
-        scope = 'ids' if args.run in (show, route, send, field_export, field_apply) else 'all' if args.run in (related, check, check_replaces, wait_command, revise, record, release, supersede, update_command, link_command, unlink_command, reopen_command, move_command) \
+        scope = 'ids' if args.run in (show, route, send, field_export, field_apply) else 'all' if args.run in (related, check, check_replaces, wait_command, revise, record, release, supersede, update_command, link_command, unlink_command, reopen_command, move_command, prune) \
             else 'status'
         if args.run in (route, send):
             attended_issues(None, args, args.command)  # refuse before reading

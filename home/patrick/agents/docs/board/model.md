@@ -246,6 +246,7 @@ An explicit `actor` argument is a non-empty actor or None (derive it); `''` is r
 | | `status.return` | `return --ruling`: before the claim that reserves it, a CR in review (the row's From; its Held is then the caller), and an in-force ruling the caller holds that an open item of the CR waits on. The claim and return rows check the rest. | `reserve_planner_return` | n/a | runs |
 | | `status.land` | `cr land`: a lead, solo or person; a passed CR, unheld or the caller's, whose stacked base has landed; a CR passed without agent review lands only the series the user saw. | `land` (`prepare_land`) | n/a | runs |
 | | `status.landing` | A landing needs a landed base, a passing check stored for the current pair and a review covering the series (an uncovered passed CR goes back to agent review). | `land_core` | n/a | runs |
+| | `status.prune` | `cr prune`: a lead, solo or person, on a CR closed unlanded (`dropped`) whose worktree holds no uncommitted change or git operation in progress; it prints the commits beyond the target and deletes the worktree and branch (no board write of its own; like every CR verb it first settles landed CRs). | `prune` | n/a | runs |
 | | `status.refresh` | `cr refresh`: a CR in work, in review or passed, unheld or the caller's. | `refresh` | n/a | runs |
 | | `status.release` | `ruling release --closes` and `ruling record --answers`: each question it closes is an open question, unheld or the caller's, checked for every id before the first write (stricter than the `close` row, which `close` shares); what waits on a question waits on the ruling that answers it when the question closes, written just before its close (`answer_waits`; a question left open hands on nothing); `ruling record` checks its premises and these waits together in one edge check, a wait counting only in the direction required, and `ruling release` writes several pending rulings premise first. | `answered_refusals` (called by release and record) | n/a | runs |
 | `assignee` | `assignee.row` | Only claim, take, unclaim and the closing rows write it, by compare-and-set (non-author, gone). A claim or take past the worker cap is refused without `--force` (`cap_refusal`). `create` takes no holder. | `move`, `cap_refusal` | runs | runs |
@@ -359,6 +360,7 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `review open` | any | cr | meta.{review, user-review, allowlist, review-open}, actor.none |
 | `cr land` | any | cr | status.{row, land, landing, items-closed}, meta.{landing, review, user-review, base, review-unrecorded}, meta.allowlist, actor.none |
 | `cr reject` | any | cr | status.{row, items-closed}, blocks.no-dropped-close, meta.{base, plan-first, info}, comments.size, actor.none |
+| `cr prune` | any | cr | status.prune, actor.none |
 | `gate create` | any | gate | blocks.{target, waiter, cycle, hold}, issue_type.types, held-record.wait, actor.none |
 | `gate create` | for | gate | queue.route |
 | `gate resolve` | any | gate | status.row, actor.none |
