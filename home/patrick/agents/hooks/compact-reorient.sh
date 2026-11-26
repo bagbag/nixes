@@ -22,7 +22,7 @@ session_cmd=${AGENT_SESSION_COMMAND:-$HOME/.agents/bin/session}
 session_id=$(jq -r '.session_id // empty' <<<"$input")
 registration='{}'
 if [[ -n "$session_id" ]]; then
-  registration=$(bash "$session_cmd" show "$session_id" 2>/dev/null || true)
+  registration=$("$session_cmd" show "$session_id" 2>/dev/null || true)
   [[ -n "$registration" ]] || registration='{}'
 fi
 role=$(jq -r '.role // ""' <<<"$registration")

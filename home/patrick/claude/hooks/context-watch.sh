@@ -45,7 +45,7 @@ event=$(jq -r '.hook_event_name // "PostToolUse"' <<<"$input")
 [[ -n "$session_id" && -n "$transcript" && -f "$transcript" ]] || exit 0
 
 mode=default
-active_mode=$(bash "$session_cmd" get "$session_id" 2>/dev/null || true)
+active_mode=$("$session_cmd" get "$session_id" 2>/dev/null || true)
 case "$active_mode" in
   autopilot | solo) mode=$active_mode ;;
 esac

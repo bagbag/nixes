@@ -209,12 +209,10 @@ export function world(on: On, init: Partial<Pick<World, 'round' | 'role' | 'surf
     const argv = [...e.argv]
     w.calls.push({ argv, stdin: e.init?.stdin, env: e.init?.env, timeoutMs: e.init?.timeoutMs })
     const ok = (out: unknown) => ({ value: { exitCode: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
-    // The registry script has no execute bit: only `bash <script>` runs it, as on the machine.
-    if (argv[0] === REGISTRY) return { value: { exitCode: 126, stdout: '', stderr: 'Permission denied', isStdoutTruncated: false, isStderrTruncated: false } }
-    if (argv[0] === 'bash' && argv[1] === REGISTRY && argv[2] === 'set-workers' && w.activateError !== undefined) return { value: { exitCode: 2, stdout: '', stderr: w.activateError, isStdoutTruncated: false, isStderrTruncated: false } }
+    if (argv[0] === REGISTRY && argv[1] === 'set-workers' && w.activateError !== undefined) return { value: { exitCode: 2, stdout: '', stderr: w.activateError, isStdoutTruncated: false, isStderrTruncated: false } }
     if (argv[0] === 'rm' && argv[1] === '-f') { for (const path of argv.slice(2)) w.files.delete(path); return ok('') }
-    if (argv[0] === 'bash' && argv[1] === REGISTRY && argv[2] === 'state-dir') return ok(`${HOME}/.local/state/agents/sessions\n`)
-    if (argv[0] === 'bash' && argv[1] === REGISTRY) return ok({ role: null, ...(w.role ?? {}), session: argv[3] })
+    if (argv[0] === REGISTRY && argv[1] === 'state-dir') return ok(`${HOME}/.local/state/agents/sessions\n`)
+    if (argv[0] === REGISTRY) return ok({ role: null, ...(w.role ?? {}), session: argv[2] })
     if (argv[0] === PROTOCOL) {
       if (w.protocolThrows !== null) return { deny: w.protocolThrows } as never
       const served = (() => {

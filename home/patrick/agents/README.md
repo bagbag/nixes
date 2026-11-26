@@ -115,7 +115,8 @@ Workflow owners:
 
 - [Role](skills/role/SKILL.md): the user-invoked session entry. It registers
   the session's role (lead, agent with pulls, solo, autopilot) through
-  `bin/session` and owns the role-to-protocol mapping.
+  `bin/session` (the command line of the registry that `bin/session_registry.py` owns; `bin/board` and the
+  protocol engine import it) and owns the role-to-protocol mapping.
 - [Protocols](skills/role/protocols/): [decide](skills/role/protocols/decide.md)
   (rounds, release, acceptance of designs and user-judged outcomes),
   [plan](skills/role/protocols/plan.md) (released rulings into work, framing,

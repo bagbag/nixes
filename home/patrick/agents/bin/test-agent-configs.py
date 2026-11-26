@@ -696,7 +696,7 @@ def test_session_registry(root: Path) -> None:
     script = root / "bin" / "session"
 
     def run(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess:
-        return subprocess.run(["bash", str(script), *args], text=True, capture_output=True,
+        return subprocess.run([str(script), *args], text=True, capture_output=True,
                               env={**os.environ, **env})
 
     with tempfile.TemporaryDirectory() as state_dir:
@@ -707,18 +707,6 @@ def test_session_registry(root: Path) -> None:
         shown = json.loads(run("show", SESSION, env=env).stdout)
         if (shown["role"], shown["pulls"], shown["actor"], shown["tool"]) != ("lead", ["plan"], SESSION_ACTOR, "claude"):  # the lead preset
             raise ValueError(f"session show: {shown}")
-
-        # The bundle runs on macOS's bash 3.2, where an empty array under `set -u` is an unbound variable: the verbs
-        # hooks call must work there for a session without pulls or workers (skipped where no bash 3.2 exists).
-        old_bash = "/bin/bash"
-        if os.path.exists(old_bash) and subprocess.run([old_bash, "-c", "((BASH_VERSINFO[0] < 4))"]).returncode == 0:
-            with tempfile.TemporaryDirectory() as old_dir:
-                old_env = {**os.environ, **session_env(old_dir), **as_session(SESSION)}
-                for args in (("activate", "lead"), ("get", SESSION), ("show", SESSION), ("list",), ("actor",), ("alive",),
-                             ("ended",), ("state-dir",)):
-                    done = subprocess.run([old_bash, str(script), *args], text=True, capture_output=True, env=old_env)
-                    if done.returncode or done.stderr:
-                        raise ValueError(f"session {' '.join(args)} fails on bash 3.2: {done.returncode} {done.stderr}")
 
         other = "0a1b2c3d-0000-4000-8000-00000000beef"
         run("activate", "agent", "--pulls", "review,plan", env={**env, **as_session(other, "codex")}).check_returncode()
@@ -800,7 +788,7 @@ def test_session_registry(root: Path) -> None:
         pipe_read, pipe_write = os.pipe()  # an open stdin that never delivers: a list that reads it hangs
         try:
             def listing() -> subprocess.CompletedProcess:
-                return subprocess.run(["bash", str(script), "list"], text=True, capture_output=True, env={**os.environ, **env},
+                return subprocess.run([str(script), "list"], text=True, capture_output=True, env={**os.environ, **env},
                                       stdin=pipe_read, timeout=HANG_GUARD)
 
             if listing().returncode != 0 or listing().stdout != "":
@@ -864,7 +852,7 @@ def test_session_registry(root: Path) -> None:
         def under_claude(*args: str, tool: str = "claude") -> tuple[int, subprocess.CompletedProcess]:
             # The stand-in prints its own UTC start after the script (which also keeps bash from exec'ing it);
             # the local zone differs, so a stored local time would not match.
-            process = subprocess.Popen([str(fake_claude), "-c", f'bash "{script}" "$@"; LC_ALL=C TZ=UTC0 "{ps}" -o lstart= -p $$',
+            process = subprocess.Popen([str(fake_claude), "-c", f'"{script}" "$@"; LC_ALL=C TZ=UTC0 "{ps}" -o lstart= -p $$',
                                         "claude", *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        env={**os.environ, **env, **as_session(SESSION, tool), "TZ": "Asia/Tokyo"})
             out, err = process.communicate()
@@ -927,7 +915,7 @@ def test_session_registry(root: Path) -> None:
         parallel = [f"agent-{index:016x}" for index in range(20)]
 
         def together(command: str, workers: list[str]) -> bool:
-            processes = [subprocess.Popen(["bash", str(script), command, worker], env={**os.environ, **env, **as_session(SESSION)},
+            processes = [subprocess.Popen([str(script), command, worker], env={**os.environ, **env, **as_session(SESSION)},
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for worker in workers]
             return all(process.wait() == 0 for process in processes)
 
@@ -942,18 +930,20 @@ def test_session_registry(root: Path) -> None:
         run("session-active", env={**env, **as_session(SESSION)}).check_returncode()
         if shown_entry()["active_at"] != utc(Path(state_dir) / f"{SESSION}.active"):
             raise ValueError("session-active did not record the session's activity")
-        # Migration: the legacy <session>.ended/ folder (stopped workers, now a missing marker) goes on read and write.
-        for trigger in (lambda: run("show", SESSION, env=env), lambda: run("list", env=env),
-                        lambda: run("worker-active", "agent-0000ffff", env={**env, **as_session(SESSION)})):
-            legacy = Path(state_dir) / f"{SESSION}.ended"
-            legacy.mkdir()
-            (legacy / "deadbeef").touch()
+        # Migration: the legacy <session>.ended/ folder (stopped workers, now a missing marker) goes with the next activate; reads
+        # write nothing and never read it as a running worker.
+        legacy = Path(state_dir) / f"{SESSION}.ended"
+        legacy.mkdir()
+        (legacy / "deadbeef").touch()
+        for trigger in (lambda: run("show", SESSION, env=env), lambda: run("list", env=env)):
             trigger()
-            if legacy.exists():
-                raise ValueError("a registry read or write kept the legacy .ended folder")
+            if not legacy.exists():
+                raise ValueError("a registry read removed the legacy .ended folder")
         if "deadbeef" in shown_entry()["workers"]:
             raise ValueError("a legacy ended marker read as a running worker")
-        run("worker-ended", "agent-0000ffff", env={**env, **as_session(SESSION)}).check_returncode()
+        under_claude("activate", "solo")
+        if legacy.exists():
+            raise ValueError("activate kept the legacy .ended folder")
         # The legacy ended_workers field is never read, and alive drops it.
         entry = json.loads(entry_file.read_text(encoding="utf-8"))
         entry_file.write_text(json.dumps({**entry, "ended_workers": ["deadbeef"]}), encoding="utf-8")
@@ -1035,7 +1025,7 @@ def test_session_registry(root: Path) -> None:
         worktree.mkdir()  # a git worktree has no .beads; bd where names the main checkout's
 
         def registry_run(*args: str, extra: dict[str, str], cwd: Path | None = None) -> subprocess.CompletedProcess:
-            return subprocess.run(["bash", str(script), *args], text=True, capture_output=True, cwd=cwd,
+            return subprocess.run([str(script), *args], text=True, capture_output=True, cwd=cwd,
                                   env={**os.environ, **env, **as_session(SESSION), **extra})
 
         def project_of() -> object:
@@ -1067,14 +1057,14 @@ def test_session_registry(root: Path) -> None:
 
     with tempfile.TemporaryDirectory() as state_home:
         env = {key: value for key, value in os.environ.items() if key != "AGENT_SESSION_STATE_DIR"}
-        subprocess.run(["bash", str(script), "activate", "lead"], check=True,
+        subprocess.run([str(script), "activate", "lead"], check=True,
                        env={**env, **as_session(SESSION), "XDG_STATE_HOME": state_home})
         if not (Path(state_home) / "agents" / "sessions" / f"{SESSION}.json").is_file():
             raise ValueError("the registry must live under $XDG_STATE_HOME/agents/sessions")
         # state-dir names that location, so the engine and the console never restate the rule.
         for extra, expected in (({"XDG_STATE_HOME": state_home}, f"{state_home}/agents/sessions"),
                                 ({"XDG_STATE_HOME": state_home, "AGENT_SESSION_STATE_DIR": "/tmp/explicit"}, "/tmp/explicit")):
-            named = subprocess.run(["bash", str(script), "state-dir"], capture_output=True, text=True, check=True,
+            named = subprocess.run([str(script), "state-dir"], capture_output=True, text=True, check=True,
                                    env={**env, **extra}).stdout.strip()
             if named != expected:
                 raise ValueError(f"session state-dir printed {named!r}, expected {expected!r}")
@@ -1091,7 +1081,7 @@ def test_session_registry(root: Path) -> None:
         find_env = {**env, "CLAUDE_CONFIG_DIR": str(claude), "CODEX_HOME": str(codex), "XDG_STATE_HOME": str(Path(home) / "state")}
 
         def find(fragment: str) -> subprocess.CompletedProcess:
-            return subprocess.run(["bash", str(script), "find", fragment], capture_output=True, text=True, env=find_env)
+            return subprocess.run([str(script), "find", fragment], capture_output=True, text=True, env=find_env)
 
         for fragment in (full[-8:], full):
             found = find(fragment)
@@ -1187,7 +1177,7 @@ def test_compact_reorient(root: Path) -> None:
                                         no_memory))
         if pointer not in context:
             raise ValueError(f"recovery without the installed project-memory.md must name the file: {context}")
-        subprocess.run(["bash", str(root / "bin" / "session"), "activate", "agent", "--pulls",
+        subprocess.run([str(root / "bin" / "session"), "activate", "agent", "--pulls",
                         "implement,review"], check=True, env={**os.environ, **env, **as_session(SESSION)})
         for source in ("compact", "resume"):
             for session, registered in ((SESSION, True), ("abcdefgh-unregistered", False)):
@@ -1214,7 +1204,7 @@ def test_compact_reorient(root: Path) -> None:
                         '[[ "$1 $3 $4" == "--session status --line" ]] && echo "protocol: round r2 · check 1/3"\nexit 0\n')
         fake.chmod(0o755)
         codex = "cdx-recovery-0001"
-        subprocess.run(["bash", str(root / "bin" / "session"), "activate", "lead"], check=True,
+        subprocess.run([str(root / "bin" / "session"), "activate", "lead"], check=True,
                        env={**os.environ, **env, **as_session(codex, "codex")})
         for session, expected in ((codex, True), (SESSION, False)):
             context = hook_context(run_hook(hook, {"hook_event_name": "SessionStart", "source": "compact",
@@ -1382,7 +1372,7 @@ SETUP_BASH4 = re.compile(r"\$\{[^}]*(?:,,|\^\^)[^}]*\}|\$\{\w+@[QEPAa]\}|\b(?:ma
 def test_setup_portable(root: Path) -> None:
     """The bundle's shell runs on the bash 3.2 macOS ships. The Claude-only hooks sit beside the agents root (absent
     from the store copy the build checks)."""
-    shipped = [root / "bin" / "session", *sorted((root / "hooks").glob("*.sh")),
+    shipped = [*sorted((root / "hooks").glob("*.sh")),
                *sorted((root.parent / "claude" / "hooks").glob("*.sh"))]
     for path in shipped:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -2777,7 +2767,7 @@ def test_board(root: Path, board_env, part: str) -> None:
         for args, identity in ((("agent", "--pulls", "implement,review"), as_session("0000-aaaa1111", "codex")),
                                (("lead",), as_session("0000-lead0001")), (("solo",), as_session("0000-solo0001")),
                                (("autopilot",), as_session("0000-auto0001"))):
-            subprocess.run(["bash", str(registry), "activate", *args], check=True,
+            subprocess.run([str(registry), "activate", *args], check=True,
                            env={**os.environ, **session_env(state_dir), **identity, **project_env})
         with patch.dict(os.environ, session_env(state_dir)):
             # Shared by every part: values and builders the parts use, none of them with an effect on the board's state.
@@ -2804,7 +2794,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                                          *({"issue_id": item_id, "depends_on_id": b, "type": "blocks"} for b in blocks)]}
 
             def register_planner():
-                subprocess.run(["bash", str(registry), "activate", "agent", "--pulls", "plan,implement"], check=True,
+                subprocess.run([str(registry), "activate", "agent", "--pulls", "plan,implement"], check=True,
                                env={**os.environ, **session_env(state_dir), **as_session("0000-plan0001"), **project_env})
 
             if part != "views":  # views registers the planner itself, after the counts that predate it
@@ -3567,10 +3557,10 @@ def test_board(root: Path, board_env, part: str) -> None:
 
                 # Worker cap (r13-q71): a work item past the claiming actor's cap is refused unless forced with a reason.
                 def set_workers(session, count):
-                    subprocess.run(["bash", str(registry), "set-workers", session, "--workers", str(count)], check=True,
+                    subprocess.run([str(registry), "set-workers", session, "--workers", str(count)], check=True,
                                    env={**os.environ, **session_env(state_dir), **project_env})
 
-                subprocess.run(["bash", str(registry), "activate", "agent", "--pulls", "implement,review"], check=True,
+                subprocess.run([str(registry), "activate", "agent", "--pulls", "implement,review"], check=True,
                                env={**os.environ, **session_env(state_dir), **as_session("0000-agnt0001"), **project_env})
                 set_workers("0000-solo0001", 1)
                 set_workers("0000-agnt0001", 1)
@@ -3686,7 +3676,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     raise ValueError(f"board take of a capped id must skip it before reading its evidence and take the rest: {code} {errors!r} {fake.writes()}")
                 set_workers("0000-solo0001", 3)
                 # Pulls (r13-q61): a lead's registered pulls come on top of its preset, for claiming and for handles.
-                subprocess.run(["bash", str(registry), "activate", "lead", "--pulls", "implement"], check=True,
+                subprocess.run([str(registry), "activate", "lead", "--pulls", "implement"], check=True,
                                env={**os.environ, **session_env(state_dir), **as_session("0000-lead0002"), **project_env})
                 fake = Fake(variant(**no_plan))
                 invoke(["claim"], fake, "lead0002")
@@ -3902,22 +3892,17 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or {h["id"] for h in position_json["held"]} != {ids["Held task"], ids["Open cache question"], "fx-ovo.c2"} \
                         or len(position_json["questionsHoldingWork"]) != 2:
                     raise ValueError(f"board position --json: {text[:2000]}")
-                # One command reads the session registry once, whatever number of views and claims consult it (a read costs a bash + jq run).
-                class RegistryCounting(Fake):
-                    registry_reads = 0
-
-                    def __call__(self, command, **kwargs):
-                        if command[0] == "bash" and command[-1] in ("list", "unreadable") and Path(command[-2]).name == "session":
-                            self.registry_reads += 1
-                        return super().__call__(command, **kwargs)
-
+                # One command reads the session registry once, whatever number of views and claims consult it (a read stats every
+                # registration's activity files).
+                real_entries = board.session_registry.entries
                 for argv, who in ((["console"], "aaaa1111"), (["position"], "aaaa1111"), (["mine"], "aaaa1111"), (["claim"], "lead0001"),
                                   (["take", ids["Held task"]], "aaaa1111"),
                                   (["take", ids["Held task"]], "zzzz9999")):  # an unregistered session also asks whether its own file is unreadable
-                    counting = RegistryCounting(fixture)
-                    invoke(argv, counting, who)
-                    if counting.registry_reads != 1:
-                        raise ValueError(f"board {argv[0]} read the session registry {counting.registry_reads} times, expected 1")
+                    reads = []
+                    with patch.object(board.session_registry, "entries", lambda *args, **kwargs: reads.append(1) or real_entries(*args, **kwargs)):
+                        invoke(argv, Fake(fixture), who)
+                    if len(reads) != 1:
+                        raise ValueError(f"board {argv[0]} read the session registry {len(reads)} times, expected 1")
                 # A shared board's hold by a session outside this machine's registry is freed only with its person's agreement, which is recorded.
                 elsewhere = variant(**{"Held task": {"assignee": "eeee9999"}})
                 stub = types.SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: None)
@@ -8689,7 +8674,7 @@ def test_board_capacity_line(root: Path, board_env) -> None:
                                     (("autopilot",), "0000-auto0001", "claude"), (("lead", "--pulls", "implement"), "0000-lead0002", "claude"),
                                     (("agent", "--pulls", "implement,review"), "0000-cdx00001", "codex"),
                                     (("agent", "--pulls", "plan,implement"), "0000-cdx00002", "codex")):
-            subprocess.run(["bash", str(registry), "activate", *args, "--workers", "6"], check=True,
+            subprocess.run([str(registry), "activate", *args, "--workers", "6"], check=True,
                            env={**os.environ, **as_session(session, tool), **capacity_env})
         snapshot = bare_deck([issue for issue in fixture if issue.get("_type", "issue") == "issue"])
 
@@ -8775,7 +8760,7 @@ def test_board_capacity_line(root: Path, board_env) -> None:
             raise ValueError(f"board position workers column:\n{positions}")
         # The default cap is 3; one set at registration survives a role switch and takes only a whole number.
         def registry_call(session, *args):
-            return subprocess.run(["bash", str(registry), *args], capture_output=True, text=True,
+            return subprocess.run([str(registry), *args], capture_output=True, text=True,
                                   env={**os.environ, **as_session(session, "claude"), **capacity_env})
         registry_call("0000-dflt0001", "activate", "solo").check_returncode()
         if not (capacity_of(["queue"], "dflt0001") or "").startswith("capacity: 0 of 3 "):
@@ -9726,7 +9711,7 @@ def console_contract_states(root: Path) -> dict:
         run("next", "--set", stdin={"rounds": []}, cwd=repo)
         states["compactOnly"] = show(cwd=repo)
         # An away round (the session's role is autopilot): the question the model parked.
-        subprocess.run(["bash", str(root / "bin" / "session"), "activate", "autopilot"], check=True,
+        subprocess.run([str(root / "bin" / "session"), "activate", "autopilot"], check=True,
                        env={**env, **as_session("0000-contract")})
         config.write_text(json.dumps({"log": str(Path(tmp) / "calls.jsonl"), "health": {"counts": {}, "items": {"questions": [
             {"id": "fx-q", "status": "open", "type": "decision", "title": "Store?", "priority": 1, "blockedBy": []}]}}, "items": {}}))
@@ -10144,7 +10129,7 @@ def test_session_prune(root: Path) -> None:
             Path(state, f"{session}.json").write_text(json.dumps(entry), encoding="utf-8")
 
         def run(*args: str) -> subprocess.CompletedProcess:
-            return subprocess.run(["bash", str(registry), *args], capture_output=True, text=True, env=env)
+            return subprocess.run([str(registry), *args], capture_output=True, text=True, env=env)
 
         old, recent = "2020-01-01T00:00:00Z", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         register("aaaa0000-gone0001", old, 2_000_000_000, "Mon Jan  1 00:00:00 2018")      # no such process
@@ -10212,7 +10197,7 @@ def test_session_prune(root: Path) -> None:
         if run("set-workers", "aaaa0000-live0005", "--workers", "2").returncode != 0:
             raise ValueError("a lock whose holder was killed must be free")
         holder = hold(HANG_GUARD)  # held until released below, however slow the waiter starts
-        waiting = subprocess.Popen(["bash", str(registry), "set-workers", "aaaa0000-live0005", "--workers", "3"], env=env,
+        waiting = subprocess.Popen([str(registry), "set-workers", "aaaa0000-live0005", "--workers", "3"], env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         time.sleep(0.6)  # absence check: the write must still be waiting for the lock
         held = waiting.poll() is None and json.loads(Path(state, "aaaa0000-live0005.json").read_text(encoding="utf-8")).get("worker_cap") == 2
@@ -10223,8 +10208,8 @@ def test_session_prune(root: Path) -> None:
             raise ValueError("a registration write must wait for a live holder's lock and then go through")
         # An activity write does not wait for the lock; neither does list.
         holder = hold(60)  # held past the registry's own 10 s lock wait, so a command that waited for it fails instead of passing late
-        quick = subprocess.run(["bash", str(registry), "session-active"], env=env, capture_output=True, text=True, timeout=HANG_GUARD)
-        listing = subprocess.run(["bash", str(registry), "list"], env=env, capture_output=True, text=True, timeout=HANG_GUARD)
+        quick = subprocess.run([str(registry), "session-active"], env=env, capture_output=True, text=True, timeout=HANG_GUARD)
+        listing = subprocess.run([str(registry), "list"], env=env, capture_output=True, text=True, timeout=HANG_GUARD)
         holder.kill()
         holder.wait()
         if quick.returncode != 0 or listing.returncode != 0 or not listing.stdout:
@@ -10233,7 +10218,7 @@ def test_session_prune(root: Path) -> None:
         register("aaaa0000-lstd0014", old, 2_000_000_000, "Mon Jan 1 00:00:00 2018")
         Path(state).chmod(0o555)
         try:
-            readonly = subprocess.run(["bash", str(registry), "list"], env=env, capture_output=True, text=True, timeout=HANG_GUARD)
+            readonly = subprocess.run([str(registry), "list"], env=env, capture_output=True, text=True, timeout=HANG_GUARD)
         finally:
             Path(state).chmod(0o755)
         if readonly.returncode != 0 or readonly.stderr or "lstd0014" not in readonly.stdout or not Path(state, "aaaa0000-lstd0014.json").exists() \
@@ -10249,7 +10234,7 @@ def test_session_prune(root: Path) -> None:
         Path(state).chmod(0o555)
         try:
             started = time.time()
-            refused = subprocess.run(["bash", str(registry), "set-workers", "aaaa0000-live0005", "--workers", "4"], env=env,
+            refused = subprocess.run([str(registry), "set-workers", "aaaa0000-live0005", "--workers", "4"], env=env,
                                      capture_output=True, text=True, timeout=HANG_GUARD)
         finally:
             Path(state).chmod(0o755)
@@ -10258,7 +10243,7 @@ def test_session_prune(root: Path) -> None:
         # The prune judges the registrations under the lock: one that registered again while the activation waited for the lock stays.
         register("aaaa0000-back0011", old, 2_000_000_000, "Mon Jan 1 00:00:00 2018")
         holder = hold(HANG_GUARD)
-        activating = subprocess.Popen(["bash", str(registry), "activate", "solo"], env={**env, "CLAUDE_CODE_SESSION_ID": "bbbb0000-actv0099"},
+        activating = subprocess.Popen([str(registry), "activate", "solo"], env={**env, "CLAUDE_CODE_SESSION_ID": "bbbb0000-actv0099"},
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         time.sleep(0.6)  # absence check: the activation must still be waiting for the lock
         register("aaaa0000-back0011", recent, os.getpid(), live_started)  # the session registered again while the lock was held
@@ -10267,15 +10252,30 @@ def test_session_prune(root: Path) -> None:
         activating.communicate(timeout=HANG_GUARD)
         if activating.returncode != 0 or not Path(state, "aaaa0000-back0011.json").exists() or "back0011" in run("ended").stdout.split():
             raise ValueError("a registration rewritten before the prune took the lock must stay, and its actor stay out of ended")
-        # Waiters take turns: none is inside the critical section together with another, none gives up.
+        # Waiters take turns: none is inside the critical section together with another, none gives up. The stub probes the
+        # critical section through the temporary file every registration write creates inside it.
         with tempfile.TemporaryDirectory() as stubs:
-            real_mktemp = shutil.which("mktemp")
-            Path(stubs, "mktemp").write_text(
-                f'#!/bin/bash\nmkdir "$AGENT_SESSION_STATE_DIR/.crit" 2>/dev/null || echo overlap >>"$AGENT_SESSION_STATE_DIR/overlaps"\n'
-                f'sleep 0.02; rmdir "$AGENT_SESSION_STATE_DIR/.crit" 2>/dev/null\nexec {real_mktemp} "$@"\n', encoding="utf-8")
-            Path(stubs, "mktemp").chmod(0o755)
-            racing = {**env, "PATH": f"{stubs}{os.pathsep}{env['PATH']}"}
-            racers = [subprocess.Popen(["bash", str(registry), "set-workers", "aaaa0000-live0005", "--workers", str(10 + n)], env=racing,
+            Path(stubs, "sitecustomize.py").write_text(
+                "import os, tempfile, time\n"
+                "real = tempfile.mkstemp\n"
+                "def probing(*args, **kwargs):\n"
+                "    crit = os.path.join(os.environ['AGENT_SESSION_STATE_DIR'], '.crit')\n"
+                "    try:\n"
+                "        os.mkdir(crit)\n"
+                "    except OSError:\n"
+                "        open(os.path.join(os.environ['AGENT_SESSION_STATE_DIR'], 'overlaps'), 'a').write('overlap\\n')\n"
+                "    time.sleep(0.02)\n"
+                "    try:\n"
+                "        return real(*args, **kwargs)\n"
+                "    finally:\n"
+                "        time.sleep(0.02)\n"
+                "        try:\n"
+                "            os.rmdir(crit)\n"
+                "        except OSError:\n"
+                "            pass\n"
+                "tempfile.mkstemp = probing\n", encoding="utf-8")
+            racing = {**env, "PYTHONPATH": stubs}
+            racers = [subprocess.Popen([str(registry), "set-workers", "aaaa0000-live0005", "--workers", str(10 + n)], env=racing,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for n in range(8)]
             results = [racer.communicate(timeout=HANG_GUARD) + (racer.returncode,) for racer in racers]
             if any(code != 0 for _, _, code in results) or Path(state, "overlaps").exists():
@@ -10679,14 +10679,14 @@ def test_copied_install(root: Path) -> None:
     source and installed names agree."""
     with tempfile.TemporaryDirectory() as directory:
         installed = Path(directory)
-        for name in ("board", "protocol", "session"):
+        for name in ("board", "protocol", "session", "session_registry.py"):
             shutil.copy2(root / "bin" / name, installed / name)
         shutil.copytree(root / "bin" / "protocol_engine", installed / "protocol_engine", ignore=shutil.ignore_patterns("__pycache__"))
         loader = importlib.machinery.SourceFileLoader("copied_board", str(installed / "board"))
         board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(board)
         engine = load_engine(installed, "copied_protocol_engine").base
-        for name, siblings in (("board", [board.REGISTRY]), ("protocol", [engine.REGISTRY, engine.BOARD])):
+        for name, siblings in (("board", [board.BIN / "session_registry.py"]), ("protocol", [engine.BIN / "session_registry.py", engine.BOARD])):
             missing = [path.name for path in siblings if not path.is_file()]
             if missing:
                 raise ValueError(f"a copied {name} looks for siblings {missing} that a copied install lacks")
@@ -10720,69 +10720,34 @@ def test_start_round(root: Path) -> None:
 
 @pytest.mark.engine
 def test_state_dir_per_environment(root: Path) -> None:
-    """The engine asks bin/session for its state dir once per environment and process, not per call; a changed environment asks again."""
+    """The engine reads the session registry in its own process, by the call's environment: two environments in one interpreter
+    use their own state dirs, and no call starts a process."""
     engine = load_engine(root / "bin")
-    real_run = subprocess.run
+
+    def no_process(*args, **kwargs):
+        raise ValueError(f"the engine started a process to read the registry: {args}")
+
     with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
-        def status(state_dir: str, cwd: str | None = None) -> None:
-            env = {**os.environ, **session_env(state_dir), **as_session("0000-lead0001")}
-            code, out, err = engine.cli.run_cli(["status", "--line"], env, Path(cwd or state_dir), io.StringIO(""))
+        for state_dir, session in ((first, "0000-lead0001"), (second, "0000-solo0002")):
+            subprocess.run([str(root / "bin" / "session"), "activate", "lead"], check=True,
+                           env={**os.environ, **session_env(state_dir), **as_session(session)})
+
+        def status(state_dir: str, session: str) -> None:
+            env = {**os.environ, **session_env(state_dir), **as_session(session)}
+            code, out, err = engine.cli.run_cli(["status", "--line"], env, Path(state_dir), io.StringIO(""))
             if code != 0 or out.strip() != "protocol: no open round":
                 raise ValueError(f"protocol status: {code} {out!r} {err!r}")
 
-        def state_dir_starts(state_dir: str) -> int:
-            with patch.object(subprocess, "run", wraps=real_run) as run:
-                status(state_dir)
-                status(state_dir)
-            return sum(1 for call in run.call_args_list if call.args[0][-1:] == ["state-dir"])
-
-        for state_dir in (first, second):
-            subprocess.run(["bash", str(root / "bin" / "session"), "activate", "lead"], check=True,
-                           env={**os.environ, **session_env(state_dir), **as_session("0000-lead0001")})
-        if (starts := [state_dir_starts(first), state_dir_starts(first), state_dir_starts(second)]) != [1, 0, 1]:
-            raise ValueError(f"state-dir starts per two calls (first environment, again, a changed one) must be [1, 0, 1]: {starts}")
-        # The registry runs in the call's directory: the same environment elsewhere asks again (its state dir may resolve differently).
-        with patch.object(subprocess, "run", wraps=real_run) as run:
-            status(first, cwd=second)
-        if (elsewhere := sum(1 for call in run.call_args_list if call.args[0][-1:] == ["state-dir"])) != 1:
-            raise ValueError(f"the same environment in another directory must ask once more: {elsewhere}")
-        # A relative directory is resolved: Path(".") from another process directory asks again.
-        here = os.getcwd()
-        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b, patch.object(subprocess, "run", wraps=real_run) as run:
-            try:  # directories no call has used yet
-                os.chdir(a)
-                status(first, cwd=".")
-                os.chdir(b)
-                status(first, cwd=".")
-            finally:
-                os.chdir(here)
-        if (relative := sum(1 for call in run.call_args_list if call.args[0][-1:] == ["state-dir"])) != 2:
-            raise ValueError(f"Path('.') from two directories must ask twice: {relative}")
-        # Two threads missing one new key together ask once (single flight).
-        with tempfile.TemporaryDirectory() as third:
-            subprocess.run(["bash", str(root / "bin" / "session"), "activate", "lead"], check=True,
-                           env={**os.environ, **session_env(third), **as_session("0000-lead0001")})
-            both, asked, errors = threading.Barrier(2), [], []
-
-            def slow_run(command, *args, **kwargs):  # a state-dir ask stays in flight until the other thread has started, so the two contend
-                if command[-1:] == ["state-dir"]:
-                    asked.append(command)
-                    time.sleep(0.5)
-                return real_run(command, *args, **kwargs)
-
-            def contender() -> None:
-                try:
-                    both.wait(HANG_GUARD)
-                    status(third)
-                except BaseException as error:  # surfaced below: a thread's failure fails the test
-                    errors.append(error)
-
-            with patch.object(subprocess, "run", slow_run):
-                threads = [threading.Thread(target=contender) for _ in range(2)]
-                [thread.start() for thread in threads]
-                [thread.join(HANG_GUARD) for thread in threads]
-            if errors or any(thread.is_alive() for thread in threads) or len(asked) != 1:
-                raise ValueError(f"two threads on one cold environment must ask once and both succeed: {len(asked)} asks, {errors}")
+        with patch.object(subprocess, "run", no_process), patch.object(subprocess, "Popen", no_process):
+            status(first, "0000-lead0001")
+            status(second, "0000-solo0002")
+            status(first, "0000-lead0001")
+        # An environment without a registered session for its actor is refused by name, not by a registry failure.
+        with patch.object(subprocess, "run", no_process):
+            code, _, err = engine.cli.run_cli(["status", "--line"], {**os.environ, **session_env(first), **as_session("0000-nobody01")},
+                                              Path(first), io.StringIO(""))
+        if code == 0 or "no registered session for actor nobody01" not in err:
+            raise ValueError(f"an unregistered session must be refused by actor: {code} {err!r}")
 
 
 @pytest.mark.engine
@@ -10805,7 +10770,7 @@ def test_protocol(root: Path, part: str) -> None:
         fake.chmod(0o755)
         registry = root / "bin" / "session"
         for args, session, tool in ((("lead",), "0000-lead0001", "claude"), (("solo",), "0000-cdx00001", "codex")):
-            subprocess.run(["bash", str(registry), "activate", *args], check=True,
+            subprocess.run([str(registry), "activate", *args], check=True,
                            env={**os.environ, **session_env(str(state)), **as_session(session, tool)})
         base = {**os.environ, **session_env(str(state)), "PROTOCOL_BOARD": str(fake), "FAKE_BOARD_CONFIG": str(config),
                 "BEADS_ACTOR": "", "XDG_DATA_HOME": str(tmp / "data"), "XDG_STATE_HOME": str(tmp / "xdg-state")}
@@ -12837,7 +12802,7 @@ def test_protocol(root: Path, part: str) -> None:
             if stopped_reasons.get("fx-s2") != "fx-s2 changed: other rulings read it" or stopped_reasons.get("fx-s1") != stopped_reasons["fx-s2"]:
                 raise ValueError(f"every record of a stop gets the stop's reason, a revised one too: {stopped_reasons}")
             # Codex has no console to observe its runs: the text tells it to run the skill and report.
-            subprocess.run(["bash", str(registry), "activate", "solo"], check=True,
+            subprocess.run([str(registry), "activate", "solo"], check=True,
                            env={**os.environ, **session_env(str(state)), **as_session("0000-cdx00002", "codex")})
             proto("start", "release", "fx-s3", cwd=repo, session="0000-cdx00002")
             proto("step", stdin={"records": {"fx-s3": {**own, "file": "fixed-s2.md"}}}, cwd=repo, session="0000-cdx00002")
@@ -15377,7 +15342,7 @@ def test_protocol(root: Path, part: str) -> None:
             # r28-q126..q128, r29: the registered role autopilot means away. Ask opens no batch, dialog or print: the model reports
             # `act` (the recommendation is the answer; Record releases it with a reversal) or `park` per question.
             def activate(role, session, tool):
-                subprocess.run(["bash", str(registry), "activate", role], check=True,
+                subprocess.run([str(registry), "activate", role], check=True,
                                env={**os.environ, **session_env(str(state)), **as_session(session, tool)})
 
             activate("autopilot", "0000-auto0001", "claude")
@@ -17224,7 +17189,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         Rules.project = str(project)
         for args, identity in ((("agent", "--pulls", "implement,review"), as_session("0000-aaaa1111", "codex")), (("agent", "--pulls", "plan,implement"), as_session("0000-plan0001")),
                                (("lead",), as_session("0000-lead0001")), (("solo",), as_session("0000-solo0001")), (("autopilot",), as_session("0000-auto0001"))):
-            subprocess.run(["bash", str(registry), "activate", *args], check=True, capture_output=True, env={**os.environ, **session_env(state_dir), **identity, **project_env})
+            subprocess.run([str(registry), "activate", *args], check=True, capture_output=True, env={**os.environ, **session_env(state_dir), **identity, **project_env})
         failures = []
         with patch.dict(os.environ, session_env(state_dir)), patch.object(board, "holder_gone", lambda *a: False), patch.object(board, "person", lambda: "anna"):
             dealt = [] if phase == "rest" else sorted(registered.items())[int(phase.removeprefix("cases-")):: BOARD_RULES_SHARDS]

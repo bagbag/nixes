@@ -34,7 +34,7 @@
           },
           {
             "type": "command",
-            "command": "bash \"$HOME/.agents/bin/session\" alive",
+            "command": "\"$HOME/.agents/bin/session\" alive",
             "timeout": 10
           }
         ]

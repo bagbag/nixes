@@ -46,6 +46,10 @@ from fractions import Fraction
 from functools import cached_property
 from typing import NamedTuple
 
+BIN = Path(__file__).resolve().parent  # the folder of the tools: the session registry module and bin/scratch sit beside this file
+sys.path.insert(0, str(BIN))  # through a symlink, a copied install and a SourceFileLoader load (no bin on sys.path)
+import session_registry  # noqa: E402
+
 HOLDS_LEGEND = 'holds a/b: a stops at a milestone, b counts everything downstream'
 IDLE_HOURS = 1  # holds without activity (holder's tool call, else item update) for longer are hinted as idle
 WORKER_CAP = 3  # workers a session targets unless registered with its own (activate --workers); Codex thread limits lower it
@@ -111,7 +115,6 @@ RECORD_SECTIONS = ('Question', 'Alternatives Considered', 'Decision', 'Rationale
 # link lives exactly until release. The partial rule's name sits in the new record's metadata.
 REVISES = 'tracks'
 REVISES_RULE = 'board.revises_rule'
-REGISTRY = Path(__file__).resolve().parent / 'session'
 SYNC_SECONDS = float(os.environ.get('AGENT_BOARD_SYNC_SECONDS') or 60)  # the send window and the pull interval; tests shorten it
 PULL_TIMEOUT = 5  # a pull a command waits for gives up after this
 SYNC_TIMEOUT = 300  # a sync running longer counts as stuck
@@ -224,7 +227,6 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-_actors: dict[tuple, str | None] = {}
 SESSION_ENVIRONMENT = ('CODEX_SESSION_ID', 'CODEX_THREAD_ID', 'CLAUDE_CODE_SESSION_ID')  # a session's ids; none set: a person's terminal
 
 
@@ -233,11 +235,10 @@ def derived_actor() -> str | None:
     actor = os.environ.get('BEADS_ACTOR', '').strip()
     if actor:
         return actor
-    key = tuple(os.environ.get(name, '') for name in SESSION_ENVIRONMENT)
-    if key not in _actors:
-        result = subprocess.run(['bash', str(REGISTRY), 'actor'], capture_output=True, text=True)
-        _actors[key] = result.stdout.strip() if result.returncode == 0 else None
-    return _actors[key]
+    try:
+        return session_registry.actor(os.environ)
+    except session_registry.RegistryError:
+        return None
 
 
 def acting(actor: str | None = None) -> str | None:
@@ -250,7 +251,7 @@ def acting(actor: str | None = None) -> str | None:
         return actor
     derived = derived_actor()
     if derived is None and any(os.environ.get(name, '').strip() for name in SESSION_ENVIRONMENT):
-        raise refuse('actor.none', "this session's actor cannot be derived (bin/session actor failed): a write is refused, never made as the user")
+        raise refuse('actor.none', "this session's actor cannot be derived (session_registry.actor failed): a write is refused, never made as the user")
     return derived
 
 
@@ -1445,12 +1446,12 @@ def bd_show(ids: list[str], *flags: str, comments: bool = True) -> list[dict]:
 
 
 def registrations() -> tuple[list[dict], set[str]]:
-    """(readable registrations, actors of the files that cannot be read): one `session list` call. An unreadable
-    file's session counts as unregistered; the person is told once."""
-    result = subprocess.run(['bash', str(REGISTRY), 'list'], capture_output=True, text=True)
-    if result.returncode != 0:
-        raise fault(f'session registry unreadable: {result.stderr.strip()}')
-    rows = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    """(readable registrations, actors of the files that cannot be read): one registry read with the activity
+    times. An unreadable file's session counts as unregistered; the person is told once."""
+    try:
+        rows = list(session_registry.entries(os.environ, times=True))
+    except session_registry.RegistryError as error:
+        raise fault(f'session registry unreadable: {error}')
     skipped = [row['unreadable'] for row in rows if 'unreadable' in row]
     for file in skipped:
         print(f'session: skipped unreadable registration {file}', file=sys.stderr)
@@ -1720,8 +1721,10 @@ class Board:
     def ended(self) -> set[str]:
         """Actors of the sessions whose registration was pruned (session `ended`), read on first use."""
         if self._ended is None:
-            result = subprocess.run(['bash', str(REGISTRY), 'ended'], capture_output=True, text=True)
-            self._ended = set(result.stdout.split()) if result.returncode == 0 else set()
+            try:
+                self._ended = set(session_registry.ended(os.environ))
+            except session_registry.RegistryError:
+                self._ended = set()
         return self._ended
 
     def hydrate(self, ids) -> None:
@@ -3454,7 +3457,7 @@ BASE_FILE = '.base.json'  # per exported item: {field: hash of the text exported
 
 def scratch_dir() -> Path:
     """This session's scratch folder (bin/scratch dir)."""
-    result = subprocess.run([sys.executable, str(REGISTRY.parent / 'scratch'), 'dir'], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, str(BIN / 'scratch'), 'dir'], capture_output=True, text=True)
     if result.returncode != 0 or not result.stdout.strip():
         raise fault(f'no scratch folder: {(result.stderr or result.stdout).strip()}')
     return Path(result.stdout.strip())

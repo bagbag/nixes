@@ -503,7 +503,7 @@ describe('band', () => {
     describe('worker selects in the session rows', () => {
       const row = (session: string, role: string, workers: { active: number; cap: number } | null, state = 'active') =>
         ({ session, role, actor: session.slice(-8), tool: 'claude', pulls: [], holds: 0, workers, state })
-      const set = (w: { calls: { argv: string[] }[] }) => w.calls.filter(one => one.argv.includes('set-workers')).map(one => one.argv.slice(2))
+      const set = (w: { calls: { argv: string[] }[] }) => w.calls.filter(one => one.argv.includes('set-workers')).map(one => one.argv.slice(1))
 
       test('a pick on another session sets that session, without a model turn', async ($, on) => {
         const { w, clock } = world(on, { role: lead, sessions: [row(SESSION, 'lead', { active: 0, cap: 3 }), row('other-agent-1', 'agent', { active: 1, cap: 3 })] })

@@ -12,7 +12,6 @@ from typing import Literal
 
 VERSION = 1  # the show --json contract and the state file schema
 BIN = Path(__file__).resolve().parent.parent  # the bin folder: this package's parent
-REGISTRY = BIN / 'session'
 BOARD = BIN / 'board'
 CHECK_CAP = 10  # check cycles before the machine asks the user how to go on
 BATCH = 4  # AskUserQuestion takes 1-4 questions

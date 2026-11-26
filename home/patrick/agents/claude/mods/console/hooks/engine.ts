@@ -23,7 +23,7 @@ export async function home($: $): Promise<string> {
 }
 
 async function registry($: $, args: readonly string[]): Promise<Ran> {
-  const ran = await $.process.run(['bash', binary(await home($), 'session'), ...args], { timeoutMs: 10_000 })
+  const ran = await $.process.run([binary(await home($), 'session'), ...args], { timeoutMs: 10_000 })
   return { exitCode: ran.exitCode, stdout: ran.stdout, stderr: ran.stderr }
 }
 

@@ -74,9 +74,11 @@ let
     "session-activity.sh"
   ];
   # Installed under ~/.agents/bin; the rest of agents/bin is build and test tooling. protocol_engine is the
-  # package bin/protocol imports from beside itself.
+  # package bin/protocol imports from beside itself; session_registry.py is the module bin/session, bin/board,
+  # bin/protocol and bin/round-report import from beside themselves.
   tools = [
     "session"
+    "session_registry.py"
     "board"
     "protocol"
     "protocol_engine"

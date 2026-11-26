@@ -216,7 +216,7 @@ def setup() -> None:
             if role == 'none':
                 continue
             env = {**base_env(side), 'CLAUDE_CODE_SESSION_ID': session(side, role)}
-            subprocess.run(['bash', REGISTRY, 'activate', role, *(['--pulls', 'implement,review,plan'] if role == 'agent' else [])],
+            subprocess.run([REGISTRY, 'activate', role, *(['--pulls', 'implement,review,plan'] if role == 'agent' else [])],
                            cwd=ROOT / side, env=env, capture_output=True, check=True)
     rc, out, err, _ = raw('a', 'init', '--server', '--stealth', '--prefix', 'sb', '--skip-hooks', '--skip-agents')
     if rc:
@@ -1300,7 +1300,7 @@ def t_migrate() -> None:
     check(meta_of('cr2').get('author') == 'abcd1234' and 'author' not in meta_of('cr3'), 'migrate: the author is the holder of record, and none is invented', (meta_of('cr2'), meta_of('cr3')))
     rc, out, err, _ = run(side, 'check', '--limit', '0')
     check(rc == 1 and 'cr-checkpoint' in out and 'convention deviations: 2' in out, 'migrate: check names the live checkpoints, which only the checkpoint conversion settles', err + out)
-    subprocess.run(['bash', REGISTRY, 'activate', 'lead'], cwd=ROOT / side, env={**base_env(side), 'CLAUDE_CODE_SESSION_ID': session(side, 'lead')}, capture_output=True, check=True)
+    subprocess.run([REGISTRY, 'activate', 'lead'], cwd=ROOT / side, env={**base_env(side), 'CLAUDE_CODE_SESSION_ID': session(side, 'lead')}, capture_output=True, check=True)
     checkpoints = HERE.parent / 'skills' / 'board-migrate' / 'scripts' / 'convert-design-checkpoints.py'
     mapping = ROOT / 'checkpoint-mapping.json'
 

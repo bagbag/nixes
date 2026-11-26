@@ -51,7 +51,7 @@ from pathlib import Path
 BD_TESTED = "1.3.1"
 MOD_VALUE = "~/.claude/mods/console"
 # The agents' write folders outside repositories, as (XDG variable, default under HOME, subpath): the state root
-# (bin/scratch, bin/session) and the decision records (bin/protocol_engine/cli.py); the suite checks them.
+# (bin/scratch, bin/session_registry.py) and the decision records (bin/protocol_engine/cli.py); the suite checks them.
 GRANT_ROOTS = (
     ("XDG_STATE_HOME", ".local/state", "agents"),
     ("XDG_DATA_HOME", ".local/share", "agents/decisions"),

@@ -175,7 +175,7 @@ def session_actor() -> str | None:
     <session>/<agent> uses the session part."""
     actor = os.environ.get('BEADS_ACTOR', '').strip()
     if not actor:
-        result = run(['bash', sibling('session', 'AGENT_SESSION_COMMAND'), 'actor'])
+        result = run([sibling('session', 'AGENT_SESSION_COMMAND'), 'actor'])
         actor = result.stdout.strip() if result.returncode == 0 else ''
     return actor.split('/', 1)[0] or None
 

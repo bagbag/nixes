@@ -13,14 +13,15 @@ import json
 import os
 import re
 import statistics
-import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # the registry module beside this file
+import session_registry  # noqa: E402
 
 
 def state_dir() -> str:
     """The registry's state dir; the session tool owns its location."""
-    session = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'session')
-    return subprocess.run(['bash', session, 'state-dir'], capture_output=True, text=True, check=True).stdout.strip()
+    return session_registry.state_dir(os.environ)
 
 
 def moment(text: str) -> datetime.datetime:
