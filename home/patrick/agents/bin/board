@@ -5726,6 +5726,8 @@ def handover(board: Board, args) -> None:
     if result['code']:
         raise fault(f"{args.id}: checks failed, not handed over:\n{result['output']}",
                          next=[{'action': 'fix', 'text': 'fix the failing checks (output above), then hand over again'}])
+    if refusal := open_item_refusal(Board.load(), cr):  # the check ran long: an item filed into the CR meanwhile is not in `board`
+        raise refusal
     look = cr_look(board, cr)
     seen = meta(cr).get('reviewing_tip')
     if status == 'in_review' and result['tip'] != seen:  # the pass records only a tip the reviewer saw; none seen counts as moved (F2)

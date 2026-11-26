@@ -2583,6 +2583,8 @@ def loaded_board(root: Path):
             # A second show fetches pending revision metadata; item reach uses the full open-item graph.
             expected = fake.reads() if fake.reads() in (["show"], ["show", "show"], ["show", "list"], ["show", "show", "list"]) \
                 else ["show", "list"] if reach else ["show"]
+        elif argv[0] == "handover":
+            expected = ["list", "list"]  # a hand-over reads again after its check, for an item filed meanwhile; a refusal before that stops early
         elif argv[0] in ("comment", "close", "create", "defer", "undefer", "gate"):
             expected = fake.reads()  # reads only what it needs (none, the items it closes, a parent)
         elif argv[0] == "health":
@@ -5410,6 +5412,21 @@ def test_board(root: Path, board_env, part: str) -> None:
                 code, _, errors = invoke(["handover", "fx-ovo.c2", "ok"], fake, "aaaa1111")
                 if code != 1 or "items still open" not in errors or any(args[0] in ("update", "comments", "close") for args in fake.writes()):
                     raise ValueError(f"an item still open refuses the hand-over: {code} {errors} {fake.writes()}")
+                # An item filed into the CR while the check runs refuses the hand-over (the check ran after the first look at the items).
+                filed = Path(raw_base) / "filed.flag"
+
+                class FilesDuringCheck(Fake):
+                    def __call__(self, command, **kwargs):
+                        if command[0] == "bd" and command[1] == "list" and filed.exists() and open_design not in self.issues:
+                            self.issues = [*self.issues, open_design]
+                        return super().__call__(command, **kwargs)
+
+                fake = FilesDuringCheck(variant(**ready_cr, **done_item))
+                fake.settings["custom.board.checks"] = f"touch {filed}"
+                code, _, errors = invoke(["handover", "fx-ovo.c2", "ok"], fake, "aaaa1111")
+                filed.unlink()
+                if code != 1 or "items still open" not in errors or any(args[0] in ("comments", "close") or args[:4] == ["update", "fx-ovo.c2", "--status", "in_review"] for args in fake.writes()):
+                    raise ValueError(f"an item filed while the check runs must refuse the hand-over: {code} {errors} {fake.writes()}")
                 # The reviewer's pass: look before goes to accept (the user's Accept), the holder released; a returned item goes back to open.
                 reviewing = {"CR held": {"status": "in_review", "assignee": "bbbb2222", "metadata": {**ready_cr["CR held"]["metadata"], "reviewing_tip": cr_tip}}}
                 fake = Fake(variant(**reviewing, **done_item))
