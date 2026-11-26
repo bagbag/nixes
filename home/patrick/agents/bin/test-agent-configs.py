@@ -10402,14 +10402,30 @@ def test_state_dir_per_environment(root: Path) -> None:
         if (relative := sum(1 for call in run.call_args_list if call.args[0][-1:] == ["state-dir"])) != 2:
             raise ValueError(f"Path('.') from two directories must ask twice: {relative}")
         # Two threads missing one new key together ask once (single flight).
-        with tempfile.TemporaryDirectory() as third, patch.object(subprocess, "run", wraps=real_run) as run:
+        with tempfile.TemporaryDirectory() as third:
             subprocess.run(["bash", str(root / "bin" / "session"), "activate", "lead"], check=True,
                            env={**os.environ, **session_env(third), **as_session("0000-lead0001")})
-            threads = [threading.Thread(target=status, args=(third,)) for _ in range(2)]
-            [thread.start() for thread in threads]
-            [thread.join() for thread in threads]
-            if (together := sum(1 for call in run.call_args_list if call.args[0][-1:] == ["state-dir"])) != 1:
-                raise ValueError(f"two threads on one new environment must ask once: {together}")
+            both, asked, errors = threading.Barrier(2), [], []
+
+            def slow_run(command, *args, **kwargs):  # a state-dir ask stays in flight until the other thread has started, so the two contend
+                if command[-1:] == ["state-dir"]:
+                    asked.append(command)
+                    time.sleep(0.5)
+                return real_run(command, *args, **kwargs)
+
+            def contender() -> None:
+                try:
+                    both.wait(10)
+                    status(third)
+                except BaseException as error:  # surfaced below: a thread's failure fails the test
+                    errors.append(error)
+
+            with patch.object(subprocess, "run", slow_run):
+                threads = [threading.Thread(target=contender) for _ in range(2)]
+                [thread.start() for thread in threads]
+                [thread.join(60) for thread in threads]
+            if errors or any(thread.is_alive() for thread in threads) or len(asked) != 1:
+                raise ValueError(f"two threads on one cold environment must ask once and both succeed: {len(asked)} asks, {errors}")
 
 
 @pytest.mark.engine
