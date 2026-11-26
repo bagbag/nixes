@@ -993,10 +993,15 @@ def sweep_skips_a_locked_repository_and_concurrent_scans_corrupt_nothing(e: Env)
         out = e.scratch('sweep', cwd=here)
     check(out.returncode == 0 and os.path.exists(f'{theirs}/old') and not os.path.exists(f'{mine}/old'),
           f'a repository under its scan lock is skipped, the others swept: {out.stdout}{out.stderr}')
-    runs = [subprocess.Popen([sys.executable, '-B', SCRATCH, 'sweep'], cwd=here, env=e.environ(), stdout=subprocess.PIPE,
+    # Two scans over the root, without the command's trash purge: on the test's skewed clock a concurrent command's purge
+    # takes a trash entry still being built (its wrapper looks weeks old), which is not what this test is about.
+    scan = ('import importlib.machinery as m, importlib.util as u, sys\n'
+            'spec = u.spec_from_loader("scratch", m.SourceFileLoader("scratch", sys.argv[1]))\n'
+            'module = u.module_from_spec(spec); spec.loader.exec_module(module); module.scan_all()')
+    runs = [subprocess.Popen([sys.executable, '-B', '-c', scan, SCRATCH], cwd=here, env=e.environ(), stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True) for _ in range(2)]
     results = [r.communicate(timeout=60) + (r.returncode,) for r in runs]
-    check(all(r[2] == 0 for r in results), f'two sweeps together both exit 0: {results}')
+    check(all(r[2] == 0 for r in results), f'two scans together both exit 0: {results}')
     trash = [(repo, n) for repo in os.listdir(f'{e.root}/.trash') for n in os.listdir(f'{e.root}/.trash/{repo}')]
     check(len(trash) == 62 and len(set(trash)) == 62, f'every idle entry is trashed once: {len(trash)}')
     locks = [str(p) for p in Path(f'{e.root}/.cache').glob('*/scan.lock*')]
