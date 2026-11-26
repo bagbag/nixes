@@ -2570,6 +2570,8 @@ def loaded_board(root: Path):
         # the full-read views one export, show one show.
         live = [issue for issue in fake.issues if issue["status"] != "closed"]
         held = any(issue.get("assignee") for issue in live)
+        # queue and health read the held items' comments once when another session holds one (the stale holds line).
+        held_elsewhere = "--json" not in argv and any(issue.get("assignee") and (not actor or issue["assignee"].split("/")[0] != actor.split("/")[0]) for issue in live)
         parents = {d["depends_on_id"] for issue in live for d in issue.get("dependencies") or [] if d["type"] == "parent-child"}
         if argv[0] == "field":
             expected = fake.reads()  # shows only (discard reads nothing); the fake is reused across the calls of a test
@@ -2584,7 +2586,7 @@ def loaded_board(root: Path):
         elif argv[0] in ("comment", "close", "create", "defer", "undefer", "gate"):
             expected = fake.reads()  # reads only what it needs (none, the items it closes, a parent)
         elif argv[0] == "health":
-            expected = fake.reads() if "export" in fake.reads() else ["list"]
+            expected = fake.reads() if "export" in fake.reads() else ["list", "show"] if held_elsewhere else ["list"]
         elif argv[0] in ("related", "check", "wait", "update", "link", "unlink", "reopen", "move") or argv[:2] in (["ruling", "check-replaces"], ["ruling", "revise"], ["ruling", "release"], ["ruling", "supersede"]):
             expected = ["export"]
             if argv[:2] == ["ruling", "revise"] and (("--holds" in argv and argv[argv.index("--holds") + 1] != "none") ):
@@ -2597,7 +2599,9 @@ def loaded_board(root: Path):
             # claim reads hand-over comments of in_review items, the comments of the session's other holds (staleness), and the
             # blockers a change request lifts (the closed items in a list, shows): after the one list
             expected = fake.reads()
-        elif argv[0] in ("position", "console") and held or argv[0] == "mine" and held:
+        elif argv[0] == "unclaim" and fake.reads()[:1] == ["list"] and set(fake.reads()[1:]) == {"show"}:
+            expected = fake.reads()  # another session's hold: its comments, one show each, for the state shown as it changes hands
+        elif argv[0] in ("position", "console") and held or argv[0] == "mine" and held or argv[0] == "queue" and held_elsewhere:
             expected = ["list", "show"]
         else:
             expected = ["list"]
@@ -2739,7 +2743,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         raise ValueError(f"board position lacks {expected!r}:\n{recent}")
                 if "IDLE" in recent or "board take <id>" in recent:
                     raise ValueError("board position flagged fresh holds as idle")
-                if later.count("IDLE") != 3 or "If that session is gone, a deciding session takes the item: agents board take <id>" not in later:
+                if later.count("IDLE") != 3 or "Assess it (cause, worktree state): leave it, ask its holder" not in later:
                     raise ValueError(f"board position missed idle holds:\n{later}")
 
                 # Session scope (r26-q115/q116/q120): a session lists when it holds items here, or when its project is this
@@ -6910,6 +6914,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                         invoke(["take", "a1"], fake, "lead0001")
                         if not any("--unset-metadata" in w and "reviewing_tip" in w for w in fake.writes()):
                             raise ValueError(f"(a): a taken-over review must start without a seen tip: {fake.writes()}")
+                        # Another session's live work hold with a dirty worktree: take is refused with that state and writes nothing (nixes-lleg9).
+                        (wt / "unsaved.txt").write_text("not committed\n", encoding="utf-8")
+                        held_live = [{**issues[0], "status": "open", "assignee": "aaaa1111", "metadata": {**issues[0]["metadata"], "hold": "work"}}, issues[1]]
+                        fake = Fake(held_live)
+                        code, _, errors = invoke(["take", "a1"], fake, "lead0001")
+                        (wt / "unsaved.txt").unlink()
+                        if code != 1 or fake.writes() or "1 uncommitted, 1 commits ahead of base" not in errors or "--agreed" not in errors:
+                            raise ValueError(f"take of a live work hold must be refused with the worktree state, writing nothing: {code} {errors} {fake.writes()}")
                         # Independence: the session that handed a CR over cannot take its review; another session can.
                         fake = Fake(issues)
                         code, _, errors = invoke(["take", "a1"], fake, "cccc3333")
@@ -15045,7 +15057,7 @@ def test_board_rules(root: Path) -> None:
         cols = columns(row)
         if len(cols) == 6 and cols[1].startswith("`"):
             cells[cols[1].strip("`")] = (cols[3], cols[4], cols[5])
-    open_gaps = {"assignee.stale-evidence": "G25"}  # G25: nixes-qzzc1
+    open_gaps = {}
     problems = []
     for cell, (_, new, existing) in cells.items():
         for column, token in (("New", new), ("Existing", existing)):
@@ -15687,8 +15699,8 @@ def test_board_rules(root: Path) -> None:
                        **{("defer", "any", kind): refused(["defer", SUBJECT[kind], "--reason", "set aside"], None, actor=agent) for kind in ("task", "cr", "decision")},
                        **{("undefer", "any", kind): refused(["undefer", subject], None, actor=agent) for kind, subject in (("task", "r-tdef"), ("cr", "r-crd"))},
                        ("undefer", "any", "decision"): refused(["undefer", "r-qd"], None, issues=None, actor=agent),
-                       ("claim", "any"): refused(["claim", "r-ir"], "your own hand-over", issues=W(r_ir={"metadata": {"author": agent}}), actor=agent), ("take", "any"): refused(["take", "r-held"], None, actor=agent),
-                       ("unclaim", "any"): refused(["unclaim", "r-held"], None, actor=agent),
+                       ("claim", "any"): refused(["claim", "r-ir"], "your own hand-over", issues=W(r_ir={"metadata": {"author": agent}}), actor=agent), ("take", "any"): refused(["take", "r-gate"], "does not apply", actor=agent),
+                       ("unclaim", "any"): refused(["unclaim", "r-gate"], "does not apply", issues=W(r_gate={"assignee": solo}), actor=agent),
                        ("cr reject", "any"): refused(["cr", "reject", "r-cr", "the approach fails"], None, actor=agent),
                        ("gate resolve", "any"): refused(["gate", "resolve", "r-gate", "--reason", "it shipped"], None, actor=agent),
                        ("ruling record", "any"): wrote(["ruling", "record", "r-dec", str(body)], update_has("r-dec", "--status", "decided"), actor=lead),
@@ -15798,6 +15810,8 @@ def test_board_rules(root: Path) -> None:
                                                             ("decision", "r-qd", None))}})
     deep = {"deep_review": "the failure path"}
     keeps = lambda verb_writes: lambda writes, fake: verb_writes(writes, fake) and not any("deep_review" in " ".join(w) for w in writes)
+    # Another session's live hold: refused with its state, asking for --agreed (this world has no worktree: the last comment only).
+    add("assignee.stale-evidence", {(verb, "any"): refused([verb, "r-held"], "--agreed", actor=agent) for verb in ("take", "unclaim")})
     add("meta.deep-review", {  # only the reviewer's pass clears the mark; unclaim, return and the author's hand-over keep it (nixes-fy01y)
         ("unclaim", "any"): wrote(["unclaim", "r-ir"], keeps(update_has("r-ir", "--assignee")), issues=W(r_ir={"assignee": agent, "metadata": {"author": roleless, **deep}}), actor=agent),
         ("return", "any"): wrote(["return", "r-ir", "a finding"], keeps(update_has("r-ir", "--status", "open")), issues=W(r_ir={"assignee": agent, "metadata": {"author": roleless, **deep}}), actor=agent),

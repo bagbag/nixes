@@ -2444,6 +2444,8 @@ def health(board: Board, args) -> None:
         fixed = sum(1 for _, kind, _ in found if kind in COMMAND_FIXED)  # fixed by a board command, not a migration
         hints = (['run /board-migrate'] if fixed < len(found) else []) + ([f'board fixes: {fixed} (agents board check)'] if fixed else [])
         print(f"convention deviations: {len(found)} — {'; '.join(hints)}")
+    for text in stale_hold_lines(board, args.root):
+        print(text)
     queue_rows(board, args.root, 'health')
 
 
@@ -2488,6 +2490,37 @@ def holder_gone(board: Board, known: dict[str, dict], holder: str) -> bool:
     return liveness(entry) == 'GONE' or (entry is None and session_actor(holder) in board.ended())
 
 
+def hold_marks_of(board: Board, held: list[dict], known: dict[str, dict], now: datetime) -> list[tuple]:
+    """Each held item with its holder's registry entry, last item update, recorded holder activity and mark (gone, elsewhere, idle or None)."""
+    holds = []
+    for issue in held:
+        entry = known.get(session_actor(issue['assignee']))
+        updated = board.last_activity(issue)
+        recorded = holder_activity(entry, issue['assignee'])
+        activity = recorded or updated
+        gone = holder_gone(board, known, issue['assignee'])
+        idle = not gone and (activity is None or (now - activity).total_seconds() > IDLE_HOURS * 3600)
+        # This machine can't know another machine's session: no idleness to claim, nothing to offer.
+        elsewhere = shared is not None and entry is None and bool(ACTOR.fullmatch(issue['assignee']))
+        holds.append((issue, entry, updated, recorded, 'gone' if gone else 'elsewhere' if elsewhere else 'idle' if idle else None))
+    return holds
+
+
+def stale_hold_lines(board: Board, root: str | None) -> list[str]:
+    """One line per idle or gone hold of another session (nixes-lleg9): the lead assesses it (plan.md Position), then frees or takes it. An
+    idle hold needs the user's `--agreed`; a deciding session takes a gone one."""
+    me = acting()
+    held = sorted((issue for issue in board.listed(root) if held_by_a_session(issue) and (me is None or session_actor(issue['assignee']) != session_actor(me))),
+                  key=lambda issue: (issue['assignee'], by_priority(issue)))
+    if not held:
+        return []
+    board.hydrate([issue['id'] for issue in held])
+    known = board.registry()
+    return [f"stale holds: {issue['id']} {mark} {age(recorded or updated)} ({holder_label(issue['assignee'], known)}): assess, then take/unclaim"
+            + (' --agreed' if mark == 'idle' else '')
+            for issue, _, updated, recorded, mark in hold_marks_of(board, held, known, utcnow()) if mark in ('idle', 'gone')]
+
+
 def position_data(board: Board, args) -> dict:
     """What `board position` shows: ready work per kind against the sessions handling it, sessions, held items with
     their marks, questions holding work and ready milestones."""
@@ -2514,17 +2547,7 @@ def position_data(board: Board, args) -> dict:
                     'waiting': sum(1 for issue in items if board.kind(issue) == kind and board.waits_of(issue)),
                     'sessions': sum(1 for entry in sessions if kind in session_kinds(entry, ROLE_HANDLES) and liveness(entry) != 'GONE')}
              for kind in KINDS}
-    holds = []
-    for issue in held:
-        entry = known.get(session_actor(issue['assignee']))
-        updated = board.last_activity(issue)
-        recorded = holder_activity(entry, issue['assignee'])
-        activity = recorded or updated
-        gone = holder_gone(board, known, issue['assignee'])
-        idle = not gone and (activity is None or (now - activity).total_seconds() > IDLE_HOURS * 3600)
-        # This machine can't know another machine's session: no idleness to claim, nothing to offer.
-        elsewhere = shared is not None and entry is None and bool(ACTOR.fullmatch(issue['assignee']))
-        holds.append((issue, entry, updated, recorded, 'gone' if gone else 'elsewhere' if elsewhere else 'idle' if idle else None))
+    holds = hold_marks_of(board, held, known, now)
     questions = sorted(((board.holds(issue['id']), issue) for issue in items
                         if issue.get('issue_type') == 'decision' and issue['status'] not in ('in_force', 'deferred')),
                        key=lambda pair: (-pair[0][0], -pair[0][1], by_priority(pair[1])))
@@ -2596,10 +2619,11 @@ def position(board: Board, args) -> None:
     if any(stale_since(board, issue) for issue, *_ in data['held']):
         print(STALE_OTHERS_LEGEND)
     if gone:
-        print(f"  GONE = the holding session ended or its registration was pruned. A deciding session takes {', '.join(gone)}: agents board take <id> (agents board unclaim <id> frees it: the user or a deciding session)")
+        print(f"  GONE = the holding session ended or its registration was pruned. Assess {', '.join(gone)} (cause, worktree state), then a deciding session takes it: "
+              'agents board take <id> (agents board unclaim <id> frees it: the user or a deciding session)')
     if idle:
-        print(f'  idle = no activity for {IDLE_HOURS} h. '
-              'If that session is gone, a deciding session takes the item: agents board take <id>; otherwise only the user frees it: agents board unclaim <id>')
+        print(f'  idle = no activity for {IDLE_HOURS} h. Assess it (cause, worktree state): leave it, ask its holder, or free or take it with the user\'s agreement: '
+              'agents board take <id> --agreed "<what they said>" (agents board unclaim <id> --agreed "<what they said>" frees it)')
 
     section('open questions holding work',
             [line(issue, f'holds {waiting[0]}/{waiting[1]}', issue.get('assignee') or 'unassigned') for waiting, issue in data['questions']],
@@ -2986,6 +3010,8 @@ def queue(board: Board, args) -> None:
             [line(i, cr_stage(i) or '', f"check {check_label(i, cr_info(board, i)['state'])}", f"base {meta(i).get('base') or '-'}",
                   *[problem_line(one) for one in cr_problems(board, i, cr_info(board, i), target)],
                   *([f"after {after_base(board, i)}"] if after_base(board, i) else []), i.get('assignee') or '') for i in live], args.limit)
+    for text in stale_hold_lines(board, args.root):
+        print(text)
     queue_rows(board, args.root, 'queue')
 
 
@@ -4028,14 +4054,55 @@ def require_open(board: Board, ids: list[str]) -> list[dict]:
     return [board.by_id[item_id] for item_id in ids]
 
 
-def elsewhere_refusal(board: Board, issue: dict, verb: str, agreed: str | None) -> BoardError | None:
-    """A shared board's hold by a session outside this machine's registry: only its person frees it, so `take` and `unclaim` refuse
-    without `--agreed` (beads-setup.md Shared boards)."""
-    holder = issue.get('assignee') or ''
-    if shared is None or agreed or not ACTOR.fullmatch(holder) or session_actor(holder) in board.registry():
+def hold_worktree(board: Board, issue: dict) -> str | None:
+    """A work-held change request's worktree as the next holder finds it: uncommitted paths, commits ahead of its fork point, a git operation
+    in progress. None for a hold with no worktree here (a planner's, another kind of record, a worktree already gone)."""
+    if not board.is_cr(issue['id']) or meta(issue).get(HOLD) != 'work':
         return None
-    return refuse('assignee.stale-evidence', f"{issue['id']}: held elsewhere by {holder}, updated {age(board.last_activity(issue))} ago: ask its person; "
-                  f'with their agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
+    try:
+        wt = cr_worktree(main_of(board), issue['id'])
+        if not wt.is_dir():
+            return None
+        dirty = sum(1 for row in git_text(wt, 'status', '--porcelain', '--untracked-files=normal').splitlines() if row.strip())
+    except BoardError:
+        return None
+    fork = meta(issue).get('base_sha')
+    counted = git(wt, 'rev-list', '--count', f'{fork}..HEAD', check=False) if fork else None
+    ahead = f", {counted.stdout.decode().strip()} commits ahead of base" if counted is not None and counted.returncode == 0 else ''
+    state = in_progress_state(wt)
+    return f"worktree {wt}: {dirty} uncommitted{ahead}" + (f', a {state} in progress' if state else '')
+
+
+def hold_state(board: Board, issue: dict) -> str:
+    """What a lead needs before another session's hold changes hands (nixes-lleg9): the worktree state and the age of the last comment."""
+    board.hydrate([issue['id']])
+    moments = [parse_time(c.get('created_at')) for c in issue.get('comments') or []]
+    last = max((m for m in moments if m is not None), default=None)
+    return '; '.join(part for part in (hold_worktree(board, issue), f'last comment {age(last)} ago' if last else 'no comment') if part)
+
+
+def elsewhere_refusal(board: Board, issue: dict, verb: str, agreed: str | None) -> BoardError | None:
+    """The refusals of freeing a hold whose liveness this session cannot judge, both asking for `--agreed` (nixes-lleg9; model.md Holding):
+    a shared board's hold by a session outside this machine's registry (only its person frees it, beads-setup.md Shared boards), and a
+    live hold of another session here, which the caller is no authority over until the user agrees. Each shows the hold's state."""
+    holder = issue.get('assignee') or ''
+    if agreed or not holder:
+        return None
+    if shared is not None and ACTOR.fullmatch(holder) and session_actor(holder) not in board.registry():
+        return refuse('assignee.stale-evidence', f"{issue['id']}: held elsewhere by {holder}, updated {age(board.last_activity(issue))} ago: ask its person; "
+                      f'with their agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
+    actor = acting()
+    if actor is None or session_actor(holder) == session_actor(actor) or table_refusal(board, issue, verb) is None:
+        return None
+    return refuse('assignee.stale-evidence', f"{issue['id']}: held by {holder}, a live session: {hold_state(board, issue)}. Leave it, ask its holder, "
+                  f'or with the user\'s agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
+
+
+def show_hold_state(board: Board, issue: dict, actor: str) -> None:
+    """The state of another session's hold, printed as it changes hands (a gone holder's, or one the user agreed to free)."""
+    holder = issue.get('assignee') or ''
+    if holder and session_actor(holder) != session_actor(actor):
+        print(f"{issue['id']}: {holder}'s hold: {hold_state(board, issue)}")
 
 
 def take_text(actor: str, previous: str, agreed: str | None) -> str:
@@ -4064,6 +4131,7 @@ def take(board: Board, args) -> int:
             failed = True
             print(cap_refusal(issue['id'], over, 'take', 'not taken'), file=sys.stderr)
             continue
+        show_hold_state(board, issue, actor)
         move(issue, 'take', board=board, actor=actor, agreed=frozenset({'gone'}) if args.agreed else frozenset(),
              fields={'reviewing_tip': None} if board.is_cr(issue['id']) and issue['status'] == 'in_review' else None)  # the new holder has seen nothing yet
         comment(issue['id'], take_text(actor, previous, args.agreed))
@@ -4104,6 +4172,7 @@ def unclaim(board: Board, args) -> int:
             failed = True
             continue
         reason = unclaim_text(actor, issue, args.agreed)
+        show_hold_state(board, issue, actor)
         if args.deep_review:  # meta.deep-review: set under the hold, before it is released (nixes-df7kf)
             put_meta(issue, **{DEEP_REVIEW: args.deep_review})
         move(issue, 'unclaim', board=board, actor=actor, agreed=frozenset({'gone'}) if args.agreed else frozenset(), fields={RESUME_NOTE: args.resume} if args.resume else None)  # the status stays for the next claimer; a change request keeps its worktree and branch

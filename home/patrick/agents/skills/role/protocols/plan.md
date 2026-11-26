@@ -20,7 +20,13 @@ findings or stops.
 1. **Position.** Run `agents board queue` and
    `agents board position`; read your session's checkpoint
    ([Arc state](../../shared/project-memory.md#arc-state)).
-   Output: ready CRs and items, rulings to plan, idle holds, questions holding work.
+   Judge each `stale holds` line: read its cause (`agents board show <id>`,
+   the last comment) and, for a CR, its worktree state (the refusal or output of
+   `take` and `unclaim` prints it). Leave the hold, ask its holder, or free or
+   take it: a deciding session takes a GONE hold; an idle live one only with the
+   user's `--agreed`.
+   Output: ready CRs and items, rulings to plan, each stale hold with your
+   judgment (leave, ask, free, take), questions holding work.
 2. **Released rulings.** Plan each under [Released rulings](#released-rulings).
    Output per ruling: `<id> → related <ids>, created <ids>, closed`.
 3. **Frame.** Frame new or reframed outcome work under [Frame](#frame).
