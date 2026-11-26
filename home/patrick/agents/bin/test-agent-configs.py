@@ -6943,9 +6943,10 @@ def test_board(root: Path, board_env, part: str) -> None:
                         # The same hold agreed to: the transfer prints the dirty/ahead state and the last comment as it happens, for take and unclaim.
                         (wt / "unsaved.txt").write_text("not committed\n", encoding="utf-8")
                         for verb in ("take", "unclaim"):
-                            fake = Fake(held_live)
+                            commented_live = [{**held_live[0], "comments": [{"author": "aaaa1111", "text": "stuck on CI", "created_at": "2026-10-22T15:00:00Z"}]}, held_live[1]]
+                            fake = Fake(commented_live)
                             code, output, errors = invoke([verb, "a1", "--agreed", "the user said so"], fake, "lead0001")
-                            if code != 0 or not fake.writes() or "1 uncommitted, 1 commits ahead of base" not in output or "no comment" not in output:
+                            if code != 0 or not fake.writes() or "1 uncommitted, 1 commits ahead of base" not in output or "last comment 30 min ago" not in output:
                                 raise ValueError(f"{verb} --agreed of a live work hold must print the worktree state and the last comment: {code} {output} {errors}")
                         (wt / "unsaved.txt").unlink()
                         # A directory restored over a removed worktree is no worktree: git would walk up to the parent checkout and report its state as the CR's.
@@ -6954,6 +6955,19 @@ def test_board(root: Path, board_env, part: str) -> None:
                         wt_restored.mkdir()
                         (wt_restored / "saved.txt").write_text("saved\n", encoding="utf-8")
                         restored = [{**issues[0], "id": "a1r", "status": "open", "assignee": "aaaa1111", "metadata": {**issues[0]["metadata"], "hold": "work"}}]
+                        # A recorded base git cannot count from is unreadable evidence too, whatever the agreement.
+                        no_base = [{**held_live[0], "metadata": {**held_live[0]["metadata"], "base_sha": "0" * 40}}, held_live[1]]
+                        for argv in (["take", "a1", "--agreed", "the user said so"], ["unclaim", "a1", "--agreed", "the user said so"]):
+                            fake = Fake(no_base)
+                            code, _, errors = invoke(argv, fake, "lead0001")
+                            if code != 1 or fake.writes() or "cannot be counted" not in errors:
+                                raise ValueError(f"{argv} must refuse when the commits ahead of the base cannot be counted, writing nothing: {code} {errors} {fake.writes()}")
+                        # A caller the table refuses gets the table's refusal, not a worktree fault, even where the worktree is unreadable.
+                        for argv in (["take", "a1r"], ["unclaim", "a1r"]):
+                            fake = Fake(restored)
+                            code, _, errors = invoke(argv, fake, "bbbb2222")
+                            if code != 1 or fake.writes() or "not a git worktree root" in errors:
+                                raise ValueError(f"{argv} by an agent must meet the table's refusal before any worktree evidence: {code} {errors} {fake.writes()}")
                         for argv in (["take", "a1r"], ["take", "a1r", "--agreed", "the user said so"], ["unclaim", "a1r", "--agreed", "the user said so"]):
                             fake = Fake(restored)
                             code, _, errors = invoke(argv, fake, "lead0001")
@@ -7973,6 +7987,12 @@ def test_board_liveness(board_env) -> None:
         # queue and health print the stale holds section, indented rows a budgeted view pages: a GONE hold needs no agreement, an idle one asks for
         # --agreed, and so does a GONE one a shared board's registry does not know (a pruned session). The read needs no write authority.
         pruned = {**held_task, "id": "fx-pruned", "assignee": "dead0001"}
+        # Only a thread id is exported and no actor derives: the read-only views still print (a write is refused, a view is not).
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "thread-without-actor"}):
+            for view in (["queue"], ["health"]):
+                code, text, errors = invoke(view, Fake(crowd))
+                if code or "stale holds:" not in text or errors:
+                    raise ValueError(f"{view} must print its stale holds without a derivable actor: {code} {errors}\n{text}")
         stub = types.SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: None)
         for view in (["queue"], ["health"]):
             for shared_board in (False, True):
@@ -7980,6 +8000,10 @@ def test_board_liveness(board_env) -> None:
                     code, text, errors = invoke(view, Fake([*crowd, pruned]))
                 rows = text.split("\nstale holds:\n", 1)[1].split("\n\n")[0].splitlines() if "\nstale holds:\n" in text else []
                 found = {r.split()[0]: r for r in rows if r.startswith("  ")}
+                with patch.object(board, "find_shared", lambda directory=None: stub if shared_board else None), patch.object(board.Board, "ended", lambda self: {"dead0001"}):
+                    advice = invoke(["position"], Fake([*crowd, pruned]))[1]
+                if ("only its person frees it" in advice) != shared_board:
+                    raise ValueError(f"board position must send a shared board's unknown GONE holder to --agreed (shared {shared_board}):\n{advice}")
                 if code or "fx-quiet" not in found or " idle " not in found["fx-quiet"] or not found["fx-quiet"].endswith(" --agreed") \
                         or "fx-pruned" not in found or found["fx-pruned"].endswith(" --agreed") != shared_board \
                         or own_start and (found["fx-gone"].endswith(" --agreed") or " gone " not in found["fx-gone"]):
