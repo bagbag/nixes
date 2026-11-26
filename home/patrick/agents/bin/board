@@ -541,10 +541,10 @@ def authority_refusal(issue: dict, who: tuple[str, ...], command: str, actor: st
     return f"{issue['id']}: {command} is for {allowed}" + (f"; it is held by {holder}" if holder else '')
 
 
-def table_refusal(board: Board, issue: dict, command: str) -> BoardError | None:
+def table_refusal(board: Board, issue: dict, command: str, agreed: frozenset = frozenset()) -> BoardError | None:
     """The Authority check of `move` for the caller, read before a command writes anything else (the table's Who column is the one owner)."""
     row = next((m for m in MOVES if m.command == command and m.group == group_of(board, issue) and issue['status'] in m.frm), None)
-    why = authority_refusal(issue, row.who, command, acting(), board) if row else None  # no row: `move` refuses it
+    why = authority_refusal(issue, row.who, command, acting(), board, agreed) if row else None  # no row: `move` refuses it
     return refuse('status.row', why) if why else None
 
 
@@ -4092,7 +4092,8 @@ def elsewhere_refusal(board: Board, issue: dict, verb: str, agreed: str | None) 
         return refuse('assignee.stale-evidence', f"{issue['id']}: held elsewhere by {holder}, updated {age(board.last_activity(issue))} ago: ask its person; "
                       f'with their agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
     actor = acting()
-    if actor is None or session_actor(holder) == session_actor(actor) or table_refusal(board, issue, verb) is None:
+    if actor is None or session_actor(holder) == session_actor(actor) or table_refusal(board, issue, verb) is None \
+            or table_refusal(board, issue, verb, frozenset({'gone'})) is not None:  # no refusal here for a caller `--agreed` would not admit: the table's own says who may
         return None
     return refuse('assignee.stale-evidence', f"{issue['id']}: held by {holder}, a live session: {hold_state(board, issue)}. Leave it, ask its holder, "
                   f'or with the user\'s agreement: board {verb} {issue["id"]} --agreed "<what they said>"')

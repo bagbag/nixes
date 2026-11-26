@@ -15810,8 +15810,9 @@ def test_board_rules(root: Path) -> None:
                                                             ("decision", "r-qd", None))}})
     deep = {"deep_review": "the failure path"}
     keeps = lambda verb_writes: lambda writes, fake: verb_writes(writes, fake) and not any("deep_review" in " ".join(w) for w in writes)
-    # Another session's live hold: refused with its state, asking for --agreed (this world has no worktree: the last comment only).
-    add("assignee.stale-evidence", {(verb, "any"): refused([verb, "r-held"], "--agreed", actor=agent) for verb in ("take", "unclaim")})
+    # Another session's live hold, for a deciding session --agreed admits: refused with its state, asking for it (this world has no worktree: the
+    # last comment only). An agent session gets the table's refusal instead: --agreed would not admit it.
+    add("assignee.stale-evidence", {(verb, "any"): refused([verb, "r-held"], "--agreed", actor=lead) for verb in ("take", "unclaim")})
     add("meta.deep-review", {  # only the reviewer's pass clears the mark; unclaim, return and the author's hand-over keep it (nixes-fy01y)
         ("unclaim", "any"): wrote(["unclaim", "r-ir"], keeps(update_has("r-ir", "--assignee")), issues=W(r_ir={"assignee": agent, "metadata": {"author": roleless, **deep}}), actor=agent),
         ("return", "any"): wrote(["return", "r-ir", "a finding"], keeps(update_has("r-ir", "--status", "open")), issues=W(r_ir={"assignee": agent, "metadata": {"author": roleless, **deep}}), actor=agent),
