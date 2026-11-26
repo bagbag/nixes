@@ -3631,7 +3631,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 long = "x" * 2501
                 refusal, _ = guarded(["create", "T", "--description", long])
                 if not refusal or "description is 2501 characters" not in refusal or "over the 2500 limit" not in refusal \
-                        or board.FIELD_RULE not in refusal or "agents board ask" not in refusal or "linked doc" not in refusal or "old text" in refusal:
+                        or board.FIELD_RULE not in refusal or "agents board create --type decision" not in refusal or "linked doc" not in refusal or "old text" in refusal:
                     raise ValueError(f"board create took a 2501-character description: {refusal}")
                 for argv in (["create", "T", f"--design={long}"], ["create", "T", "--acceptance", long]):
                     if not guarded(argv)[0]:
@@ -5491,6 +5491,17 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or not any(w[:4] == ["update", "fx-ovo.c1", "--status", "open"] for w in fake.writes()):
                     raise ValueError(f"board return must reuse an open finding item with the same text: {code} {errors} {fake.writes()}")
                 returnable = {"CR ready": {"status": "in_review", "assignee": "lead0001", "metadata": {}}}
+                # A finding is judged as the item description it becomes (the field limit, not the comment limit): 1500 characters pass; a raw
+                # finding under the limit whose formatted description goes over it is refused before any write.
+                fake = Fake(variant(**returnable))
+                code, _, errors = invoke(["return", "fx-ovo.c1", "f" * 1500], fake, "lead0001")
+                if code or not any(w[0] == "create" and any("f" * 1500 in part for part in w) for w in fake.writes()):
+                    raise ValueError(f"board return must accept a finding between the comment and the field limit: {code} {errors} {fake.writes()}")
+                over_by_format = "f" * (board.FIELD_LIMIT - 10)
+                fake = Fake(variant(**returnable))
+                code, _, errors = invoke(["return", "fx-ovo.c1", over_by_format], fake, "lead0001")
+                if code != 1 or fake.writes() or "over the 2500 limit" not in errors:
+                    raise ValueError(f"board return must refuse a finding whose formatted description is over the field limit: {code} {errors} {fake.writes()}")
                 # The comment it writes lists the ids it made: board-composed, so 200 findings (a list over the comment limit) still complete the return.
                 fake = Fake(variant(**returnable))
                 code, _, errors = invoke(["return", "fx-ovo.c1", *[f"finding {n}" for n in range(200)]], fake, "lead0001")

@@ -56,7 +56,7 @@ FORCED_BY, FORCED_REASON = 'forced_hold_by', 'forced_hold'  # item metadata: who
 FIELD_LIMIT = 2500  # characters a work item's description, design, acceptance or notes, and a return's finding, may hold (refused above)
 COMMENT_LIMIT = 1000  # characters a comment a session writes may hold (refused above; the board's packets are exempt) and plain show prints of one
 FIELD_RULE = ('Fields hold the current state; cite rulings and items by id; history stays in agents board bd history; long material goes in a linked doc; '
-              'open decisions (options, paths, trade-offs, planning) are questions (agents board ask), not prose; '
+              'open decisions (options, paths, trade-offs, planning) are questions (agents board create --type decision ... --holds), not prose; '
               'a go to continue ("start it now?") is no decision and stays a plain ask.')  # the one text field export, create --help and the limit refusal print
 WORKER_KINDS = ('implement', 'review')  # kinds workers take; an agent's pulls narrow them
 ROWS = 50  # rows per view section unless --limit (0: all)
