@@ -38,6 +38,11 @@ Who holds it is the holder field, not a status; the model's tables print from
   status, or 1 with no line, is a broken check and fails closed.
   Board-made commits and branch moves run no git hooks: put what a hook
   enforces in `checks`.
+- **Choosing `look`:** landing on the local target is reversible, so the user's gate
+  sits on the irreversible actions after it (push, install or rebuild, a migration
+  on real data, messages to outside parties), not on the landing. Give a CR
+  `look` `before` only with a named one-way or scope reason (the risk test is
+  Decision authority in decision-protocol); a `before` default needs none.
 - **Worktree** `<main>/.worktrees/<cr-id>` on `cr/<cr-id>` (`<main>`: first
   entry of `git worktree list`; `board` excludes `.worktrees/` in
   `.git/info/exclude`: commit no ignore line). All board work for the CR,
