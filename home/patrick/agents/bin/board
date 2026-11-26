@@ -62,7 +62,6 @@ WORKER_KINDS = ('implement', 'review')  # kinds workers take; an agent's pulls n
 ROWS = 50  # rows per view section unless --limit (0: all)
 READ_BUDGET = 35_000  # characters per command output; Codex cuts a call's output above ~40,000 from the middle
 PREVIEW = 600  # characters a cut section still prints
-NEW_ID_WIDTH = 24  # characters the longest id of a record a graph creates can have (prefix, hash, a child's levels); a wait's comment is judged at it
 SHOWN_COMMENTS = 5  # newest comments a plain board show prints, each cut at COMMENT_LIMIT
 SESSION_HOURS = 24  # position lists sessions of this project active or registered this recently (plus any holding items)
 PULLS = ('plan', 'implement', 'review')  # an item's kind (a `kind:` label) is no pull: no rule reads it
@@ -7202,8 +7201,8 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
             node['metadata'] = {**(node.get('metadata') or {}), **settings}
     links, types = plan_links(plan)
     for waiter, target, why in given:
-        if why:  # the comment is written after the graph, with the new record's id for a key: judged at the width of the longest such id
-            refuse_long_comment(wait_comment(target.ljust(NEW_ID_WIDTH, 'x') if target in types else target, why))
+        if why:  # the session's reason is what the limit counts; the comment with the new record's id is written after the graph, whole
+            refuse_long_comment(why)
         if target not in types and not target.startswith('external:') and not ((board and target in board.by_id) or bd_show([target], comments=False)):
             raise bad_input(f'{waiter} waits on {target}, which is unknown')
     parents = plan_parents(plan, links)

@@ -4854,14 +4854,18 @@ def test_board(root: Path, board_env, part: str) -> None:
                     raise ValueError(f"create --deps on work makes a wait with no for: refused, naming the forms that give one: {code} {errors} {fake.writes()}")
 
                 class Graphing(Creating):
+                    prefix = "fx"  # the project prefix new ids carry
+
                     def __call__(self, command, **kwargs):
                         if command[0] == "bd" and command[1] == "create" and "--graph" in command:
                             self.calls.append((command[1:], kwargs.get("input")))
+                            keys = [node["key"] for node in json.loads(Path(command[3]).read_text(encoding="utf-8"))["nodes"]]
+                            made = {keys[0]: f"{self.prefix}-new", keys[1]: f"{self.prefix}-task"}
                             self.issues += [{"id": new_id, "title": "t", "issue_type": kind, "status": "open", "priority": 2, "description": "d",
                                              "created_at": "2026-10-22T15:29:00Z", "updated_at": "2026-10-22T15:29:00Z", "dependencies": []}
-                                            for new_id, kind in (("fx-new", "decision"), ("fx-task", "task"))]
+                                            for new_id, kind in ((made[keys[0]], "decision"), (made[keys[1]], "task"))]
                             # bd prints its text lines unless asked for --json: the ids are read from the JSON
-                            return subprocess.CompletedProcess(command, 0, json.dumps({"ids": {"q": "fx-new", "t": "fx-task"}}) if "--json" in command else "Created 2 issues\n", "")
+                            return subprocess.CompletedProcess(command, 0, json.dumps({"ids": made}) if "--json" in command else "Created 2 issues\n", "")
                         return super().__call__(command, **kwargs)
 
                 def bd_graph(plan, *extra, deck=None):
@@ -4901,14 +4905,22 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or "waits_on" in sent[0]["nodes"][1] or ["comments", "add", "fx-task", "Waits on fx-new for the cache API"] not in fake.writes() \
                         or any(w[:1] == ["update"] and w[2:4] == ["--assignee", ""] for w in fake.writes()):
                     raise ValueError(f"a plan's waits_on is a dep bd gets, a comment and a sentence: {code} {errors} {output!r} {sent} {fake.writes()}")
-                # The wait's reason is checked at entry with the longest id its key can become; the comment written with the real id is whole.
-                for what, extra in (("a run", ()), ("a dry run", ("--dry-run",))):
-                    code, _, errors, fake = bd_graph({"nodes": [tasks[0], dict(tasks[1], waits_on=[{"on": "q", "for": "w" * 985}])], "edges": []}, *extra)
+                # The limit counts the session's reason itself, checked at entry; the comment written with the real id is whole, whatever the
+                # project prefix or the plan key's length.
+                class LongPrefix(Graphing):
+                    prefix = "p" * 30
+
+                for what, key, deck, extra in (("a run", "q", Graphing, ()), ("a dry run", "q", Graphing, ("--dry-run",)),
+                                               ("a long plan key", "k" * 40, Graphing, ()), ("a long project prefix", "q", LongPrefix, ())):
+                    waited = [dict(tasks[0], key=key), dict(tasks[1], waits_on=[{"on": key, "for": "w" * (board.COMMENT_LIMIT + 1)}])]
+                    code, _, errors, fake = bd_graph({"nodes": waited, "edges": []}, *extra, deck=deck(list(mine_rows)))
                     if code != 2 or "comment is" not in errors or fake.writes() or any(a[0] == "create" for a, _ in fake.calls):
-                        raise ValueError(f"{what} must refuse a wait reason whose comment can pass the limit with its id, before anything is created: {code} {errors} {fake.calls}")
-                code, _, errors, fake = bd_graph({"nodes": [tasks[0], dict(tasks[1], waits_on=[{"on": "q", "for": "w" * 950}])], "edges": []})
-                if code or ["comments", "add", "fx-task", "Waits on fx-new for " + "w" * 950] not in fake.writes():
-                    raise ValueError(f"a wait reason within the limit must complete the graph with its comment: {code} {errors} {fake.writes()}")
+                        raise ValueError(f"{what} must refuse a wait reason over the limit before anything is created: {code} {errors} {fake.calls}")
+                    waited[1]["waits_on"][0]["for"] = "w" * board.COMMENT_LIMIT
+                    code, _, errors, fake = bd_graph({"nodes": waited, "edges": []}, *extra, deck=deck(list(mine_rows)))
+                    wrote = [w for w in fake.writes() if w[:3] == ["comments", "add", f"{deck.prefix}-task"]]
+                    if code or (not extra and (len(wrote) != 1 or wrote[0][3] != f"Waits on {deck.prefix}-new for " + "w" * board.COMMENT_LIMIT)):
+                        raise ValueError(f"{what}: a wait reason at the limit must complete with its comment written whole: {code} {errors} {fake.writes()}")
                 code, output, errors, fake = bd_graph({"nodes": [tasks[0], dict(tasks[1], waits_on=[{"on": "q", "for": "the cache API"}])], "edges": []}, "--dry-run")
                 if code or "t waits on q for the cache API" not in output or fake.writes() or any(a[0] == "create" for a, _ in fake.calls):
                     raise ValueError(f"a dry run prints the wait sentence and writes nothing: {code} {errors} {output!r} {fake.calls}")
