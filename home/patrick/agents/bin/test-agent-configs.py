@@ -10389,6 +10389,18 @@ def test_state_dir_per_environment(root: Path) -> None:
             status(first, cwd=second)
         if (elsewhere := sum(1 for call in run.call_args_list if call.args[0][-1:] == ["state-dir"])) != 1:
             raise ValueError(f"the same environment in another directory must ask once more: {elsewhere}")
+        # A relative directory is resolved: Path(".") from another process directory asks again.
+        here = os.getcwd()
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b, patch.object(subprocess, "run", wraps=real_run) as run:
+            try:  # directories no call has used yet
+                os.chdir(a)
+                status(first, cwd=".")
+                os.chdir(b)
+                status(first, cwd=".")
+            finally:
+                os.chdir(here)
+        if (relative := sum(1 for call in run.call_args_list if call.args[0][-1:] == ["state-dir"])) != 2:
+            raise ValueError(f"Path('.') from two directories must ask twice: {relative}")
         # Two threads missing one new key together ask once (single flight).
         with tempfile.TemporaryDirectory() as third, patch.object(subprocess, "run", wraps=real_run) as run:
             subprocess.run(["bash", str(root / "bin" / "session"), "activate", "lead"], check=True,

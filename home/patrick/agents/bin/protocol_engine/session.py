@@ -18,7 +18,7 @@ _state_roots_lock = threading.Lock()
 def state_root() -> Path:
     """The registry's state dir; session owns its location, asked once per environment and directory (`show` is not cached)."""
     call = _call.get()
-    key = (str(call.cwd), tuple(sorted(call.env.items())))
+    key = (str(Path(call.cwd).resolve()), tuple(sorted(call.env.items())))  # resolved: a relative cwd names the process's directory now
     with _state_roots_lock:  # one registry call per key, also when threads miss it together
         if key not in _state_roots:
             _state_roots[key] = Path(registry('state-dir').strip())
