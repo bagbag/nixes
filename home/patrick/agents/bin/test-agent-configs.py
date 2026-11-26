@@ -6235,10 +6235,12 @@ def test_board(root: Path, board_env, part: str) -> None:
 
                         _, tip_g, wt_g = make_cr("pr4", "pr4.txt", "p\n")
                         git("tag", "cr/pr4", at_main())
+                        git("config", "branch.cr/pr4.remote", "board")
                         code, output, errors = invoke(["cr", "prune", "pr4"], Fake(dropped_rows("pr4")), "lead0001")
                         if code or "pr4: pass" not in output or "would drop 1 commit" not in output or wt_g.exists() or branch_tip("pr4") \
-                                or git("rev-parse", "--verify", "refs/tags/cr/pr4") != at_main():
-                            raise ValueError(f"board cr prune must list and delete the branch, not a tag named cr/pr4: {code} {output} {errors}")
+                                or git("rev-parse", "--verify", "refs/tags/cr/pr4") != at_main() \
+                                or subprocess.run(["git", "config", "--get", "branch.cr/pr4.remote"], capture_output=True).returncode == 0:
+                            raise ValueError(f"board cr prune must list and delete the branch and its config, not a tag named cr/pr4: {code} {output} {errors}")
 
                         _, tip_m, wt_m = make_cr("pr5", "pr5.txt", "p\n")
                         real_git_text = board.git_text
@@ -6264,6 +6266,56 @@ def test_board(root: Path, board_env, part: str) -> None:
                         _, tip_o, wt_o = make_cr("pr7", "pr7.txt", "p\n")
                         prune_refused("pr7", [cr_issue("pr7", "closed"), cr_item("pr7.i", "pr7", "closed")], "no recorded outcome", wt_o, tip_o)
                         prune_refused("pr7", [cr_issue("pr7", "closed", outcome="landed")], "outcome landed", wt_o, tip_o)
+
+                        # The branch in use by a worktree at another path (moved, or rebasing it detached) refuses, as git branch -D does.
+                        _, tip_v, wt_v = make_cr("pr8", "pr8.txt", "p\n")
+                        moved = Path(repo_root, "elsewhere-pr8")
+                        git("worktree", "move", str(wt_v), str(moved))
+                        prune_refused("pr8", dropped_rows("pr8"), "in use", moved, tip_v)
+                        _, _, wt_r = make_cr("pr9", "pr9.txt", "p\n")
+                        tip_r = commit(wt_r, "pr9b.txt", "q\n", "pr9: second")
+                        rebasing = Path(repo_root, "elsewhere-pr9")
+                        git("worktree", "move", str(wt_r), str(rebasing))
+                        subprocess.run(["git", "-c", "core.editor=true", "rebase", "-q", "-i", "--exec", "false", "main"], cwd=rebasing, capture_output=True)
+                        if subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=rebasing, capture_output=True).returncode == 0:
+                            raise ValueError("the pr9 fixture must stop mid-rebase on a detached HEAD")
+                        prune_refused("pr9", dropped_rows("pr9"), "in use", rebasing, tip_r)
+
+                        # A symbolic cr/<id> is never followed: prune refuses it, and neither it nor the branch it names is deleted.
+                        git("branch", "pr10-target", at_main())
+                        git("symbolic-ref", "refs/heads/cr/pr10", "refs/heads/pr10-target")
+                        fake = Fake(dropped_rows("pr10"))
+                        code, output, errors = invoke(["cr", "prune", "pr10"], fake, "lead0001")
+                        if code != 1 or fake.writes() or git("symbolic-ref", "refs/heads/cr/pr10") != "refs/heads/pr10-target" \
+                                or git("rev-parse", "refs/heads/pr10-target") != at_main():
+                            raise ValueError(f"board cr prune must refuse a symbolic cr/pr10 and delete nothing: {code} {output} {errors}")
+
+                        # A refusal writes nothing to the worktree: its status checks leave a stale index unrefreshed.
+                        _, _, wt_n = make_cr("pr11", "pr11.txt", "p\n")
+                        tip_n = commit(wt_n, ".gitignore", "*.local\n", "pr11: ignore")
+                        Path(wt_n, "keep.local").write_text("only copy\n", encoding="utf-8")
+                        later = time.time() + 100
+                        os.utime(Path(wt_n, "pr11.txt"), (later, later))
+                        index = Path(git("rev-parse", "--path-format=absolute", "--git-path", "index", cwd=wt_n))
+                        before = (index.read_bytes(), index.stat().st_mtime_ns)
+                        prune_refused("pr11", dropped_rows("pr11"), "keep.local", wt_n, tip_n)
+                        if (index.read_bytes(), index.stat().st_mtime_ns) != before:
+                            raise ValueError("board cr prune refused but rewrote the worktree's index")
+
+                        # A tip moved right before the worktree's removal: both stay or both go, and no commit is lost.
+                        _, tip_t, wt_t = make_cr("pr12", "pr12.txt", "p\n")
+                        real_git = board.git
+                        raced = []
+
+                        def move_before_removal(root, *args, **kwargs):
+                            if args[:2] == ("worktree", "remove") and not raced:
+                                raced.append(subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "pr12: raced"], cwd=wt_t, capture_output=True).returncode == 0)
+                            return real_git(root, *args, **kwargs)
+                        with patch.object(board, "git", move_before_removal):
+                            code, output, errors = invoke(["cr", "prune", "pr12"], Fake(dropped_rows("pr12")), "lead0001")
+                        if not raced or (wt_t.is_dir() != (branch_tip("pr12") is not None)) \
+                                or (wt_t.is_dir() and branch_tip("pr12") != git("rev-parse", "HEAD", cwd=wt_t)) or (not wt_t.is_dir() and raced[0]):
+                            raise ValueError(f"board cr prune must delete both or neither around a tip move: {code} {raced} {wt_t.is_dir()} {branch_tip('pr12')} {errors}")
 
                         # A CR with commits of its own and no review cannot land: nothing but a stored review, or the user's own look, covers its series.
                         issues_nr, tip_nr, wt_nr = make_cr("nr1", "nr.txt", "n\n")

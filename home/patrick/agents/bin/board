@@ -4653,13 +4653,16 @@ IN_PROGRESS = (('rebase-merge', 'rebase'), ('rebase-apply', 'rebase'), ('MERGE_H
                ('REVERT_HEAD', 'revert'), ('BISECT_START', 'bisect'))  # git's in-progress marker files in a worktree's git dir, and the state each shows
 
 
+READ_ONLY = {'GIT_OPTIONAL_LOCKS': '0'}  # git status without its index refresh: a question about a worktree writes nothing to it
+
+
 def tree_problem(wt: Path) -> str | None:
     """Why the worktree cannot be rebased or checked: a rebase, merge, cherry-pick, revert or bisect in progress, or uncommitted changes."""
     state = in_progress_state(wt)
     if state:
         return (f'a {state} is in progress in {wt}: end it, then rerun (a rebase a board command stopped on a conflict: resolve its files, '
                 'git add them, rerun that command; any other: its owner finishes or aborts it)')
-    changes = [row for row in git_text(wt, 'status', '--porcelain', '--untracked-files=normal').splitlines() if row.strip()]
+    changes = [row for row in git_text(wt, 'status', '--porcelain', '--untracked-files=normal', env=READ_ONLY).splitlines() if row.strip()]
     if changes:
         shown = ', '.join(row[3:] for row in changes[:5]) + (f' and {len(changes) - 5} more' if len(changes) > 5 else '')
         return f'uncommitted changes in {wt} ({shown}): commit them (one commit per pass) first'
@@ -6210,19 +6213,55 @@ def reject(board: Board, args) -> int:
     return 0
 
 
-def registered_worktree(main: Path, wt: Path) -> dict[str, str] | None:
-    """The `git worktree list --porcelain` fields (worktree, HEAD, branch or detached, locked, prunable) of the registration at `wt`, else None."""
-    for block in git_text(main, 'worktree', 'list', '--porcelain').split('\n\n'):
-        fields = {key: value for key, _, value in (line.partition(' ') for line in block.splitlines())}
-        if fields.get('worktree') and Path(fields['worktree']).resolve() == wt.resolve():
-            return fields
-    return None
+def worktree_entries(main: Path) -> list[dict[str, str]]:
+    """The `git worktree list --porcelain` fields (worktree, HEAD, branch or detached, locked, prunable) of every registration, read-only."""
+    return [{key: value for key, _, value in (line.partition(' ') for line in block.splitlines())}
+            for block in git_text(main, 'worktree', 'list', '--porcelain', env=READ_ONLY).split('\n\n') if block.strip()]
+
+
+def using_branch(entry: dict[str, str], ref: str) -> bool:
+    """The registered worktree has `ref` checked out, or is rebasing or bisecting it (detached meanwhile): what `git branch -D` refuses."""
+    if entry.get('branch') == ref:
+        return True
+    git_dir = worktree_git_dir(Path(entry['worktree']))
+    for marker in ('rebase-merge/head-name', 'rebase-apply/head-name', 'BISECT_START'):
+        try:
+            named = (git_dir / marker).read_text(encoding='utf-8').strip() if git_dir else ''
+        except (OSError, UnicodeDecodeError):
+            continue
+        if named in (ref, ref.removeprefix('refs/heads/')):
+            return True
+    return False
+
+
+def delete_ref_around(main: Path, ref: str, tip: str, removal) -> str | None:
+    """Deletes `ref` (never through a symbolic ref) only if it is still at `tip`, with `removal` run while git holds the ref's lock, and
+    returns None; a moved or locked ref returns git's reason before `removal` runs. Nothing can move it during `removal`, and a failed
+    `removal` leaves the ref. Both or neither."""
+    child = subprocess.Popen(['git', '-C', str(main), 'update-ref', '--no-deref', '--stdin'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+    try:
+        child.stdin.write(f'start\ndelete {ref} {tip}\nprepare\n')
+        child.stdin.flush()
+        if [child.stdout.readline() for _ in range(2)] != ['start: ok\n', 'prepare: ok\n']:
+            return child.stderr.read().strip() or 'git update-ref refused'
+        removal()
+        child.stdin.write('commit\n')
+        child.stdin.close()
+        if child.wait() != 0:
+            raise fault(f"git update-ref: {child.stderr.read().strip() or 'exit ' + str(child.returncode)}")
+        return None
+    finally:  # on a refusal or a failed removal, end of input without `commit` aborts the transaction
+        if not child.stdin.closed:
+            child.stdin.close()
+        child.wait()
 
 
 def prune(board: Board, args) -> int:
-    """`board cr prune <cr>`: deletes a rejected change request's branch and worktree. Every refusal comes before the first deletion; the
-    commits are listed from resolved tips and the branch goes only at the listed tip. Not CR_AWARE: it acts on a CR already closed
-    `dropped`, which a landing in progress cannot be, so settling first would only add writes before a possible refusal."""
+    """`board cr prune <cr>`: deletes a rejected change request's branch and worktree, both or neither. Every check before the deletion
+    reads only (no index refresh); the commits are listed from resolved tips and the branch goes only at the listed tip, under git's ref
+    lock while the worktree is removed. Not CR_AWARE: it acts on a CR already closed `dropped`, which a landing in progress cannot be, so
+    settling first would only add writes before a possible refusal."""
     if not may_attend(board):
         raise refuse('status.prune', 'only a lead or solo session, or a person, prunes a rejected change request')
     known_items(board, [args.id])
@@ -6238,20 +6277,29 @@ def prune(board: Board, args) -> int:
     main = main_root()
     wt, branch = cr_worktree(main, args.id), cr_branch(args.id)
     ref = f'refs/heads/{branch}'
-    tip, entry = rev(main, ref), registered_worktree(main, wt)
+    if pointed := git(main, 'symbolic-ref', '-q', ref, check=False, env=READ_ONLY).stdout.decode().strip():
+        raise refuse('status.prune', f'{args.id}: {branch} is a symbolic ref to {pointed}, which the board never makes: '
+                                     f'git symbolic-ref --delete {ref} if it is not wanted, then rerun')
+    entries = worktree_entries(main)
+    entry = next((each for each in entries if Path(each['worktree']).resolve() == wt.resolve()), None)
+    if elsewhere := [each['worktree'] for each in entries if each is not entry and using_branch(each, ref)]:
+        raise refuse('status.prune', f"{args.id}: {branch} is in use by the worktree at {', '.join(elsewhere)}, not {wt}: "
+                                     'move its work to another branch or finish there, then rerun')
+    tip = rev(main, ref)
     if entry and 'locked' in entry:
         raise refuse('status.prune', f'{args.id}: worktree {wt} is locked ({entry["locked"] or "no reason given"}): git worktree unlock {wt}, then rerun')
     if wt.is_dir():
         if entry is None:
             raise refuse('status.prune', f'{args.id}: {wt} is a directory git does not know as a worktree: remove it yourself, then rerun')
-        head = git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.decode().strip()
+        head = git(wt, 'symbolic-ref', '-q', 'HEAD', check=False, env=READ_ONLY).stdout.decode().strip()
         if head != ref:
-            at = head or f"a detached HEAD at {git_text(wt, 'rev-parse', '--short', 'HEAD').strip()}"
+            at = head or f"a detached HEAD at {git_text(wt, 'rev-parse', '--short', 'HEAD', env=READ_ONLY).strip()}"
             raise refuse('status.prune', f'{args.id}: {wt} is on {at}, not {branch}; commits made there would be lost with it: '
                                          'move them to a branch or drop them yourself, put the worktree back on its branch, then rerun')
         if why := tree_problem(wt):
             raise refuse('status.prune', f'{args.id}: {why}')
-        ignored = [row[3:] for row in git_text(wt, 'status', '--porcelain', '--ignored', '--untracked-files=normal').splitlines() if row.startswith('!! ')]
+        ignored = [row[3:] for row in git_text(wt, 'status', '--porcelain', '--ignored', '--untracked-files=normal', env=READ_ONLY).splitlines()
+                   if row.startswith('!! ')]
         if ignored:
             shown = ', '.join(ignored[:5]) + (f' and {len(ignored) - 5} more' if len(ignored) > 5 else '')
             raise refuse('status.prune', f'{args.id}: ignored files in {wt} would be deleted with it ({shown}): keep or remove them, then rerun')
@@ -6262,14 +6310,16 @@ def prune(board: Board, args) -> int:
         raise refuse('status.prune', f'{args.id}: no branch {branch} and no worktree {wt}: nothing to prune')
     if tip:
         target = rev(main, f'refs/heads/{target_branch(board, main)}')
-        dropped = git_text(main, 'log', '--oneline', f'{target}..{tip}').strip()
+        dropped = git_text(main, 'log', '--oneline', f'{target}..{tip}', env=READ_ONLY).strip()
         print(f"{args.id}: would drop {len(dropped.splitlines())} commit(s) of {branch} beyond the target" + (f":\n{dropped}" if dropped else ''), flush=True)
-        if rev(main, ref) != tip:
-            raise refuse('status.prune', f'{args.id}: {branch} moved while listing; nothing deleted, rerun to see its commits')
-    if wt.is_dir():
-        git(main, 'worktree', 'remove', str(wt))
+    remove = (lambda: git(main, 'worktree', 'remove', str(wt))) if wt.is_dir() else (lambda: None)
     if tip:
-        git(main, 'update-ref', '-d', ref, tip)
+        if held := delete_ref_around(main, ref, tip, remove):
+            raise refuse('status.prune', f'{args.id}: {branch} moved while listing, or another git process holds it; nothing deleted, '
+                                         f'rerun to see its commits ({held})')
+        drop_upstream(main, branch)
+    else:
+        remove()
     print(f'pruned {args.id}: branch {branch} and worktree {wt} deleted')
     return 0
 
