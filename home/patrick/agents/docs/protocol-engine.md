@@ -395,7 +395,8 @@ session's records`), one run per session, on a board only:
   `start release <ids>` takes others; ids another live (or idle) session holds are
   refused, a gone session's hold is taken, unheld records are claimed.
 - Re-check and Board check give each changed record a reach: contained, with
-  `touches` `own` (only the model's rationale or evidence; `file` is the corrected
+  `touches` `own` (only the model's rationale or evidence, or a correction that
+  follows a later decision of the user's in the set, which it names; `file` is the corrected
   record text) or `decision` (what the user decided, or a clause the chosen
   option did not state; unsure counts as decision), or spreads. Contained + decision drops the
   record from the set (its reason shows at the next round's Stage); spreads
@@ -423,8 +424,14 @@ session's records`), one run per session, on a board only:
   as a plain ask (a `step` there is refused); once given, the release runs on
   with no question open. The closing report lists what was released (revised
   records with their change), superseded and closed, what left the set with its
-  reason, and every own ruling. A superseded record of the set is never
-  released (nixes-2yhcl).
+  reason, and every own ruling. A drop after the board check (an unsure ruling, a
+  scoped pass) runs the blocker check again, so a record waiting on the dropped
+  one leaves too. A record another of the set supersedes in full is never
+  released (nixes-2yhcl): it writes no owner and closes no question; a close
+  stays only on the records that release. The state keeps an early
+  `/release-round` as `stamp` and the go in effect as `go` (the Log says `go`);
+  a release saved with the retired Approval or Ask step loads at Go (or Owners,
+  with the go it had).
 - Owner writes checks each owner: written paths exist (repo paths from the
   board root, absolute and `~` as written; installed files as rendered),
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending
@@ -552,10 +559,8 @@ lines merge), a release's `records` with their state, and `stopped` (the last re
 shown while no run is open), and `next` (no run open: `{"release": {"count"}}` while the session holds decided
 board records a bare release would take, counted at a round's or release's close
 and by `protocol next` (`show` never reads the board), and the stored proposal's
-`rounds` (each `title`, `summary`, `estimate`, `why`, `fresh`, `ids` and `idTitles`), present once a proposal is stored and empty when it proposes only a compaction; null when none). The engine-issued release approval question is `Release the
-session's 3 records?`, an unsure ruling first and cut to fit; the text before the
-dialog prints every ruling in full (all reasons for asking go to the model's ask text and
-the Log). `start` with a release open refuses and says that for a question to the
+`rounds` (each `title`, `summary`, `estimate`, `why`, `fresh`, `ids` and `idTitles`), present once a proposal is stored and empty when it proposes only a compaction; null when none).
+`start` with a release open refuses and says that for a question to the
 user, `protocol abandon` releases nothing and `start release` takes the same
 records again.
 `answer` and `decline` print the show state with the note for the console's

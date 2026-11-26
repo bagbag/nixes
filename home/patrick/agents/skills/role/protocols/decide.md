@@ -181,9 +181,13 @@ user.
 3. **Own rulings.** Report them in the fields the engine asks for.
 4. **Go.** The user's `/release-round` is the go; without it, ask for it as a
    plain ask ([Asking the user](../../shared/asking.md#standing-rules)). The
-   engine asks no question. After the go, commit the set's owner writes on the
-   target branch without asking (AGENTS.md Authorized workflows); ask first
-   when a path holds the user's uncommitted edits.
+   engine asks no question. Mark each owner write: `write` (no CR, no look) or
+   `show` (its diff joins the ask for the go; the user can switch a mark).
+   Draft each `show` write as a patch in your scratch folder. After the go,
+   commit the `write` owner writes on the target branch without asking
+   (AGENTS.md Authorized workflows); apply and commit a `show` patch only after
+   the user has seen its diff and said yes (ask for that as a plain ask when the
+   go came first); ask first when a path holds the user's uncommitted edits.
 5. **Owner writes.** Move superseded text to `history/` under project-memory.
    Write a rule a project's convention owners (coding style, module authoring)
    state now; only READMEs, other skills and source wait for their work. For a
@@ -197,8 +201,9 @@ user.
 - A contained change to the user's decision, a clause the chosen option did not
   state, an own ruling not sure (or an unsure change) or an open premise: only
   that record goes to a round, its reason shown at that round's Stage. A
-  correction of your own rationale or evidence stays in the release and is
-  listed in its report.
+  correction of your own rationale or evidence, or one that follows a later
+  decision of the user's in the set (name it), stays in the release and is listed
+  in its report.
 - A question for the user during an open release: `protocol abandon`.
 
 **Exit:** the set is released, each rule sits in its owner, and the counts are
