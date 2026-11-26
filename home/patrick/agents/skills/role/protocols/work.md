@@ -84,7 +84,7 @@ findings or stops.
 
 A worker briefed with items of a CR its session holds (an item has no holder:
 the CR's hold covers it): read the item and its rulings, work by absolute path in the CR's worktree,
-run the gates, then commit and close under
+run the gates (targeted tests through `agents board slot -- <command>`), then commit and close under
 [Change requests](../../shared/change-requests.md#change-requests) Items;
 report to the session. It does not hand over, rebase or land.
 

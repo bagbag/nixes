@@ -47,7 +47,7 @@ steps 3-7.
 6. **Fix.** Unless the brief forbids assessor fixes, fix wording, doc,
    comment and local design findings yourself, and fix a code finding when
    the fix is the only clean option and stays within a few lines, as
-   commits on `cr/<id>` in its worktree; run the targeted tests the fix covers
+   commits on `cr/<id>` in its worktree; run the targeted tests the fix covers through `agents board slot -- <command>`
    ([Evidence and gates](../../shared/acceptance.md#evidence-and-gates): the board's check runs once per tree).
    Return larger fixes, and every fix to a design that opens a one-way
    door, to the author.
