@@ -13791,6 +13791,10 @@ def test_protocol(root: Path, part: str) -> None:
                         needle="fx-c1", **codex_repo)
                 if shown(**codex_repo)["step"] != "go":
                     raise ValueError("a Codex go naming another record set must leave the release at Go")
+            refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "go ahead"},
+                    needle="typed /release-round", **codex_repo)
+            if shown(**codex_repo)["step"] != "go":
+                raise ValueError("a Codex go quoting no /release-round must leave the release at Go")
             refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "fx-other", "quote": "/release-round fx-c1"},
                     needle="quoted words name fx-c1", **codex_repo)
             proto("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "/release-round"}, **codex_repo)
