@@ -924,7 +924,7 @@ export async function pressView($: $, agentId: string | undefined): Promise<void
   if (viewed.deny !== undefined) $.ui.toast(`console: ${viewed.deny}`)
 }
 
-// The change-request presses (r25). The console never lands: Walk through, Accept and Refresh send the lead's request as your message; Return puts it in the prompt for your reason.
+// The change-request presses (r25). The console never lands: Accept and Refresh send the lead's request as your message, Walk through runs /cr-review; Return puts it in the prompt for your reason.
 // Single flight (git works on one tree at a time), held in state so the pane marks the pressed button and its step from the press on.
 type Step = (step: string) => Promise<void>
 

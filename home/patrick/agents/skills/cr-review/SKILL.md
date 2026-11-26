@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 Run in a deciding session (lead or solo). The argument names the change
 request (CR): a design checkpoint included, in any status. Review it yourself,
-reading everything; delegate no review. Claim nothing until Decide. This is
+reading everything. Claim nothing until Decide. This is
 the user's review, distinct from agent review
 (`agents board cr request-review`); the board's term for the user's open
 review folder is User review (accept.md).
@@ -32,8 +32,7 @@ review folder is User review (accept.md).
 2. **Assess** as review protocol step 5, under the shared
    [review method](../shared/review-method.md)
    (`$HOME/.agents/skills/shared/review-method.md`): confirmed defects, the
-   author's disclosed judgment calls, expansion findings. Add no method of
-   your own.
+   author's disclosed judgment calls, expansion findings.
    Output: confirmed findings, risks and open questions with evidence.
 3. **Present** in chat under [Asking the user](../shared/asking.md#asking-the-user)
    (`$HOME/.agents/skills/shared/asking.md`) Walk through, in this order:
