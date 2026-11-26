@@ -125,7 +125,7 @@ WRITE_RETRIES = 4
 # transaction per id, a failing id `continue`s), so a replay would write the ids that already committed again (an appended note twice). A call
 # with at most one id (create --graph has none) is one transaction. The marker is matched on bd's message, not on issue text in stdout.
 WRITE_RETRY_ERROR = 'foreign key conflicts'
-ISSUE_ID = re.compile(r'[A-Za-z][\w]*(?:-[a-z0-9]+)+(?:\.\d+)*')
+ISSUE_ID = re.compile(r'[A-Za-z][\w]*(?:-[a-z0-9]+)+(?:\.\d+)*')  # ids counted by shape: any id-like argument counts, so a doubt means no retry
 # bd's `create --graph` (board's one create path, create_plan) loses a race on the events journal's one counter row (bd_events_seq) to a parallel
 # writer, on any board: it fails at its single sql commit ("graph create: sql commit"), which Dolt rolls back, so nothing of the call was written
 # and it reruns safely. No other write is replayed: bd 1.3.4 `update` with several ids commits per id, and a plain `create` has steps after its
