@@ -402,7 +402,9 @@ def test_pool(label: str | None, weight: int) -> Iterator[list[int]]:
             yield [file.fileno() for file in taken]
 
 
-STOP_GRACE = 5  # seconds a stopped workload's process group has to exit before SIGKILL
+# seconds a stopped workload's process group has to exit before SIGKILL; longer than board-checks.sh's own INT grace (5 s), so its TERM
+# fallback and the suites' cleanup run first
+STOP_GRACE = 15
 
 
 def run_pooled(argv: list[str], lease: list[int], **options) -> subprocess.CompletedProcess:
