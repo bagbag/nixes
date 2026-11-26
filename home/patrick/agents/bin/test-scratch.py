@@ -1010,11 +1010,11 @@ def sweep_skips_a_locked_repository_and_concurrent_scans_corrupt_nothing(e: Env)
     check(os.path.exists(f'{theirs}/recent/f.txt') and os.path.exists(f'{theirs}/fresh.txt'), 'recent entries stay')
 
 
-def paused_purge(e: Env, scenario: str) -> str:
+def paused_purge(e: Env, scenario: str) -> tuple[str, str]:
     """Purge A passes the age check of the expired trash entry `old` and pauses (a hook on trashed_at). Meanwhile, in the
     scenario `purge`, another purge runs; in `restore`, `restore old` runs; then a command trashes a fresh `old` payload.
     The commands start one after the other, each given two seconds to finish (a trash lock makes them wait for A); A then
-    resumes. Returns the trash folder, after every command ended."""
+    resumes. Returns the trash folder and the fresh payload's origin, after every command ended."""
     repo = e.repo('proj')
     mine = e.session_dir(repo)
     e.make(mine, 'old/f.txt', body='expired')
@@ -1049,7 +1049,7 @@ def paused_purge(e: Env, scenario: str) -> str:
     out = subprocess.run([sys.executable, '-B', '-c', drive, SCRATCH, scenario, f'{mine}/again/old'], cwd=repo,
                          env=e.environ(), capture_output=True, text=True, timeout=120)
     check(out.returncode == 0, f'the driven commands end cleanly: {out.stderr}')
-    return os.path.dirname(entry)
+    return os.path.dirname(entry), f'{mine}/again/old'
 
 
 def fresh_payloads(trash: str) -> list[str]:
@@ -1059,14 +1059,67 @@ def fresh_payloads(trash: str) -> list[str]:
 
 @test
 def a_purge_paused_after_its_age_check_never_deletes_a_reused_trash_name(e: Env):
-    trash = paused_purge(e, 'purge')
+    trash, _ = paused_purge(e, 'purge')
     check('fresh' in fresh_payloads(trash), f'the payload trashed after the age check survives: {os.listdir(trash)}')
 
 
 @test
 def a_restore_while_a_purge_is_paused_never_frees_its_name_for_reuse(e: Env):
-    trash = paused_purge(e, 'restore')
-    check('fresh' in fresh_payloads(trash), f'the payload trashed after the age check survives: {os.listdir(trash)}')
+    trash, origin = paused_purge(e, 'restore')
+    # Restore and trash both wait for A's lock and take it in either order: restore may take the fresh entry back.
+    back = os.path.exists(f'{origin}/f.txt') and Path(f'{origin}/f.txt').read_text() == 'fresh'
+    check('fresh' in fresh_payloads(trash) or back, f'the payload trashed after the age check survives: {os.listdir(trash)}')
+
+
+@test
+def a_restore_holds_its_trash_name_from_selection_to_wrapper_removal(e: Env):
+    """Restore has moved the payload and pauses before its cleanup (a hook on os.rename); then a purge runs to the end, a
+    trash of a fresh payload starts (it ends first unless restore holds the trash lock), and restore resumes."""
+    repo = e.repo('proj')
+    mine = e.session_dir(repo)
+    e.make(mine, 'old/f.txt', body='expired')
+    entry = e.scratch('trash', f'{mine}/old', cwd=repo).stdout.strip()
+    e.make(mine, 'again/old/f.txt', body='fresh')
+    drive = ('import fcntl, importlib.machinery as m, importlib.util as u, json, os, subprocess, sys, time\n'
+             'spec = u.spec_from_loader("scratch", m.SourceFileLoader("scratch", sys.argv[1]))\n'
+             'module = u.module_from_spec(spec); spec.loader.exec_module(module)\n'
+             'scratch, entry, fresh, lock = sys.argv[1:5]\n'
+             'real, outcome = os.rename, {}\n'
+             'def command(*args):\n'
+             '    return subprocess.Popen([sys.executable, "-B", scratch, *args], stdout=subprocess.PIPE,\n'
+             '                            stderr=subprocess.PIPE, text=True)\n'
+             'def held():\n'
+             '    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)\n'
+             '    try:\n'
+             '        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+             '        return False\n'
+             '    except BlockingIOError:\n'
+             '        return True\n'
+             '    finally:\n'
+             '        os.close(fd)\n'
+             'def hook(source, target):\n'
+             '    real(source, target)\n'
+             '    if str(source) == entry + "/data" and "purge" not in outcome:\n'
+             '        open(entry + "/trashed", "w").write(f"{time.time() - 8 * 86400}\\n")  # expired from here on\n'
+             '        purge = command("list")\n'
+             '        outcome["purge"] = purge.communicate(timeout=30)[1], purge.returncode\n'
+             '        outcome["trash"] = command("trash", fresh)\n'
+             '        if not held():  # nothing orders the trash after this restore: it runs to its end now\n'
+             '            outcome["trash"].wait(30)\n'
+             'os.rename = hook\n'
+             'code = module.main(["restore", os.path.basename(entry)])\n'
+             'os.rename = real\n'
+             'out, err = outcome["trash"].communicate(timeout=30)\n'
+             'print(json.dumps({"restore": code, "purge": outcome["purge"], "trash": [out.strip(), err, outcome["trash"].returncode]}))')
+    out = subprocess.run([sys.executable, '-B', '-c', drive, SCRATCH, entry, f'{mine}/again/old', f'{e.root}/.cache/.purge.lock'],
+                         cwd=repo, env=e.environ(), capture_output=True, text=True, timeout=120)
+    check(out.returncode == 0, f'the driven commands end cleanly: {out.stdout}{out.stderr}')
+    result = json.loads(out.stdout.splitlines()[-1])  # after restore's own line
+    check(result['restore'] == 0 and Path(f'{mine}/old/f.txt').read_text() == 'expired', f'restore brings the old payload back: {result}')
+    check(result['purge'][1] == 0, f'the purge ends cleanly: {result}')
+    fresh, _, code = result['trash']
+    check(code == 0 and os.path.exists(f'{fresh}/data/f.txt') and Path(f'{fresh}/data/f.txt').read_text() == 'fresh'
+          and not os.path.exists(f'{mine}/again/old'), f'the fresh payload stays in the trash entry trash printed: {result}')
 
 
 @test
@@ -1080,6 +1133,13 @@ def a_trash_lock_that_cannot_be_opened_is_reported_not_skipped_silently(e: Env):
     os.mkdir(lock)  # a directory cannot be opened as the lock file
     out = e.scratch('list', cwd=repo)
     check(out.returncode == 0 and 'trash purge skipped' in out.stderr, f'the skipped purge is reported: {out.stderr}')
+    entry = f'{e.root}/.trash/{os.path.basename(e.folder(repo))}/f'
+    out = e.scratch('restore', 'f', cwd=repo)
+    check(out.returncode == 2 and os.path.exists(f'{entry}/data/f.txt') and not os.path.exists(f'{mine}/f'),
+          f'restore refuses before anything moves: {out.stderr}')
+    e.make(mine, 'g/f.txt')
+    out = e.scratch('trash', f'{mine}/g', cwd=repo)
+    check(out.returncode == 2 and os.path.exists(f'{mine}/g/f.txt'), f'trash refuses before anything moves: {out.stderr}')
 
 
 # migrate

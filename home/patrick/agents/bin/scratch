@@ -367,8 +367,9 @@ def lock_file(lock: Path, wait: bool = False) -> int | None:
 @contextlib.contextmanager
 def trash_lock(wait: bool = True):
     """The lock of the trash's names: whoever frees or allocates a trash name, or checks one to rename it away, holds it,
-    so no name is freed and reused between a purge's age check and its rename. Yields False when wait is off and another
-    holds it. Waiting is brief: holders only rename, create or remove wrappers."""
+    so no name is freed and reused between a purge's age check and its rename, or between restore's selection and its
+    wrapper removal. Yields False when wait is off and another holds it. Waiting is brief: holders only rename, create or
+    remove wrappers (restore's payload move is a rename too)."""
     path = root() / '.cache' / '.purge.lock'
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -655,34 +656,35 @@ def pick_entry(name: str, entries: list[Path]) -> tuple[Path, str | None]:
 
 def cmd_restore(args) -> int:
     folder = repo_folder()
-    entries = trash_entries(folder)
     if args.name is None:
         moment = now()
-        for entry in entries:
+        for entry in trash_entries(folder):
             try:
                 left = TRASH_DAYS - (moment - trashed_at(entry)) / 86400
             except OSError:  # purged meanwhile
                 continue
             print(f'{entry.name}\t{read_origin(entry) or "?"}\t{max(left, 0):.1f} days left')
         return 0
-    entry, note = pick_entry(args.name, entries)
-    origin = read_origin(entry)
-    if origin is None or not (entry / 'data').is_symlink() and not (entry / 'data').exists():
-        raise ScratchError(f'{entry.name}: the trash entry is incomplete')
-    origin = locate_origin(origin, folder)
-    if os.path.isdir(origin) and not os.path.islink(origin):
-        try:
-            os.rmdir(origin)  # an empty folder (scratch dir recreated it) gives way; a full one is refused below
-        except OSError:
-            pass
-    if os.path.lexists(origin):
-        raise ScratchError(f'{origin} is occupied; move it away first (the entry stays in the trash)')
-    try:
-        os.makedirs(os.path.dirname(origin), exist_ok=True)
-        os.rename(entry / 'data', origin)
-    except OSError as error:  # a purge took the entry, or the origin's parent is not a folder
-        raise ScratchError(f'{entry.name}: cannot restore to {origin}: {error.strerror}') from None
+    # Selection, move and wrapper removal hold the trash lock throughout: no purge or trash changes the selected name
+    # meanwhile, so the wrapper removed is the one selected.
     with trash_lock():
+        entry, note = pick_entry(args.name, trash_entries(folder))
+        origin = read_origin(entry)
+        if origin is None or not (entry / 'data').is_symlink() and not (entry / 'data').exists():
+            raise ScratchError(f'{entry.name}: the trash entry is incomplete')
+        origin = locate_origin(origin, folder)
+        if os.path.isdir(origin) and not os.path.islink(origin):
+            try:
+                os.rmdir(origin)  # an empty folder (scratch dir recreated it) gives way; a full one is refused below
+            except OSError:
+                pass
+        if os.path.lexists(origin):
+            raise ScratchError(f'{origin} is occupied; move it away first (the entry stays in the trash)')
+        try:
+            os.makedirs(os.path.dirname(origin), exist_ok=True)
+            os.rename(entry / 'data', origin)
+        except OSError as error:  # the origin's parent is not a folder
+            raise ScratchError(f'{entry.name}: cannot restore to {origin}: {error.strerror}') from None
         shutil.rmtree(entry, ignore_errors=True)
     if note:
         print(f'scratch: restored {note}', file=sys.stderr)
