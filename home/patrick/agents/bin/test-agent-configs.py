@@ -7386,10 +7386,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                         marker = Path(repo_root, "setup.pid")
                         probe.settings.update({"setup": f"echo $$ > {marker}; exec sleep 60", "checks": "true"})
                         known = set(cache_dir.iterdir())
+                        done = threading.Event()
+
                         def interrupt_once_started() -> None:  # signal only after the setup runs, so the stop lands in run_pooled
-                            deadline = time.monotonic() + 60
-                            while not marker.is_file() and time.monotonic() < deadline:
-                                time.sleep(0.05)
+                            while not marker.is_file():
+                                if done.wait(0.05):  # the setup ended or never started: no stop to send
+                                    return
                             os.kill(os.getpid(), signal.SIGINT)
                         timer = threading.Thread(target=interrupt_once_started, daemon=True)
                         stopped_code = None
@@ -7402,6 +7404,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             except KeyboardInterrupt:
                                 pass
                             finally:
+                                done.set()
                                 timer.join()
                                 if stopped_code != 130 and marker.is_file():  # a stop kills the setup's group; only a failed one leaves it
                                     with contextlib.suppress(ProcessLookupError):
