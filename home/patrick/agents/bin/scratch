@@ -8,6 +8,7 @@ Layout under ${XDG_STATE_HOME:-~/.local/state}/agents/scratch/:
   <repo folder>/shared/<name>/      data shared across sessions or items
   .trash/<repo folder>/<name>[-N]/{origin,trashed,size,data}
   .cache/<repo folder>/{cache.json,scan.lock}   .cache/.scanned.json: when the root was last scanned
+  .cache/.purge.lock                the trash purge's lock
 
 Entries expire on their own: the hourly scan (started by dir and status, one per scratch root; `scratch sweep` runs it
 now) goes over every repository folder, each under its own lock, and trashes every top-level entry unchanged (mtime and
@@ -335,10 +336,14 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def lock_scan(folder: Path) -> int | None:
-    """The repository's scan lock as an open descriptor (closing it releases the lock), or None when a scan holds it.
-    A flock dies with its process, so no lock is ever stale; the file stays (unlinking it would let two scans lock
-    different files)."""
-    lock = state_dir(folder) / 'scan.lock'
+    """The repository's scan lock as an open descriptor (closing it releases the lock), or None when a scan holds it."""
+    return lock_file(state_dir(folder) / 'scan.lock')
+
+
+def lock_file(lock: Path) -> int | None:
+    """The lock file's flock as an open descriptor (closing it releases the lock), or None when another holds it. A flock
+    dies with its process, so no lock is ever stale; the file stays (unlinking it would let two holders lock different
+    files)."""
     lock.parent.mkdir(parents=True, exist_ok=True)
     if lock.is_dir() and not lock.is_symlink():
         shutil.rmtree(lock, ignore_errors=True)  # the directory lock older versions left
@@ -501,14 +506,34 @@ def trash_size() -> tuple[int, int]:
 
 
 def purge_trash() -> None:
-    """Rename entries older than TRASH_DAYS to .purging-<name> and delete them in the background."""
+    """Rename entries older than TRASH_DAYS to .purging-<name> and delete them in the background. The deciding and the
+    renaming run under the purge lock, so a purge never renames an entry another purge's deletion has since replaced
+    under the same name; a purge finding the lock held skips (the holder is purging)."""
+    if not (root() / '.trash').is_dir():
+        return  # nothing trashed yet: a read-only command creates nothing
+    lock = lock_file(root() / '.cache' / '.purge.lock')
+    if lock is None:
+        return
+    try:
+        doomed = doom_trash()
+    finally:
+        os.close(lock)
+    if doomed:
+        command = ['rm', '-rf', '--', *map(str, doomed)]
+        if background_off():
+            run(command)
+        else:
+            spawn(command)
+
+
+def doom_trash() -> list[Path]:
     top = root() / '.trash'
     doomed = []
     moment = now()
     try:
         repos = [top / n for n in os.listdir(top)]
     except OSError:
-        return
+        return []
     for repo in repos:
         try:
             names = os.listdir(repo)
@@ -532,12 +557,7 @@ def purge_trash() -> None:
                 except OSError:
                     continue  # another command took it
                 doomed.append(renamed)
-    if doomed:
-        command = ['rm', '-rf', '--', *map(str, doomed)]
-        if background_off():
-            run(command)
-        else:
-            spawn(command)
+    return doomed
 
 
 # Verbs

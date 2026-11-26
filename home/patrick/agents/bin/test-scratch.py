@@ -1010,6 +1010,36 @@ def sweep_skips_a_locked_repository_and_concurrent_scans_corrupt_nothing(e: Env)
     check(os.path.exists(f'{theirs}/recent/f.txt') and os.path.exists(f'{theirs}/fresh.txt'), 'recent entries stay')
 
 
+@test
+def a_purge_paused_after_its_age_check_never_deletes_a_reused_trash_name(e: Env):
+    repo = e.repo('proj')
+    mine = e.session_dir(repo)
+    e.make(mine, 'old/f.txt')
+    entry = age_entry(e.scratch('trash', f'{mine}/old', cwd=repo).stdout.strip(), 8)
+    name, trash = os.path.basename(entry), os.path.dirname(entry)
+    e.make(mine, 'again/old/f.txt')  # trashed later under the same name
+    # Purge A passes the age check of the old entry and pauses (the hook); purge B purges it; a new trash reuses the name.
+    drive = ('import importlib.machinery as m, importlib.util as u, sys\n'
+             'from pathlib import Path\n'
+             'spec = u.spec_from_loader("scratch", m.SourceFileLoader("scratch", sys.argv[1]))\n'
+             'module = u.module_from_spec(spec); spec.loader.exec_module(module)\n'
+             'real, paused = module.trashed_at, []\n'
+             'def hook(entry):\n'
+             '    held = real(entry)\n'
+             '    if not paused:\n'
+             '        paused.append(1)\n'
+             '        module.purge_trash()\n'
+             '        module.move_to_trash(Path(sys.argv[2]), sys.argv[3], 0)\n'
+             '    return held\n'
+             'module.trashed_at = hook\n'
+             'module.purge_trash()')
+    out = subprocess.run([sys.executable, '-B', '-c', drive, SCRATCH, trash.replace('.trash', 'x'), f'{mine}/again/old'],
+                         cwd=repo, env=e.environ(), capture_output=True, text=True, timeout=60)
+    check(out.returncode == 0, f'the driven purges end cleanly: {out.stderr}')
+    kept = [f'{trash}/{n}/data/f.txt' for n in os.listdir(trash) if not n.startswith('.')]
+    check(any(os.path.exists(k) for k in kept), f'the entry trashed after the age check survives: {os.listdir(trash)}')
+
+
 # migrate
 
 @test
