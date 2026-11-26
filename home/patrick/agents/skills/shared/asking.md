@@ -52,6 +52,10 @@ record that needs the user to a round. Give each step's output compactly.
   and claim rests on: the user's words, quoted; the evidence that grounds it
   (source, doc, run or ruling); or your call. Verify or ask anything else
   before stating it; quote only what the user wrote.
+- Every decision with options, paths, trade-offs or planning, in a round or a
+  release, is a question the engine issues. A dialog you open outside the engine
+  for it duplicates the question and cannot be recorded (the quote check refuses
+  its answer). A go to continue is a plain ask in chat.
 - End every explanation with an offer to ask; in a round, none.
 
 <!-- @include shared/question-format.md -->

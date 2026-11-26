@@ -30,5 +30,6 @@ start one with `--discussion` and step 1's decisions as points, with the
    (`$HOME/.agents/skills/shared/asking.md`).
    Output: each invocation and what it changed.
 3. **Ask** the decisions whose premises are settled under asking.md's
-   [Question format](../shared/asking.md#question-format).
+   [Question format](../shared/asking.md#question-format), through the engine
+   only ([Standing rules](../shared/asking.md#standing-rules)).
    Output: the questions; the held decisions, each with what it waits on.
