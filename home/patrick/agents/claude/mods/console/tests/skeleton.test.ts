@@ -630,14 +630,6 @@ describe('dialog gate and capture', () => {
         expect(message(w)).toHaveLength(1)
       })
 
-      test('a release approval takes the same path', async ($, on) => {
-        const { w, clock } = world(on, { round: roundJson({ protocol: 'release', step: 'ask', check: null, questions: [], batch: { ...BATCH, notice: 'Release fx-a\nMy ruling: x\nInstead: y\nWhy not: z' } }) })
-        await start($)
-        await $.turn.complete(complete())
-        await clock.settle()
-        expect(message(w)).toHaveLength(1)
-      })
-
       test('the gate is unchanged: a dialog before the print is blocked once', async ($, on) => {
         world(on, { round: asking() })
         on('tool.call', { tool: 'AskUserQuestion' }, () => answered({ 'Which engine name?': 'protocol' }) as never)
@@ -1082,7 +1074,7 @@ describe('pass recording', () => {
     expect(passes.map(one => one.argv.slice(3))).toEqual([['pass', '--origin', 'bridge']])
   })
 
-  test('a typed /release-round reaches the engine as conditional approval, open run or not; a plugin run does not', async ($, on) => {
+  test('a typed /release-round reaches the engine as the go for a release, open run or not; a plugin run does not', async ($, on) => {
     const { w, session } = world(on, { round: NO_ROUND })
     await start($)
     await $.command.run({ command: 'release-round', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })

@@ -29,8 +29,7 @@ SEEDS = 5  # `protocol next` lists this many seed questions
 PROPOSAL_ROUNDS = 3  # rounds in a stored proposal
 PRUNE_DAYS = 30  # a session's protocol folder without an open round goes after this much inactivity
 CLASSES = ('ruled', 'planning', 'own', 'user')  # decide.md Collect
-KINDS = ('decision', 'confirm-own-rulings')  # every kind a round question can have; only release approval is `confirm-own-rulings`
-STAGED_KINDS = ('decision',)  # what a model stages: a lead's own rulings are ordinary questions (r22-q168), the approval is the engine's
+KINDS = ('decision',)  # what a round question is: a lead's own rulings are ordinary questions (r22-q168)
 OUTCOMES = ('duplicate', 'extend', 'relate', 'supersedes', 'unrelated')
 TAKEOVER = ('duplicate', 'extend')  # the Related outcomes that make the hit the question's `board`
 REVISES, REVISES_RULE = 'tracks', 'board.revises_rule'  # bin/board: the pending-revision link and its partial rule (the validator compares them)
@@ -111,7 +110,7 @@ VERBS = (
 VERB_ORIGINS = {verb.name: verb.origins for verb in VERBS if verb.origins}
 COLLECT_VIEWS = 'decided,questions,accept,review,user'
 LIST_COMMAND = f'agents board health --items {COLLECT_VIEWS}'  # lists the open items Collect offers, but for the ready milestones `board position` lists
-SCOPED_PASSES = ('step-back', 'ground')  # once per release on the revised records, before the approval (r8-q36)
+SCOPED_PASSES = ('step-back', 'ground')  # once per release on the revised records, before the go (r8-q36)
 REACHES = ('contained', 'spreads')  # no "unsure": unsure is spreads (r4-q14, fails closed)
 TOUCHES = ('own', 'decision')  # a contained change: only the model's own parts keeps the record; unsure is decision (r8-q36)
 CAP_CHOICES = ('Continue', 'Ask now', 'Pause')
@@ -136,8 +135,7 @@ def taken_over(q: dict) -> bool:
 
 
 def recommended_suffix(q: dict) -> str:
-    """The mark on the recommended option's label in the dialog: ` (recommended, lean)`. A release approval has none: the
-    engine asks it on every release, so a mark would say nothing about this one (r15 q58)."""
+    """The mark on the recommended option's label in the dialog: ` (recommended, lean)`."""
     return f" (recommended, {q['strength']})" if q.get('strength') else ''
 
 

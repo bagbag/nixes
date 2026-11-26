@@ -18,8 +18,6 @@ def settled_lines(ctx: Context, q: dict) -> list[str]:
 
 def question_parts(ctx: Context, q: dict, board_holds: dict[str, str] | None = None) -> dict[str, str]:
     """The printed parts of a question by name, in print order (empty and absent parts left out)."""
-    if ctx.round['protocol'] == 'release' and q['kind'] == 'confirm-own-rulings':
-        return approval_parts(ctx)
     holds = '' if board_holds is None else board_holds.get(q['board'], '') if q.get('board') else ', '.join(q.get('holds') or [])
     parts = {
         'problem': q.get('problem') or '', 'cases': q.get('cases') or '',
@@ -29,21 +27,6 @@ def question_parts(ctx: Context, q: dict, board_holds: dict[str, str] | None = N
         'priorRulings': words.prior_rulings_text(q),
         'note': (q.get('note') or '').strip(),
     }
-    return {name: text for name, text in parts.items() if text}
-
-
-def approval_parts(ctx: Context) -> dict[str, str]:
-    """What the release's reports hold for the approval: corrections, the board check, own rulings (r24-q99)."""
-    r = ctx.round
-    corrections = [words.correction_revised(rec) for rec in r['set'] if rec['state'] == 'revised'] \
-        + [words.correction_left(rec) for rec in r['set'] if rec['state'] in ('dropped', 'changed')]
-    board = [words.check_superseded(sup) for sup in r['supersedes']]
-    board += [words.check_closes(question, recs) for question, recs in r['closes'].items()]
-    board += [words.check_hit(rid, name, row) for rid, classes in (r.get('checks') or {}).items()
-              for name, rows in classes.items() if rows != 'none' for row in rows
-              if not (name == 'answers' and row['action'] == 'answered: close')]
-    rulings = [words.ruling_block(x, words.ruling_record(x)) for x in r['rulings'] or []]
-    parts = {'corrections': '\n'.join(corrections), 'boardCheck': '\n'.join(board), 'rulings': '\n\n'.join(rulings)}
     return {name: text for name, text in parts.items() if text}
 
 

@@ -1,17 +1,18 @@
 ---
 name: release-round
 description: >-
-  Approve releasing the last round's decided records, or the named ones, if
-  every check holds.
+  Release the last round's decided records, or the named ones, once every
+  check holds.
 argument-hint: "[record ids] [focus and follow-ups]"
 disable-model-invocation: true
 ---
 
 # Release round
 
-Release is approved when all your own rulings are sure (the only realistic
-clean option), every other record passes the Re-check, and no record leaves the
-set or changes; otherwise the release asks me.
+This is my go. A record that needs me (an own ruling not sure, a clause the
+chosen option did not state) leaves the set for a round; the rest releases. The
+release asks no question (asking.md
+[Standing rules](../shared/asking.md#standing-rules)).
 
 Run the release through `protocol` under Release in
 `$HOME/.agents/skills/role/protocols/decide.md`, giving the outputs of its

@@ -69,7 +69,7 @@ A round:
   refused with a pointer to `example`, so a question staged with one waits until a pass renames
   it (r10-q37, q38; no engine check that examples are present, r10-q39). `cases` (the cases that must and must not work), `premises`
   (what it rests on), `rulings` (the lead's own rulings, each with a release's four fields) and `note`
-  are optional and print only when present (r27-q123); an engine-built approval or cap question
+  are optional and print only when present (r27-q123); an engine-built cap question
   carries no parts. The round
   description may carry one `overview` line (at most 240 characters; warned over 160). A refused
   Stage report, or a new question in a pass report, lists every error at once;
@@ -101,9 +101,7 @@ A round:
   so. The console's own dialog sends that line to the model as its prompt; at the model's turn end the console queues the pending pass. The
   dialog hook records the answers and wakes the model itself right away, so a console reload while the dialog is open loses
   no wake-up, and only a decline Esc kept from saving is recorded and sent once the dialog closed. A release
-  approval prints its corrections (revised and dropped records), the board check
-  (supersedes, closes, the other hit rows) and every own ruling in the same layout; a
-  typed or pressed approval opens no dialog and prints nothing. In Claude
+  asks no question and opens no dialog (nixes-8pl6d). In Claude
   sessions the console prints the notice, opens the dialog and records the answers
   with no model turn (r29-q138, r32-q149): when a batch is issued the lead writes
   nothing about the questions and ends its turn, and at the turn's end (not aborted,
@@ -291,7 +289,7 @@ A round:
   loop, and a question the person already saw shows it as changed.
 - Ask issues batches marked `metadata.source = round:<id>:<n>`: the
   recommended option first, labelled "(recommended, strong)" or
-  "(recommended, lean)" (a release approval has no mark), a lean's description
+  "(recommended, lean)", a lean's description
   opening with what it rests on ("Unverified: …" or "Your call: …"; the prefix
   does not count toward the description limit). A batch of two or more is numbered (`1. `, `2. `) in
   the dialog text, which keys the answers. The engine renders the text printed
@@ -391,37 +389,42 @@ session's records`), one run per session, on a board only:
 - `start release` takes the decided records this session holds (a worker's
   holds included, read from the board at the start), minus the records a release
   dropped or stopped on a spreading change; those stay out until a round records
-  them again or a release releases them. A person's Hold and an abandoned release
-  change none of this: a round takes what was held, and a later `start release`
+  them again or a release releases them. An abandoned release
+  changes none of this: a round takes what was held, and a later `start release`
   takes the rest;
   `start release <ids>` takes others; ids another live (or idle) session holds are
   refused, a gone session's hold is taken, unheld records are claimed.
 - Re-check and Board check give each changed record a reach: contained, with
-  `touches` `own` (only the model's rationale, evidence or a clause the chosen
-  option did not state; `file` is the corrected record text) or `decision`
-  (unsure counts as decision), or spreads. Contained + decision drops the
+  `touches` `own` (only the model's rationale or evidence; `file` is the corrected
+  record text) or `decision` (what the user decided, or a clause the chosen
+  option did not state; unsure counts as decision), or spreads. Contained + decision drops the
   record from the set (its reason shows at the next round's Stage); spreads
   stops the run (nothing releases, the records stay decided and held, the
   close names the round for them). Contained + own keeps the record
   `revised`: the engine runs `agents board ruling record <id> <file>` (a failure refuses
-  the report), a conditional approval lapses, and before the approval one
+  the report), and before the go one
   scoped `step-back` then one scoped `ground` pass run on the revised ids
-  whose `## Decision` text changed (a correction leaving it alone still asks)
+  whose `## Decision` text changed
   (console-started and observed like a round's passes; Codex is told to run
   the skill), each reporting the re-check's `records` shape (an own change
   rewrites again, a decision change drops, a spread stops). The pair runs
-  once per release; a later revision does not re-arm it. The approval
-  question and walkthrough name the revised records with their change. The
-  board check names supersedes and answered questions; a premise hit drops
+  once per release; a later revision does not re-arm it. The release
+  report lists the revised records with their change (a correction of the
+  session's rationale or evidence is a listing, a new clause a question in a
+  round: nixes-ylqad). The board check names supersedes and answered questions; a premise hit drops
   the record.
-- Own rulings mark each ruling sure or not. Approval comes from the person
-  only: a typed or pressed `/release-round` (the console relays it as `pass
-  --origin composer|bridge|press` with command `release-round`, which starts
-  the release on the ids leading its arguments, else on the default set, or
-  stamps the open one) approves when every ruling is sure
-  and the set is unchanged (nothing dropped or revised); otherwise an engine-issued `confirm-own-rulings`
-  question goes through the ask machinery (dialog, chat quote, Codex
-  `model-reported`; only the Release or Hold pick counts).
+- Own rulings mark each ruling sure or not; a record with a ruling not sure
+  leaves the set for a round (its reason shows at the next round's Stage), as a
+  record leaving at Re-check does (nixes-8pl6d). The release asks no question:
+  the go comes from the person only, a typed or pressed `/release-round` (the
+  console relays it as `pass --origin composer|bridge|press` with command
+  `release-round`, which starts the release on the ids leading its arguments,
+  else on the default set, or stamps the open one). The Go step waits for it
+  as a plain ask (a `step` there is refused); once given, the release runs on
+  with no question open. The closing report lists what was released (revised
+  records with their change), superseded and closed, what left the set with its
+  reason, and every own ruling. A superseded record of the set is never
+  released (nixes-2yhcl).
 - Owner writes checks each owner: written paths exist (repo paths from the
   board root, absolute and `~` as written; installed files as rendered),
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending

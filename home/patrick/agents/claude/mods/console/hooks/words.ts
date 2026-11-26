@@ -148,14 +148,13 @@ function stepWords(round: ConsoleRound): string {
     case 'select': return p === null || p.candidates === null ? 'selecting' : `selecting from ${plural(p.candidates, 'candidate')}`
     case 'stage': return p === null || p.selected.length === 0 ? 'staging' : `staging questions for ${someIds(p.selected)}`
     case 'related': return 'resolving related items'
-    case 'ask': return round.protocol === 'release' ? (count('asked') > 0 ? 'asking your approval' : 'approval to ask again')
-      : `asking · ${count('asked')} in the dialog${count('ready') > 0 ? ` · ${count('ready')} to come` : ''}`
+    case 'ask': return `asking · ${count('asked')} in the dialog${count('ready') > 0 ? ` · ${count('ready')} to come` : ''}`
     case 'record': return `recording ${plural(count('answered'), 'answer')}`
     case 'recheck': return `re-checking ${plural(inSet(round), 'record')}`
     case 'board-check': return `board check of ${plural(inSet(round), 'record')}`
     case 'own-rulings': return 'listing own rulings'
     case 'scoped': return 'checking the revised records'
-    case 'approval': return 'approval'
+    case 'go': return 'waiting for your /release-round'
     case 'owners': return 'checking owner writes'
     case 'release': return 'releasing; rerun waits'
     default: return String(round.step)

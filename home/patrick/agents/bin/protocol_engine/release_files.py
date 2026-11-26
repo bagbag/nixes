@@ -19,8 +19,6 @@ from .away import SWITCH_TO_SOLO
 
 RECORD_FILE = re.compile(r'^(r(\d+))-(q\d+)\.md$')
 RELEASED = re.compile(r'^## Released[ \t]*$', re.M)
-# The approval's origin as the hand-written blocks word it (`user in chat: "…"`).
-WHERE = {'dialog': 'in the question dialog', 'model-reported': 'in the question dialog', 'chat': 'in chat'}
 
 
 def is_released(text: str) -> bool:
@@ -98,12 +96,11 @@ def write_atomic(path: Path, text: str) -> None:
 
 
 def released_line(approval: dict) -> str:
-    """`2026-11-11, user in the question dialog: "Release"`, from the approval the person gave."""
+    """`2026-11-11, user in chat: "/release-round".`, from the go the person gave."""
     date = approval['at'][:10]
     if approval['origin'] == 'press':
         return f'{date}, user pressed /release-round.'
-    quote = (approval.get('quote') or '').strip() or ('/release-round' if approval['how'] == '/release-round' else 'Release')
-    return f"{date}, user {WHERE.get(approval['origin'], 'in chat')}: \"{quote}\"."
+    return f'{date}, user in chat: "/release-round".'
 
 
 def read_correction(ctx: Context, rec: dict, source: str) -> tuple[str, str]:

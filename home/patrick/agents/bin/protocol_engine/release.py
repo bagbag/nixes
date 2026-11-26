@@ -6,83 +6,46 @@ import re
 import subprocess
 from pathlib import Path
 
-from .base import ProtocolError, TITLE_MAX, env, lines, utcnow
+from .base import ProtocolError, env, lines, utcnow
 from . import schema, words
-from .store import next_id
 from .boards import statuses
-from .engine import Context, PROTOCOLS, Protocol, Step, clear_reading, fail
+from .engine import Context, PROTOCOLS, Protocol, Step, fail
 from .told import first_time, report_hint
 from .record import refresh_board
 from .release_files import release_files_enter
-from .ask import approval_question, approval_reasons, ask_enter, ask_text
-from .release_set import (
-    APPROVE, HOLD, in_set, recheck_accept, recheck_text, release_label, set_record, set_rows, start_release, stop
-)
+from .away import away_guard
+from .release_set import in_set, recheck_accept, recheck_text, release_label, set_record, set_rows, start_release, stop
 from .release_checks import (
     board_check_accept, board_check_enter, board_check_text, own_rulings_accept, own_rulings_text, scoped_accept,
     scoped_enter, scoped_text
 )
 
 
-def release_question_text(ctx: Context) -> str:
-    """`Release 3 records? Unsure: tstdl-a (…) Revised: tstdl-b (…)`: an unsure ruling first (r14 q56), within the dialog
-    limits whatever the set holds; the notice before the dialog prints each ruling in full."""
-    return words.release_question_text(len(in_set(ctx)), bool(ctx.round.get('source')),
-                                       [x for x in ctx.round['rulings'] or [] if not x['sure']],
-                                       [rec for rec in ctx.round['set'] if rec['state'] == 'revised'])
-
-
-def approve(ctx: Context, origin: str, how: str, quote: str | None = None) -> str:
-    ctx.round['approval'] = {'origin': origin, 'how': how, 'quote': quote, 'at': utcnow()}
-    ctx.log('approved', origin=origin, how=how)
+def approve(ctx: Context, origin: str) -> str:
+    ctx.round['approval'] = {'origin': origin, 'how': '/release-round', 'quote': None, 'at': utcnow()}
+    ctx.log('approved', origin=origin, how='/release-round')
     return 'owners'
 
 
-def approval_enter(ctx: Context) -> str | None:
-    """Approval from a person only (r3-q7): a typed or pressed /release-round counts when every own ruling is sure and the set
-    is unchanged (r4-q16); otherwise an engine-issued dialog question asks."""
+def go_enter(ctx: Context) -> str | None:
+    """The person's go (r3-q7, r4-q16): a typed or pressed /release-round, a plain ask, never a question. The release runs on
+    from here with no question open: what needs the person has left the set for a round."""
     r = ctx.round
     if r['approval']:
         return 'owners'
-    q = approval_question(ctx)
-    if q and q['status'] == 'answered':
-        if q['answer'] == APPROVE:
-            return approve(ctx, q['origin'], 'dialog question', q.get('quote'))
-        if q['answer'] == HOLD:
-            return stop(ctx, words.held_at_approval(q['origin']), [], hold=True)
-        # the user's own words (Codex model-reported) pick no option: ask again
-        q.update(status='ready', answer=None, typed=q['answer'])
-        ctx.state['answers'].pop(q['id'], None)
-        ctx.messages.append(words.approval_retry(APPROVE, HOLD, q['typed']))
-        return 'ask'
-    changed = [rec['id'] for rec in r['set'] if rec['state'] != 'set']
-    unsure = [x for x in r['rulings'] or [] if not x['sure']]
-    if r['conditional'] and not changed and not unsure:
-        return approve(ctx, r['conditional']['origin'], '/release-round')
-    if q is None:
-        reasons = approval_reasons(ctx)
-        q = {'id': next_id(ctx.state, 'question', 'q'), 'board': None, 'kind': 'confirm-own-rulings', 'multiSelect': False,
-             'waitsOn': [], 'for': None, 'settles': [], 'premises': None, 'round': r['id'], 'status': 'draft', 'overlaps': [],
-             'searched': True, 'answer': None,
-             'text': release_question_text(ctx),
-             'title': words.approval_title(release_label(ctx))[:TITLE_MAX], 'header': words.APPROVE_HEADER,
-             'options': [{'label': APPROVE, 'description': words.APPROVE_DESCRIPTION if ctx.board else words.APPROVE_FILES_DESCRIPTION},  # the notice prints every ruling in full (r10-q37)
-                         {'label': HOLD, 'description': words.HOLD_DESCRIPTION}],
-             'recommendation': APPROVE, 'strength': None, 'strongBecause': None, 'leanBecause': None}
-        r['questions'].append(q)
-        ctx.log('approval-asked', question=q['id'], reasons=reasons)
-    return 'ask'
+    if r['conditional']:
+        return approve(ctx, r['conditional']['origin'])
+    return None
 
 
-def approval_text(ctx: Context) -> str:
-    return words.approval_text(ctx.round['id'], approval_reasons(ctx))
+def go_text(ctx: Context) -> str:
+    return words.go_text(ctx.round['id'])
 
 
-def release_ask_accept(ctx: Context, report: dict) -> str:
-    if ctx.round['batch']:
-        fail(f"waiting on the user's answer to {ctx.round['batch']['marker']}")
-    clear_reading(ctx)
-    return 'ask'
+def go_accept(ctx: Context, report: dict) -> str:
+    if ctx.away:
+        away_guard(ctx)
+    fail(words.go_waits(ctx.round['id']))
 
 
 def anchors_of(text: str) -> set[str]:
@@ -303,17 +266,15 @@ def release_step_accept(ctx: Context, report: dict) -> str:
 def release_closed_enter(ctx: Context) -> None:
     """A release that ran to its close settles what it did to the records: a released one is clear of any drop reason; a
     dropped one, and each record a stop held back, gets one (the next round's Stage shows it, a bare release leaves the record
-    out until a round records it again or a release releases it). A person's Hold gives none (r14 q52). An abandoned release
-    gets here never."""
+    out until a round records it again or a release releases it). An abandoned release gets here never."""
     r = ctx.round
     r['pending'], r['batch'] = None, None
     reasons = ctx.state.setdefault('dropReasons', {}) if ctx.board else {}  # the default set of record files is read from the files
     stopped = r.get('stopped') or {'reason': None, 'ids': []}
-    held_back = [] if stopped.get('hold') else stopped['ids']
     for rec in r['set']:
         if rec['state'] == 'released':
             reasons.pop(rec['id'], None)
-        elif rec['state'] == 'dropped' or rec['id'] in held_back:
+        elif rec['state'] == 'dropped' or rec['id'] in stopped['ids']:
             reasons[rec['id']] = rec['reason'] if rec['state'] == 'dropped' else stopped['reason']
     if ctx.board and refresh_board(ctx):
         r['countsAt'] = utcnow()
@@ -324,8 +285,6 @@ def release_closed_text(ctx: Context) -> str:
     r = ctx.round
     counts = ctx.state.get('counts')
     board = words.board_line(counts if counts and r.get('countsAt') else None, ctx.board is not None)
-    if r['stopped'] and r['stopped'].get('hold'):
-        return words.release_closed_held(r['id'], board, ctx.board is not None)
     if r['stopped']:
         return words.release_closed_stopped(r['id'], r['stopped']['reason'], r['stopped']['ids'], board, ctx.board is not None)
     return words.release_closed(r, board) if ctx.board else words.release_files_closed(r)
@@ -354,6 +313,8 @@ def stamp_release(ctx: Context, origin: str, args: str = '') -> str:
         return words.release_approved(r['id'])
     r['conditional'] = {'origin': origin, 'at': utcnow()}
     ctx.log('stamped', origin=origin)
+    if r['step'] == 'go':
+        ctx.go('go')
     return words.release_stamped(r['id'])
 
 
@@ -362,10 +323,9 @@ RELEASE = Protocol('release', [
     Step('board-check', board_check_text, board_check_accept, board_check_enter),
     Step('own-rulings', own_rulings_text, own_rulings_accept),
     Step('scoped', scoped_text, scoped_accept, scoped_enter),
-    Step('approval', approval_text, release_ask_accept, approval_enter),
-    Step('ask', ask_text, release_ask_accept, ask_enter),
+    Step('go', go_text, go_accept, go_enter),
     Step('owners', owners_text, owners_accept),
     Step('release', release_text, release_step_accept, release_enter),
     Step('closed', release_closed_text, None, release_closed_enter),
-], after_ask='approval')
+])
 PROTOCOLS['release'] = RELEASE

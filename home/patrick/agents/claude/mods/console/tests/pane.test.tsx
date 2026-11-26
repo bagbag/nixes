@@ -433,20 +433,13 @@ describe('band', () => {
     await ui.unmount()
   })
 
-  test('the band shows an open release run like a round, and waits on its dialog', async ($, on) => {
-    const release = { protocol: 'release', round: 'r5', step: 'ask', title: "r4's records", check: null, pending: null, questions: [], next: null }
-    const { w, clock } = world(on, { round: roundJson({ ...release, batch: null }) })
+  test('the band shows an open release run like a round, and waits for the go', async ($, on) => {
+    const release = { protocol: 'release', round: 'r5', step: 'go', title: "r4's records", check: null, pending: null, questions: [], next: null }
+    const { clock } = world(on, { round: roundJson({ ...release, batch: null }) })
     await ready($, clock)
-    let ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-    expect(await texts(ui)).toContain("Release r5 · r4's records · approval to ask again")
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    expect(await texts(ui)).toContain("Release r5 · r4's records · waiting for your /release-round")
     expect(await texts(ui)).not.toContain('waiting on your answer')
-    await ui.unmount()
-    w.round = roundJson({ ...release, questions: [{ id: 'q9', board: null, text: 'Release r4\'s 3 records?', title: 'Release', kind: 'confirm-own-rulings', status: 'asked', waitsOn: [], overlaps: [], answer: null }] })
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-    await clock.settle()
-    ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-    expect(await texts(ui)).toContain("Release r5 · r4's records · asking your approval")
-    expect(await texts(ui)).toContain('waiting on your answer')
     await ui.unmount()
   })
 

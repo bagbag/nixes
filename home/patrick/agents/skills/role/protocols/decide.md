@@ -82,7 +82,7 @@ Never decide these alone.
 for open items, a new request's decisions, or an asking skill's interview
 (define-goal, question-me), or an artifact under the user's judgment
 (`--subject`; a design CR: the cr-review skill). A go-ahead on a proposal
-stays in chat; Accept and Release keep their own asks otherwise.
+stays in chat; Accept keeps its own asks otherwise.
 
 Run the round through `protocol` (`agents protocol`; in Claude the
 console's `protocol` tool): `start round` (stdin `{"points": [...]}` for
@@ -168,7 +168,7 @@ at Record while it waits on an outside result.
 `/release-round`, or asks; nothing starts by itself).
 
 Run the release through `protocol` like a round: `start release [<ids>]`. Follow
-the engine's output; only the person approves. Without a board, `start release [<ids>] --no-board` takes the round's
+the engine's output; only the person gives the go. Without a board, `start release [<ids>] --no-board` takes the round's
 record files from the records folder (name the ids: without them it takes the
 folder's newest round, which may be another session's; old topic subfolders are not
 released), skips the board check and appends the Released line; name their
@@ -178,12 +178,11 @@ user.
 1. **Re-check.** Use `verify` for large sets.
 2. **Board check.** Act on every hit class the engine lists.
 3. **Own rulings.** Report them in the fields the engine asks for.
-4. **Approval.** The engine asks it. Mark each owner write in the approval:
-   `write` (no CR, no look) or `show` (its diff joins the approval; the user
-   can switch a mark). Draft each `show` write as a patch in your scratch
-   folder. After the yes, apply the patches and commit the set's owner writes
-   on the target branch without asking (AGENTS.md Authorized workflows); ask
-   first when a path holds the user's uncommitted edits.
+4. **Go.** The user's `/release-round` is the go; without it, ask for it as a
+   plain ask ([Asking the user](../../shared/asking.md#standing-rules)). The
+   engine asks no question. After the go, commit the set's owner writes on the
+   target branch without asking (AGENTS.md Authorized workflows); ask first
+   when a path holds the user's uncommitted edits.
 5. **Owner writes.** Move superseded text to `history/` under project-memory.
    Write a rule a project's convention owners (coding style, module authoring)
    state now; only READMEs, other skills and source wait for their work. For a
@@ -194,9 +193,11 @@ user.
 
 **Stop:**
 
-- A contained change to the user's decision (or an unsure one) or an open
-  premise: only that record goes to a round, its reason shown at that round's
-  Stage.
+- A contained change to the user's decision, a clause the chosen option did not
+  state, an own ruling not sure (or an unsure change) or an open premise: only
+  that record goes to a round, its reason shown at that round's Stage. A
+  correction of your own rationale or evidence stays in the release and is
+  listed in its report.
 - A question for the user during an open release: `protocol abandon`.
 
 **Exit:** the set is released, each rule sits in its owner, and the counts are

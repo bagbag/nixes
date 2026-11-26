@@ -120,8 +120,8 @@ def pass_format(command: str) -> str:
             'summary': '<one line: what the pass found>'}))
 
 
-ANSWERED_RULINGS = (' An update to an answered question may change only its `rulings`: the answer and its options stay the user\'s; '
-                    'each change is logged and the release asks the user about it.')
+ANSWERED_RULINGS = (' An answered question is not updated: a ruling of yours that would change is a finding, a new question (an update '
+                    'without `id`) that is checked and asked before Record.')
 
 
 def pass_scope(ids: list[str], strong: list[str] | None, command: str | None = None, answered: bool = False) -> str:
@@ -438,10 +438,6 @@ def ask_lead(round_id: str, marker: str, cap: bool, codex: bool, numbered: bool)
                                      f"Ask batch {marker}" + (f' (show the user the text below first, then ask{ask_order(numbered)}).' if codex else f': {CONSOLE_OPENS}'))
 
 
-def approval_why(reasons: list[str]) -> str:
-    return f" The dialog stays short; why it asks: {'; '.join(reasons)}."
-
-
 def codex_answer_how(marker: str, first_question: str) -> str:
     return ('Then record the reply: `protocol answer --origin model-reported` with stdin '
             + json_block({'marker': marker, 'answers': {first_question: "<the user's own words, quoted verbatim>"}})
@@ -475,13 +471,6 @@ def claude_answer_how(first_id: str | None) -> str:
             'answer --origin chat`) and stdin '
             + json_block({'question': first_id if first_id else '<q id>', 'answer': '<the answer>',
                           'quote': "<the user's exact words>"}) + '.')
-
-
-def approval_reasons(rulings: list[dict] | None, records: list[dict]) -> list[str]:
-    """Why the approval is asked (unsure rulings, revised records, records that left the set): for the model and the Log."""
-    return [f"unsure: {x['record']} {x['ruling']}" for x in rulings or [] if not x['sure']] + \
-           [f"revised: {rec['id']} ({rec['change']})" for rec in records if rec['state'] == 'revised'] + \
-           [f"left the set: {rec['id']} ({rec['reason']})" for rec in records if rec['state'] in ('dropped', 'changed')]
 
 
 # Record, Closed and the notes around them (record.py).
@@ -796,8 +785,8 @@ def log_text(event: dict) -> str | None:
         'release-stopped': f"stopped: {(e.get('reason') or '')[:90]}",
         'board-checked': f"board check: {plural(e.get('supersedes') or 0, 'supersede')}, {plural(len(e.get('closes') or []), 'answered question')}",
         'own-rulings': f"own rulings: {e.get('rulings')}, {e.get('unsure')} unsure",
-        'approval-asked': 'approval asked' + (f": {cut('; '.join(e['reasons']), 90)}" if isinstance(e.get('reasons'), list) and e['reasons'] else ''), 'approved': f"approved ({e.get('origin')}, {e.get('how')})",
-        'stamped': f"/release-round ({e.get('origin')}): approves if the checks hold",
+        'approved': f"approved ({e.get('origin')}, {e.get('how')})",
+        'stamped': f"/release-round ({e.get('origin')}): the go",
         'owners-checked': f"owners checked: {plural(e.get('written') or 0, 'written path')}",
         # a clean release without closes is "released <ids>" (release-done) alone
         'board-release': f"board ruling release {ids('records')}" + (f" closing {ids('closes')}" if e.get('closes') else '') + (f": exit {e.get('exit')}" if e.get('exit') else '')
@@ -893,7 +882,7 @@ NEXT_CHALLENGE_LAST = 'challenge-rulings, last before asking'
 NEXT_ASK_AWAY = 'act or park per question'
 NEXT_STEPS = {'prepass': 'the pre-pass over the points', 'select': 'select', 'stage': 'stage the questions', 'related': 'resolve related items', 'ask': 'the next batch',
               'record': 'record the answers', 'recheck': 're-check the records', 'board-check': 'the board check',
-              'own-rulings': 'your own rulings', 'owners': 'owner writes', 'release': 'rerun the release'}  # by step
+              'own-rulings': 'your own rulings', 'go': 'the go: /release-round', 'owners': 'owner writes', 'release': 'rerun the release'}  # by step
 
 
 def next_round_on(ids: list[str]) -> str:
@@ -930,7 +919,7 @@ def headline(label: str, events: list[str], upcoming: str | None) -> str:
     return ' · '.join([label, *events, *([f'next: {upcoming}'] if upcoming else [])])
 
 
-# Release: Re-check, Board check, Own rulings, Scoped, Approval, Owners, Closed (release*.py).
+# Release: Re-check, Board check, Own rulings, Scoped, Go, Owners, Closed (release*.py).
 
 def release_label(source: bool, ids: list[str]) -> str:
     """`the session's records`, or the named ids: the run's title in the pane and the headline."""
@@ -941,6 +930,10 @@ def release_label(source: bool, ids: list[str]) -> str:
 
 def set_row(rec: dict) -> str:
     return f"- {rec['id']}: {rec['title']}" + (' (revised)' if rec['state'] == 'revised' else '')
+
+
+def drop_unsure(ruling: str) -> str:
+    return f'own ruling not sure: {ruling}'
 
 
 def drop_changed(change: str) -> str:
@@ -958,10 +951,6 @@ def spreads_reason(spreads: list[tuple[str, dict]]) -> str:
 EMPTY_SET = 'every record left the set'
 
 
-def held_at_approval(origin: str) -> str:
-    return f"held at approval ({origin})"
-
-
 def premise_waits(waiting: list[str]) -> str:
     return f"its premise waits on {', '.join(waiting)}"
 
@@ -970,11 +959,11 @@ def blocker_waits(blockers: list[str], found: dict) -> str:
     return 'waits on ' + ', '.join(f"{b} ({found[b] or 'not found'})" for b in blockers)
 
 
-TOUCHES_HINT = ('touches: "own" (only your own rationale, evidence, a clause the chosen option did not state, or a correction '
-                "that follows a later decision of the user's in the set, which you name: the record stays, revised and shown as revised at "
-                'approval; give `file`, the path of the corrected record text, which the engine writes with `agents board ruling record`, and '
-                'a scoped step-back and ground pass check it before the approval) or "decision" (what the user decided: '
-                'the record leaves the set for a round); unsure is decision.')
+TOUCHES_HINT = ('touches: "own" (only your own rationale or evidence, or a correction that follows a later decision of the user\'s in the '
+                'set, which you name: the record stays, revised and listed in the release report; give `file`, the path of the corrected '
+                'record text, which the engine writes with `agents board ruling record`, and a scoped step-back and ground pass check it '
+                'before the release) or "decision" (what the user decided, or a clause the chosen option did not state: the record '
+                'leaves the set and goes to a round as questions); unsure is decision.')
 
 
 def recheck_intro(round_id: str, label: str) -> str:
@@ -993,39 +982,6 @@ def recheck_example(first: list[str]) -> dict:
     return {'records': {rid: 'unchanged' for rid in first}
             | {'<id>': {'change': '<what changed>', 'reach': 'contained', 'why': '<why nothing else moves>',
                         'touches': 'own', 'file': '<path of the corrected record text, for own>'}}}
-
-
-def release_question_text(count: int, source: bool, unsure: list[dict], revised: list[dict]) -> str:
-    """`Release 3 records? Unsure: tstdl-a (…) Revised: tstdl-b (…)`: an unsure ruling first (r14 q56), within the dialog
-    limits whatever the set holds; the notice before the dialog prints each ruling in full."""
-    counted = plural(count, 'record')
-    text = f"Release the session's {counted}?" if source else f"Release {counted}?"
-    unsure_text = '; '.join(f"{x['record']} ({x['ruling']})" for x in unsure)
-    changes = '; '.join(f"{rec['id']} ({cut(rec['change'], 80)})" for rec in revised)
-    return cut(' '.join(filter(None, [text, f'Unsure: {unsure_text}' if unsure_text else '',
-                                      f'Revised: {changes}' if changes else ''])), TEXT_MAX)
-
-
-
-
-def approval_title(label: str) -> str:
-    return f'Release {label}'
-
-
-APPROVE_HEADER = 'Release'
-APPROVE_DESCRIPTION = 'Owner writes, then board ruling release'
-APPROVE_FILES_DESCRIPTION = 'Owner writes stay uncommitted for you, then the Released line goes into each record file'
-HOLD_DESCRIPTION = 'Nothing releases; the records stay decided. Say why: a round takes what you held'
-
-
-def approval_retry(approve: str, hold: str, typed: str) -> str:
-    return (f"The approval needs the user's pick of {approve} or {hold}; they wrote \"{typed}\". "
-            'Ask again (`protocol step` with {}).')
-
-
-def approval_text(round_id: str, reasons: list[str]) -> str:
-    return f"Release {round_id} · Approval: `protocol step` with {{}} continues." \
-        + (f" The dialog asks because: {'; '.join(reasons)}." if reasons else '')
 
 
 def stray_records(stray: list[str], now: dict) -> str:
@@ -1084,13 +1040,6 @@ def kept_words(held: bool) -> str:
     return 'decided and held' if held else 'decided, without a Released line'
 
 
-def release_closed_held(round_id: str, board: str, held: bool = True) -> str:
-    return '\n'.join([
-        f"Release {round_id} held: nothing released; the records stay {kept_words(held)}.",
-        'Next: ask what it was held for, then a round on those records, or on the set when the reason spreads to the others '
-        '(`protocol start round`; its check loop opens with step-back). A later `protocol start release` takes the rest.', board])
-
-
 def release_closed_stopped(round_id: str, reason: str, ids: list[str], board: str, held: bool = True) -> str:
     joined = ', '.join(ids)
     return '\n'.join([
@@ -1110,6 +1059,7 @@ def release_closed(r: dict, board: str) -> str:
           for sup in r['supersedes']),
         *(f"- closed {q}: answered by released {', '.join(r['closes'][q])}" for q in outcome['closed']),
         *(f"- dropped {rec['id']} ({rec['reason']}): it stays decided and held for a round" for rec in dropped),
+        *(f"- own ruling ({x['record']}): {x['ruling']}" for x in r['rulings'] or []),
         board,
         'Next (decide.md Release 7): run `protocol next`.'
         + (f" Dropped records go to a round: {', '.join(rec['id'] for rec in dropped)}." if dropped else '') + ' Wait for the user.',
@@ -1132,18 +1082,27 @@ def release_files_closed(r: dict) -> str:
         *(f"- released {rec['id']}: {rec['title']} ({rec['file']})" + (f" (revised: {rec['change']})" if rec.get('change') else '')
           for rec in r['set'] if rec['state'] == 'released'),
         *(f"- dropped {rec['id']} ({rec['reason']}): it stays unreleased for a round" for rec in dropped),
+        *(f"- own ruling ({x['record']}): {x['ruling']}" for x in r['rulings'] or []),
         'Owner writes stay uncommitted for the user. Next (decide.md Release 7): run `protocol next`.'
         + (f" Dropped records go to a round: {', '.join(rec['id'] for rec in dropped)}." if dropped else '') + ' Wait for the user.',
     ])
 
 
 def release_approved(round_id: str) -> str:
-    return f"Release {round_id} is approved already."
+    return f"Release {round_id} has the go already."
 
 
 def release_stamped(round_id: str) -> str:
-    return (f"Release {round_id}: the /release-round approves it if every own ruling is sure and no record "
-            'leaves the set or is revised; otherwise a dialog asks.')
+    return f"Release {round_id}: the /release-round is the go; the release runs on once no record or question is left to decide."
+
+
+def go_waits(round_id: str) -> str:
+    return (f"Release {round_id} waits for the user's go: ask them, as a plain ask, to type or press /release-round; "
+            'a `protocol step` cannot give it.')
+
+
+def go_text(round_id: str) -> str:
+    return f"Release {round_id} · Go: " + go_waits(round_id).split(': ', 1)[1] + ' The release continues on its own once they do.'
 
 
 def release_abandoned(headline_line: str, messages: list[str], round_id: str, held: bool = True) -> str:
@@ -1191,7 +1150,7 @@ def own_rulings_intro(round_id: str) -> str:
     return (f"Release {round_id} · Own rulings (decide.md Release 3): list every ruling you made in the set with "
             "the disclosure fields of `$HOME/.agents/skills/shared/asking.md`: the ruling, what it meets without a material trade-off, its strongest realistic alternative, the test or principle that "
             'alternative fails, and the evidence. Mark each `sure` only when it is entailed (decision-protocol.md Decision '
-            'authority).')
+            'authority); a record with a ruling not sure leaves the set for a round.')
 
 
 def session_ruling_row(rid: str) -> str:
@@ -1374,30 +1333,6 @@ def part_block(name: str, text: str) -> str:
 
 def settled_line(key: str, title: str) -> str:
     return f"- {key}: {cut(title, TITLE_MAX)}".rstrip(': ')
-
-
-def correction_revised(rec: dict) -> str:
-    return f"- {rec['id']} revised: {rec['change']}"
-
-
-def correction_left(rec: dict) -> str:
-    return f"- {rec['id']} left the set: {rec['reason']}"
-
-
-def check_superseded(sup: dict) -> str:
-    return f"- {sup['old']} superseded by {sup['new']}" + (f" (rule: {sup['partial']})" if sup['partial'] is not None else '')
-
-
-def check_closes(question: str, recs: list[str]) -> str:
-    return f"- {question} closes, answered by {', '.join(recs)}"
-
-
-def check_hit(rid: str, name: str, row: dict) -> str:
-    return f"- {rid} {name}: {row['item']}: {row['action']}"
-
-
-def ruling_record(x: dict) -> str:
-    return f"{x['record']}, {'sure' if x['sure'] else 'unsure'}"
 
 
 def changed_mark(names: list[str]) -> str:

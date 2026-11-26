@@ -2,7 +2,7 @@
 // contract-rulings R-B2..R-B5). The engine owns those shapes; this file mirrors them.
 
 export type ConsoleStep = 'prepass' | 'collect' | 'select' | 'stage' | 'related' | 'check' | 'ask' | 'record' | 'closed'
-  | 'recheck' | 'board-check' | 'own-rulings' | 'scoped' | 'approval' | 'owners' | 'release'
+  | 'recheck' | 'board-check' | 'own-rulings' | 'scoped' | 'go' | 'owners' | 'release'
 export type ConsolePassOrigin = 'plugin' | 'composer' | 'bridge' | 'press'
 
 /** The pending pass. */
@@ -15,7 +15,7 @@ export type ConsoleQuestion = {
   board: string | null
   text: string
   title: string
-  kind: 'decision' | 'confirm-own-rulings'
+  kind: 'decision'
   /** `parked`: an away round left it open and unassigned on the board for the person. */
   status: 'draft' | 'ready' | 'asked' | 'answered' | 'held' | 'parked'
   waitsOn: string[]

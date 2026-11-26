@@ -68,8 +68,6 @@ def hand_over(ctx: Context) -> str:
     A question waits only within its round (r23-q91): one still held on an outside result (`waitsFor`, r8-q31) when the last
     answer is in is deferred at Record, with the questions that wait on it."""
     r = ctx.round
-    if r['protocol'] != 'round':
-        return PROTOCOLS[r['protocol']].after_ask
     released, scoped, raised = released_held(ctx), unchecked(ctx, 'scoped'), unchecked(ctx, 'raised')
     if released or scoped:
         for q in questions(ctx, 'draft', 'held', 'ready'):
@@ -127,7 +125,7 @@ def ask_enter(ctx: Context) -> str | None:
     valid, broken, overlong = [], {}, []
     for q in ready:
         try:
-            check_question(q, q['id'], marks=bool(q.get('strength')))  # a release approval has no mark and no parts
+            check_question(q, q['id'], marks=bool(q.get('strength')))
             valid.append(q)
         except ProtocolError as error:
             broken[q['id']] = str(error)
@@ -177,9 +175,6 @@ def ask_text(ctx: Context) -> str:
     notice = batch.get('notice') or ''
     numbered = len(batch['questions']) > 1
     lead = words.ask_lead(ctx.round['id'], batch['marker'], batch['cap'], ctx.codex, numbered)
-    approval = approval_question(ctx) if ctx.round['protocol'] == 'release' else None
-    if approval and approval['id'] in batch['ids'] and approval_reasons(ctx):
-        lead += words.approval_why(approval_reasons(ctx))
     once = first_time(ctx, 'ask')  # the dialog itself always prints; the instructions around it once
     if ctx.codex:
         return lines(lead, *([words.text_to_show(notice)] if notice else []),
@@ -210,14 +205,6 @@ def ask_accept(ctx: Context, report: dict) -> str:
                 fresh_check(ctx)
             return 'check'
     return 'ask'
-
-
-def approval_reasons(ctx: Context) -> list[str]:
-    return words.approval_reasons(ctx.round['rulings'], ctx.round['set'])
-
-
-def approval_question(ctx: Context) -> dict | None:
-    return next((q for q in ctx.round['questions'] if q['kind'] == 'confirm-own-rulings'), None)
 
 
 def withdraw_batch(ctx: Context, reason: str) -> None:

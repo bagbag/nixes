@@ -1,8 +1,8 @@
 ## Asking the user
 
 Run for every question round and every approval request (ratification, apply);
-a release runs the decide protocol's Release instead, whose engine asks the
-approval. Give each step's output compactly.
+a release asks no question: it runs the decide protocol's Release, which sends a
+record that needs the user to a round. Give each step's output compactly.
 
 1. **Scope.** Compose the round under the global instructions' Ask in rounds.
    Group by default: take every ready question sharing a premise, root cause,

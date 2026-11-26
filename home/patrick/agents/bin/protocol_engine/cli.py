@@ -10,8 +10,8 @@ is `state['told']`, cleared by `compacted` (docs/protocol-engine.md). The consol
 Approvals (answers, the check cap's "ask now") count only from the person: `answer` takes origin `dialog` (the
 console relays the dialog result of the batch out), `chat` (the model maps an answer the user typed, accepted only
 when its quote appears in a message the console relayed with `say`), or `model-reported` in a Codex session (no
-console: the model records the user's quoted words). A release's approval is an engine-issued question answered the
-same ways, or a /release-round the person typed or pressed (`pass --origin composer|bridge|press`). Board writes run through `board`
+console: the model records the user's quoted words). A release asks no question: its go is a /release-round
+the person typed or pressed (`pass --origin composer|bridge|press`). Board writes run through `board`
 with the session's actor. While the session's registered role is autopilot (away, in Claude and Codex alike) Ask opens no batch:
 the model reports `act` or `park` per question (docs/protocol-engine.md, Away rounds).
 """

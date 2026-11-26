@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from .base import (
-    DESCRIPTION_LIMIT, DESCRIPTION_MAX, HEADER_MAX, KINDS, MAY_NOT_APPLY, ProtocolError, STAGED_KINDS, STRENGTHS,
+    DESCRIPTION_LIMIT, DESCRIPTION_MAX, HEADER_MAX, KINDS, MAY_NOT_APPLY, ProtocolError, STRENGTHS,
     STRONG_CRITERIA, SUMMARY_MAX, TEXT_LIMIT, TEXT_MAX, TITLE_LIMIT, TITLE_MAX, band_warning, taken_over, utcnow
 )
 from . import schema
@@ -58,7 +58,7 @@ def question_errors(q: dict, where: str, marks: bool = True, parts: tuple[str, .
         if any('preview' in o for o in options):  # r10-q37
             errors.append(f'{where}: rename `preview` to `example`')
     errors += [f'{where}: {text}' for text in schema.problems(schema.Question, q, 'multiSelect', 'waitsOn', 'waitsFor', 'board', 'settles', 'holds')]
-    if q.get('kind', 'decision') not in KINDS:  # the form lists what a session stages; a stored release approval has the other kind
+    if q.get('kind', 'decision') not in KINDS:  
         errors.append(f"{where}: {schema.text_of(schema.Question, 'kind')}")
     if not marks:
         return errors
@@ -140,9 +140,6 @@ def new_question(ctx: Context, raw: dict, where: str) -> dict:
          'leanBecause': None, 'strongBecause': None,
          **{k: v for k, v in raw.items() if k != 'key'},
          'status': 'draft', 'overlaps': [], 'searched': False, 'answer': None, 'round': ctx.round['id']}
-    if raw.get('kind', 'decision') in KINDS and raw.get('kind', 'decision') not in STAGED_KINDS:  # the engine asks the release approval; a ruling of the lead's is an ordinary question (r22-q168)
-        errors.append(f"{where}: `kind` must be one of {', '.join(STAGED_KINDS)}: a ruling of yours is an ordinary question with a recommendation "
-                      'and a mark, and only the release approval is confirm-own-rulings, which the engine asks')
     refuse_all(errors + question_errors(q, where, parts=PARTS))
     ctx.messages += question_warnings(q, CONTENT)
     q['options'] = [{'label': o['label'], 'description': o.get('description', ''), 'for': o['for'].strip(), 'against': o['against'].strip(),

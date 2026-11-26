@@ -16,7 +16,7 @@ refuses the model the verbs the console relays,
 engine's pending pass and the issued batch's question text (`/console-questions`) at each turn's end, gates and captures round dialogs,
 runs a built-in command sent during a turn (`/compact`, which Claude Code delivers to the model as text) when the turn ends,
 relays the person's chat messages, presses and a typed or pressed
-`/release-round` (conditional approval), and keeps the round through
+`/release-round` (the release's go), and keeps the round through
 compaction. Its round features act for lead, solo and autopilot. A `protocol` call reads as two rows in the chat: its arguments and
 the engine's headline. Every call may run up to ten minutes (`$.process.run`'s maximum); one that fails or is cut answers the model
 with the error and that it may have run in part (read `protocol show` before running it again; a Record step runs again safely).
@@ -78,7 +78,7 @@ the round during one (a release run the same way), with Solo beside the passes
 while autopilot (and alone, `Autopilot · away`, with no run open), and with no run open the
 recommended suggestion (the row's first line `·` with Start, `M records
 decided ·` with Release Round, or Compact), nothing when nothing is offered (an open dialog does not hide it, r2-q10). Start runs `/start-round <n>` (bare: row 1) without a
-stamp: the press is the go-ahead, not an approval like `/release-round`. A row
+stamp: the press is the go-ahead, like `/release-round` for a release. A row
 that compacts first compacts (keeping the proposal's title in the summary), then
 starts, whether pressed or typed (a `/start-round` hook answers the typed command
 and compacts on a later tick: the host refuses a compaction inside the hook); a

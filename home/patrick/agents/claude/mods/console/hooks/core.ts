@@ -792,7 +792,7 @@ export async function recordPass($: $, ctx: Context, origin: ConsolePassOrigin, 
   }
 }
 
-/** The person's /release-round, typed or pressed: conditional approval (r4-q16); the engine starts or stamps the
+/** The person's /release-round, typed or pressed: the release's go (r4-q16); the engine starts or stamps the
  * release before the skill tells the model to continue it. A refusal (a round still open) reaches the person as a notice. */
 export async function stampReleaseRun($: $, ctx: Context, origin: 'composer' | 'bridge' | 'press', args: string): Promise<void> {
   if (!ctx.isRoundRole) return

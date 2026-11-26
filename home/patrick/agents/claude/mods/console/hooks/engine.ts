@@ -104,10 +104,10 @@ export async function startScope($: $, session: string, input: { command: string
   return text(record(await protocolJson($, session, ['scope', '--origin', 'plugin'], input)).text)
 }
 
-/** The skill a typed or pressed command runs as the person's conditional approval of the release (r4-q16). */
+/** The skill a typed or pressed command runs as the person's go for the release (r4-q16). */
 export const RELEASE_COMMAND = 'release-round'
 
-/** A Start press on a proposed round: the skill starts the stored proposal's row (`/start-round <row>`); the press is the go-ahead, so no stamp (unlike /release-round, which is the approval). */
+/** A Start press on a proposed round: the skill starts the stored proposal's row (`/start-round <row>`); the press is the go-ahead, so no stamp (unlike /release-round, which is the release's go). */
 export const START_COMMAND = 'start-round'
 
 /** A typed or pressed /release-round: the engine starts the release (typed ids, else the default set) or stamps the open one. */
@@ -318,7 +318,7 @@ function parseQuestion(value: unknown): ConsoleQuestion {
     board: nullableText(raw.board),
     text: text(raw.text),
     title: text(raw.title) || text(raw.text),
-    kind: raw.kind === 'confirm-own-rulings' ? 'confirm-own-rulings' : 'decision',
+    kind: 'decision',
     status: (STATUSES.includes(status) ? status : 'draft') as ConsoleQuestion['status'],
     waitsOn: list(raw.waitsOn).map(text).filter(id => id !== ''),
     waitsFor: nullableText(raw.waitsFor),

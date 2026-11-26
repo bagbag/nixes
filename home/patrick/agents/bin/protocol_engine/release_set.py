@@ -14,7 +14,7 @@ from .away import SWITCH_TO_SOLO
 from . import release_files as files
 
 
-# Release: decide.md Release run like a round (r3-q7): the engine sequences the steps, takes approval only from a
+# Release: decide.md Release run like a round (r3-q7): the engine sequences the steps, takes the go only from a
 # person origin, checks the owners, and runs board ruling release, supersede and the answered closes. The reports carry
 # the judgment. The run uses the round slot (state['round']) with the next run id (r4-q17).
 
@@ -27,9 +27,6 @@ HIT_CLASSES = {
     'held': 'item another session holds on the same concepts (comment or hand off)',
     'doc': "doc stating the old rule (a design-target doc: owner write now; a README or skill: owner write, or a task when it changes with the work)",
 }
-APPROVE, HOLD = 'Release', 'Hold'
-
-
 def in_set(ctx: Context) -> list[str]:
     """The records the release carries: in the set, or revised (kept with a corrected record text)."""
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised')]
@@ -119,35 +116,31 @@ def set_rows(ctx: Context) -> list[str]:
 
 
 def drop(ctx: Context, rid: str, reason: str) -> None:
-    """A record leaves the set (a contained change, or a premise still open); it stays decided and held for a round.
-    The set changed: a conditional approval lapses (r4-q16)."""
+    """A record leaves the set (a contained change, an unsure own ruling, or a premise still open); it stays decided and held
+    for a round."""
     r = ctx.round
     rec = set_record(ctx, rid)
     rec.update(state='dropped', reason=reason)
-    r['conditional'] = None
     r['supersedes'] = [sup for sup in r['supersedes'] if sup['new'] != rid]
     r['closes'] = {q: [x for x in recs if x != rid] for q, recs in r['closes'].items() if [x for x in recs if x != rid]}
     ctx.log('record-dropped', record=rid, reason=reason)
 
 
 def revise(ctx: Context, rid: str, change: str, changed_decision: bool = True) -> None:
-    """A contained change of the model's own parts: the record stays in the release, its corrected text written. The
-    approval no longer rests on what the person saw: a conditional approval lapses (r8-q36)."""
+    """A contained change of the model's own rationale or evidence: the record stays in the release, its corrected text written
+    and the release report lists the change (r8-q36, nixes-ylqad)."""
     rec = set_record(ctx, rid)
     rec.update(state='revised', reason=words.revise_reason(change), change=change,
                decisionChanged=rec.get('decisionChanged', False) or changed_decision)
-    ctx.round['conditional'] = None
     ctx.log('record-revised', record=rid, reason=change)
 
 
-def stop(ctx: Context, reason: str, ids: list[str], hold: bool = False) -> str:
-    """Nothing releases; the records stay decided and held; the close names the round they go to (r4-q14). A person's Hold
-    (r14 q52) goes to a round on what it was held for, so it drops nothing and a later bare release takes the rest."""
+def stop(ctx: Context, reason: str, ids: list[str]) -> str:
+    """Nothing releases; the records stay decided and held; the close names the round they go to (r4-q14)."""
     r = ctx.round
     for rid in ids:
         set_record(ctx, rid)['state'] = 'changed'
-    r['conditional'] = None
-    r['stopped'] = {'reason': reason, 'hold': hold,
+    r['stopped'] = {'reason': reason,
                     'ids': [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'changed', 'dropped')]}
     ctx.log('release-stopped', reason=reason, records=ids)
     return 'closed'
@@ -155,7 +148,7 @@ def stop(ctx: Context, reason: str, ids: list[str], hold: bool = False) -> str:
 
 def apply_changes(ctx: Context, raw, where: str, every: bool, scope: list[str] | None = None) -> str | None:
     """Per record `unchanged`, or {change, reach, why, touches, file?}: contained (with `why` no other ruling moves)
-    either keeps the record revised (touches own: the model's own rationale, evidence or clause; `file` is the corrected
+    either keeps the record revised (touches own: the model's own rationale or evidence; `file` is the corrected
     record text, which `board ruling record` writes) or drops it (touches decision); spreads stops the run. Returns 'closed'
     when the run stops."""
     if not isinstance(raw, dict):

@@ -131,7 +131,7 @@ def board_check_accept(ctx: Context, report: dict) -> str:
         if waiting:
             drop(ctx, rid, words.premise_waits(waiting))
     # board ruling release refuses a record waiting on an unsettled item outside the set: it leaves the set now, while the
-    # report can still change, not after the approval (a blocker dropped here can drop its dependents in turn).
+    # report can still change, not after the go (a blocker dropped here can drop its dependents in turn).
     blocked = {item['id']: item.get('blockedBy') or []
                for item in view_rows(ctx.board.json('health', '--json', '--items', 'decided'), 'decided')}
     while True:
@@ -198,8 +198,11 @@ def own_rulings_accept(ctx: Context, report: dict) -> str:
     listed = {x['record'] for x in rulings}
     rulings = [*rulings, *(x for rid, x in session_rulings(ctx).items() if rid not in listed)]
     ctx.round['rulings'] = rulings
-    ctx.log('own-rulings', rulings=len(rulings), unsure=sum(1 for x in rulings if not x['sure']))
-    return 'scoped'
+    unsure = [x for x in rulings if not x['sure']]
+    ctx.log('own-rulings', rulings=len(rulings), unsure=len(unsure))
+    for rid in dict.fromkeys(x['record'] for x in unsure):  # a ruling of mine the user may rule on goes to a round (nixes-8pl6d)
+        drop(ctx, rid, words.drop_unsure(next(x['ruling'] for x in unsure if x['record'] == rid)))
+    return stop(ctx, words.EMPTY_SET, []) if not in_set(ctx) else 'scoped'
 
 
 def scoped_args(ctx: Context) -> str:
@@ -208,13 +211,13 @@ def scoped_args(ctx: Context) -> str:
 
 def scoped_enter(ctx: Context) -> str | None:
     """The scoped step-back, then ground, on the revised records (r8-q36), once per release: the pending pass waits for
-    its report; without revised records, or once both ran, the approval follows."""
+    its report; without revised records, or once both ran, the go follows."""
     r = ctx.round
     done = r.setdefault('scoped', {'done': []})['done']
     command = next((one for one in SCOPED_PASSES if one not in done), None)
     if command is None or not scoped_records(ctx):
         ctx.set_pending(None)
-        return 'approval'
+        return 'go'
     args = scoped_args(ctx)
     if (r['pending'] or {}).get('command') != command or r['pending'].get('args') != args:
         ctx.set_pending(command, args)
