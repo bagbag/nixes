@@ -6418,7 +6418,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             late.join(10)
                             if late.is_alive():
                                 raise ValueError("a waiter must start when the slot frees")
-                            # A full check holds CHECK_UNITS while its tip check and its base check run, the base check taking none of its own; a pool of
+                            # A full check holds CHECK_UNITS while its tip check, base setup and base check run, the base ones taking none of their own; a pool of
                             # exactly CHECK_UNITS therefore runs it, and a process already under a lease takes none (nixes-bxb5n).
                             base_open = board_obj.settings["checks"]
                             board_obj.settings["checks"] = checks_cmd + "; :"
@@ -6433,8 +6433,8 @@ def test_board(root: Path, board_env, part: str) -> None:
                             os.environ.pop(board.POOL_LEASE, None)
                             with patch.object(board, "POOL_UNITS", board.CHECK_UNITS), patch.object(board, "run_check", watched):
                                 board.check_verdict(board_obj, dummy, Path(repo_root), Path(repo_root), base_tip_now)
-                            if held_during != [board.CHECK_UNITS] * 2:
-                                raise ValueError(f"the tip check and the base check must run under CHECK_UNITS of the pool: {held_during}")
+                            if held_during != [board.CHECK_UNITS] * 3:  # tip check, base setup, base check
+                                raise ValueError(f"the tip check, the base setup and the base check must run under CHECK_UNITS of the pool: {held_during}")
                             held_during.clear()
                             import fcntl
                             units = [(limits / f"test.{i}").open("a+") for i in range(board.POOL_UNITS)]  # the outer workload's units, its lease naming two
@@ -7379,6 +7379,31 @@ def test_board(root: Path, board_env, part: str) -> None:
                                 or leftover.exists() or str(gone) not in registered):
                             raise ValueError(f"C3: the base path cleanup must drop a symlink unfollowed and prune nothing else: {linked} {taken}")
                         git("worktree", "remove", "--force", str(other))
+
+                        # A stop during base setup stops the setup (it runs pooled like the check) and records no result.
+                        import signal
+                        import threading
+                        marker = Path(repo_root, "setup.pid")
+                        probe.settings.update({"setup": f"echo $$ > {marker}; exec sleep 60", "checks": "true"})
+                        known = set(cache_dir.iterdir())
+                        timer = threading.Timer(1, lambda: os.kill(os.getpid(), signal.SIGINT))
+                        stopped_code = None
+                        with patch.object(board, "project_settings", lambda: {name: (lambda key: probe.settings.get(key.rsplit(".", 1)[1], ""))(key) for name, key in board.SETTINGS.items()}):
+                            timer.start()
+                            try:
+                                board.base_failures(probe, dummy, Path(repo_root), tip_now, [])
+                            except SystemExit as stop:
+                                stopped_code = stop.code
+                            except KeyboardInterrupt:
+                                pass
+                            finally:
+                                timer.cancel()
+                                if marker.is_file():
+                                    with contextlib.suppress(ProcessLookupError):
+                                        os.kill(int(marker.read_text()), 9)
+                        recorded = [f.name for f in set(cache_dir.iterdir()) - known if not f.name.endswith(".lock")]
+                        if stopped_code != 130 or recorded:
+                            raise ValueError(f"a stop during base setup must exit 130 and record nothing: {stopped_code} {recorded}")
 
                         issues, tip, wt = make_cr("sr", "sr.txt", "x\n")
                         issues.append(cr_item("sr.x", "sr", "closed"))

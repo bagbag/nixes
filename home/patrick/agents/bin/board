@@ -4723,7 +4723,7 @@ def run_shell(cwd: Path, command: str) -> tuple[int, str]:
 
 
 def run_check(cwd: Path, command: str, lease: list[int]) -> tuple[int, str, str]:
-    """The project check's exit status, its stdout (where the failure lines go, q241) and stdout plus stderr for display; `lease`: run_pooled."""
+    """The project check's (or the base setup's) exit status, its stdout (where the failure lines go, q241) and stdout plus stderr for display; `lease`: run_pooled."""
     result = run_pooled(['/bin/sh', '-c', command], lease, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     return result.returncode, result.stdout, result.stdout + result.stderr
 
@@ -4767,9 +4767,9 @@ def base_failures(board: Board, cr: dict, main: Path, base_tip: str, lease: list
             shutil.rmtree(path, ignore_errors=True)
         git(main, 'worktree', 'add', '--force', '--detach', str(path), base_tip)
         try:
-            code, out = run_shell(path, setup)
+            code, _, out = run_check(path, setup, lease)  # setup is a workload of the same lease: counted, stopped with the check
             if code:
-                raise fault(f'{cr["id"]}: setup failed at the base commit {base_tip[:12]}, so its failures are unknown:\n{out}')
+                raise fault(f'{cr["id"]}: setup failed at the base commit {base_tip[:12]}, so its failures are unknown:\n{tail(out)}')
             base_code, stdout, full = run_check(path, checks, lease)
             if base_code not in (0, 1) or (base_code == 1 and not failure_counts(stdout)):
                 raise fault(f'{cr["id"]}: the check is broken at the base commit {base_tip[:12]} (exit {base_code}), so its failures are unknown:\n{tail(full)}')
