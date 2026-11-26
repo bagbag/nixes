@@ -6418,16 +6418,30 @@ def test_board(root: Path, board_env, part: str) -> None:
                             late.join(10)
                             if late.is_alive():
                                 raise ValueError("a waiter must start when the slot frees")
+                            # A full check holds CHECK_UNITS while its tip check and its base check run, the base check taking none of its own; a pool of
+                            # exactly CHECK_UNITS therefore runs it, and a process already under a lease takes none (nixes-bxb5n).
                             base_open = board_obj.settings["checks"]
                             board_obj.settings["checks"] = checks_cmd + "; :"
-                            unit = []
-                            with patch.object(board, "POOL_UNITS", board.CHECK_UNITS):
-                                runner = threading.Thread(target=lambda: unit.append(board.check_verdict(board_obj, dummy, Path(repo_root), Path(repo_root), base_tip_now)), daemon=True)
-                                runner.start()
-                                runner.join(60)
+                            limits = Path(limits_home, "agents", "limits")
+                            held_during = []
+                            real_run_check = board.run_check
+
+                            def watched(cwd, command):
+                                held_during.append(sum(board.locked(str(limits / f"test.{i}")) for i in range(board.POOL_UNITS)))
+                                return real_run_check(cwd, command)
+
+                            os.environ.pop(board.POOL_LEASE, None)
+                            with patch.object(board, "POOL_UNITS", board.CHECK_UNITS), patch.object(board, "run_check", watched):
+                                board.check_verdict(board_obj, dummy, Path(repo_root), Path(repo_root), base_tip_now)
+                            if held_during != [board.CHECK_UNITS] * 2:
+                                raise ValueError(f"the tip check and the base check must run under CHECK_UNITS of the pool: {held_during}")
+                            held_during.clear()
+                            with patch.dict(os.environ, {board.POOL_LEASE: "1"}), board.slot("test", board.POOL_UNITS, "outer", board.POOL_UNITS), \
+                                    patch.object(board, "run_check", watched):
+                                board.check_verdict(board_obj, dummy, Path(repo_root), Path(repo_root), base_tip_now)
+                            if held_during != [board.POOL_UNITS]:  # the base result is cached by now
+                                raise ValueError(f"a check under a held lease must take no units of its own: {held_during}")
                             board_obj.settings["checks"] = base_open
-                            if runner.is_alive() or not unit:
-                                raise ValueError("the base check must run inside its tip check's units, not wait for more")
                             # bd calls: a burst of cores + n concurrent calls runs at most BD_SLOTS at once; one call waits for nothing.
                             in_bd, top = [0], [0]
 
@@ -15507,6 +15521,7 @@ BOARD_RULES_PARTS = (*(f"cases-{shard}" for shard in range(BOARD_RULES_SHARDS)),
 def test_board_test_pool(root: Path, board_env) -> None:
     """The machine-wide test pool (nixes-fore1): 5 units, a full check takes 2 and any other run 1, so 2 checks and 1 run, or 5 runs, fit; a killed
     holder frees its units; `board slot --` runs a command under one unit and passes its exit status through."""
+    import fcntl
     import threading
     board = board_env.board
 
@@ -15534,7 +15549,10 @@ def test_board_test_pool(root: Path, board_env) -> None:
                                ([2, 1], 2, True), ([2, 1, 1], 2, False)):
         if admitted(held, weight) != fits:
             raise ValueError(f"a pool of {board.POOL_UNITS} with holders {held}: a run of {weight} must {'start' if fits else 'wait'}")
-    # A waiting check is not passed by later runs: with 4 units held, it keeps the gate and the free unit, a 1-unit claimant waits, and the check enters first.
+    # A waiting check is not passed by later runs: 4 of 5 units are held (3 and 1), the check takes the free one and holds the gate for the
+    # last, and a 1-unit claimant starts only once the gate is free; the freed unit goes to the check, so the check's units come first.
+    os.environ.pop(board.POOL_LEASE, None)
+    limits = Path(os.environ["XDG_STATE_HOME"], "agents", "limits")
     order = []
 
     def claim(label: str, weight: int):
@@ -15542,17 +15560,20 @@ def test_board_test_pool(root: Path, board_env) -> None:
             order.append(label)
 
     with contextlib.ExitStack() as keep, contextlib.ExitStack() as leaving:
-        keep.enter_context(board.slot("test", board.POOL_UNITS, "keep", 2))
-        leaving.enter_context(board.slot("test", board.POOL_UNITS, "leaving", 2))
-        waiting = [threading.Thread(target=claim, args=(label, weight), daemon=True) for label, weight in (("check", 2), ("run", 1))]
-        waiting[0].start()
-        time.sleep(0.3)
-        waiting[1].start()
-        time.sleep(0.5)
+        keep.enter_context(board.slot("test", board.POOL_UNITS, "keep", 3))
+        leaving.enter_context(board.slot("test", board.POOL_UNITS, "leaving", 1))
+        check = threading.Thread(target=claim, args=("check", 2), daemon=True)
+        check.start()
+        deadline = time.monotonic() + 10
+        while not board.locked(str(limits / "test.gate")) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        run = threading.Thread(target=claim, args=("run", 1), daemon=True)
+        run.start()
+        time.sleep(0.3)  # the run polls a few times against the gate the check holds
         if order:
-            raise ValueError(f"a run must wait behind a waiting check even with a unit free: {order}")
+            raise ValueError(f"a run must wait behind a waiting check: {order}")
         leaving.close()
-        [t.join(10) for t in waiting]
+        [t.join(10) for t in (check, run)]
     if order != ["check", "run"]:
         raise ValueError(f"the waiting check must get in before the later run: {order}")
     if (board.POOL_UNITS, board.CHECK_UNITS, board.RUN_UNITS) != (5, 2, 1):
@@ -15577,6 +15598,77 @@ def test_board_test_pool(root: Path, board_env) -> None:
             code = board.main(["slot", "--", *command])
         if code != expected:
             raise ValueError(f"board slot -- {command} must exit {expected}: {code} {errors}")
+    # The wrapper takes a unit: with all 5 held it waits until one frees, and a command under it takes none again (its lease).
+    env = {k: v for k, v in os.environ.items() if k != board.POOL_LEASE}
+    entry = [sys.executable, str(root / "bin" / "board"), "slot", "--"]
+    holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfiles = [open(f'{sys.argv[1]}/test.{i}', 'a+') for i in range(5)]\n"
+                               "[fcntl.flock(f, fcntl.LOCK_EX) for f in files]\nprint('held', flush=True)\ntime.sleep(60)", str(limits)], stdout=subprocess.PIPE, text=True)
+    waiting = subprocess.Popen([*entry, "true"], env=env, stderr=subprocess.DEVNULL)
+    try:
+        holder.stdout.readline()
+        time.sleep(1)
+        if waiting.poll() is not None:
+            raise ValueError("board slot must wait while the pool is full")
+        holder.kill()
+        if waiting.wait(20) != 0:
+            raise ValueError("board slot must run its command once a unit frees")
+    finally:
+        holder.kill()
+        waiting.kill()
+    four = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfiles = [open(f'{sys.argv[1]}/test.{i}', 'a+') for i in range(1, 5)]\n"
+                             "[fcntl.flock(f, fcntl.LOCK_EX) for f in files]\nprint('held', flush=True)\ntime.sleep(60)", str(limits)], stdout=subprocess.PIPE, text=True)
+    try:
+        four.stdout.readline()
+        nested = subprocess.run([*entry, *entry, "true"], env=env, timeout=20, capture_output=True)
+        if nested.returncode != 0:
+            raise ValueError(f"a board slot inside a board slot must take no second unit: {nested}")
+    except subprocess.TimeoutExpired:
+        raise ValueError("a board slot inside a board slot waited for a second unit") from None
+    finally:
+        four.kill()
+    # TERM to board stops the workload before its unit is free again.
+    pidfile = limits.parent / "sleeper.pid"
+    stopped = subprocess.Popen([*entry, "sh", "-c", f"echo $$ > {pidfile}; exec sleep 60"], env=env)
+    try:
+        deadline = time.monotonic() + 20
+        while not pidfile.is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        sleeper = int(pidfile.read_text())
+        stopped.terminate()
+        code = stopped.wait(20)
+        try:
+            os.kill(sleeper, 0)
+            alive = True
+        except ProcessLookupError:
+            alive = False
+        if alive or code != 143:
+            raise ValueError(f"TERM to board slot must stop its command before board exits with the command's status: alive {alive}, exit {code}")
+    finally:
+        stopped.kill()
+        with contextlib.suppress(Exception):
+            os.kill(int(pidfile.read_text()), 9)
+    # Waiters name only holders alive now (a dead holder's label stays in its file), and a relative XDG_STATE_HOME is ignored like bin/scratch does.
+    (limits / "x.1").write_text("ghost (pid 1)")
+    told = io.StringIO()
+
+    def second():
+        with contextlib.redirect_stderr(told), board.slot("x", 2, "waiter", 2):
+            pass
+
+    with board.slot("x", 2, "alive", 1), (limits / "x.gate").open("a+") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)  # another claimant at the gate: the waiter takes no unit, so the ghost's file stays unlocked
+        late = threading.Thread(target=second, daemon=True)
+        late.start()
+        time.sleep(0.5)
+        fcntl.flock(gate, fcntl.LOCK_UN)
+    late.join(10)
+    if "alive" not in told.getvalue() or "ghost" in told.getvalue():
+        raise ValueError(f"a waiter must name the live holders only: {told.getvalue()!r}")
+    home = limits.parent.parent / "home"
+    with patch.dict(os.environ, {"XDG_STATE_HOME": "relative"}), patch.object(Path, "home", return_value=home), board.slot("rel", 1):
+        pass
+    if not (home / ".local" / "state" / "agents" / "limits" / "rel.0").is_file() or Path("relative").exists():
+        raise ValueError("a relative XDG_STATE_HOME must be ignored for the default state dir")
     with contextlib.redirect_stderr(io.StringIO()):
         if board.main(["slot"]) == 0:
             raise ValueError("board slot without a command must refuse")
