@@ -477,10 +477,9 @@ def claude_answer_how(first_id: str | None) -> str:
                           'quote': "<the user's exact words>"}) + '.')
 
 
-def approval_reasons(rulings: list[dict] | None, records: list[dict], changed: list[str] | None = None) -> list[str]:
-    """Why the approval is asked (unsure rulings, a ruling changed after the user's answer, revised records, records that left the set): for the model and the Log."""
+def approval_reasons(rulings: list[dict] | None, records: list[dict]) -> list[str]:
+    """Why the approval is asked (unsure rulings, revised records, records that left the set): for the model and the Log."""
     return [f"unsure: {x['record']} {x['ruling']}" for x in rulings or [] if not x['sure']] + \
-           [f"ruling changed after the answer: {rid}" for rid in changed or []] + \
            [f"revised: {rec['id']} ({rec['change']})" for rec in records if rec['state'] == 'revised'] + \
            [f"left the set: {rec['id']} ({rec['reason']})" for rec in records if rec['state'] in ('dropped', 'changed')]
 
@@ -810,7 +809,6 @@ def log_text(event: dict) -> str | None:
         'decline': f"batch {batch_number(e.get('marker'))} {e.get('reason')}", 'restart': f"restarted {ids('questions')}",
         'continued': f"released {ids('questions')} from held: checked again before the next batch",
         'freed': f"{ids('questions')} freed at Record: the outside result landed, checked again before it is asked",
-        'rulings-changed': f"{e.get('question')}: my rulings changed after the answer (the release asks you)",
         'cap': f"cycle cap at {e.get('cycle')}" + (': the questions park' if e.get('away') else ''), 'cap-decision': f"cap: {e.get('choice')}",
         'settled': f"away: acted {ids('acted')}, parked {ids('parked')}", 'parked': f"parked {e.get('question')} → {e.get('board')}",
         'batch-withdrawn': f"batch {batch_number(e.get('marker'))} withdrawn for updates", 'recorded': f"recorded {e.get('question')} → {e.get('board') or 'file'}",
@@ -997,7 +995,7 @@ def recheck_example(first: list[str]) -> dict:
                         'touches': 'own', 'file': '<path of the corrected record text, for own>'}}}
 
 
-def release_question_text(count: int, source: bool, unsure: list[dict], revised: list[dict], changed: list[str] | None = None) -> str:
+def release_question_text(count: int, source: bool, unsure: list[dict], revised: list[dict]) -> str:
     """`Release 3 records? Unsure: tstdl-a (…) Revised: tstdl-b (…)`: an unsure ruling first (r14 q56), within the dialog
     limits whatever the set holds; the notice before the dialog prints each ruling in full."""
     counted = plural(count, 'record')
@@ -1005,7 +1003,6 @@ def release_question_text(count: int, source: bool, unsure: list[dict], revised:
     unsure_text = '; '.join(f"{x['record']} ({x['ruling']})" for x in unsure)
     changes = '; '.join(f"{rec['id']} ({cut(rec['change'], 80)})" for rec in revised)
     return cut(' '.join(filter(None, [text, f'Unsure: {unsure_text}' if unsure_text else '',
-                                      f"Ruling changed after your answer: {', '.join(changed)}" if changed else '',
                                       f'Revised: {changes}' if changes else ''])), TEXT_MAX)
 
 
@@ -1199,14 +1196,6 @@ def own_rulings_intro(round_id: str) -> str:
 
 def session_ruling_row(rid: str) -> str:
     return f'{rid} is your retired point: its disclosed ruling is listed with the own rulings (sure); list no second one for it.'
-
-
-RULINGS_CHANGED = "Changed after the user's answer: the release asks the user about these rulings."  # a line of the record file
-
-
-def ruling_changed_row(rid: str) -> str:
-    return (f"{rid} has a ruling you changed after the user's answer (it is in the record's Own rulings): list it as any other; "
-            'the release asks the user about it even when every ruling is sure.')
 
 
 def own_rulings_example(first: str) -> dict:

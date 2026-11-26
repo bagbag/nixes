@@ -150,9 +150,9 @@ question (with the questions waiting on it) at the user's request through
 `protocol defer` with their words as the quote and `until` when they name a
 date. An outside result a held question waits on (`waitsFor`) that lands
 before Record is reported: clear it in that step's report (at Record too); the
-question is checked again and asked in this round. After the answers, the
-challenge pass may change only your own rulings on answered questions; the
-release asks the user about each such change.
+question is checked again and asked in this round. After the answers, a
+ruling of yours that would change is a finding: a new question, asked before
+Record; an answered question is not edited.
 
 **Stop:** an answer states a criterion, or a later step changes the premise:
 restart the affected questions with `protocol restart <ids> --quote <the user's

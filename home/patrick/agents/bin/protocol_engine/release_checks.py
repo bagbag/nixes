@@ -9,7 +9,7 @@ from .boards import session_of, statuses, view_rows
 from .engine import Context, fail
 from .questions import disclosure_error
 from .told import report_hint
-from .release_set import HIT_CLASSES, apply_changes, drop, in_set, ruling_changes, scoped_records, set_rows, stop
+from .release_set import HIT_CLASSES, apply_changes, drop, in_set, scoped_records, set_rows, stop
 
 
 def board_check_enter(ctx: Context) -> str | None:
@@ -181,7 +181,6 @@ def own_rulings_text(ctx: Context) -> str:
         words.own_rulings_intro(ctx.round['id']),
         *set_rows(ctx),
         *(words.session_ruling_row(rid) for rid in session_rulings(ctx)),
-        *(words.ruling_changed_row(rid) for rid in ruling_changes(ctx)),
         report_hint(ctx, 'own-rulings', words.own_rulings_example((in_set(ctx) or ['<id>'])[0])),
     )
 

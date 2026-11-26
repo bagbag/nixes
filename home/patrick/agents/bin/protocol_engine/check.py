@@ -307,7 +307,7 @@ def record_pass(ctx: Context, report: dict) -> tuple[str, int, str]:
     checked, errors = ({}, shape) if shape else checked_of(report['checked'], {q['id'] for q in ctx.round['questions']})
     updates = report.get('updates') or []
     try:
-        changes = apply_updates(ctx, updates, answered_rulings=kind == 'after answers')
+        changes = apply_updates(ctx, updates)
     except ProtocolError as error:
         refuse_all([*errors, str(error)])
     covered = {*checked, *(u['id'] for u in updates if isinstance(u, dict) and isinstance(u.get('id'), str))}

@@ -121,18 +121,12 @@ def record_file(q: dict, fields: dict, topic: str | None = None) -> str:
             + (f"## Premises\n{q['premises'].strip()}\n\n" if (q.get('premises') or '').strip() else '')
             + (f"## Root\n{q['root'].strip()}\n\n" if (q.get('root') or '').strip() else '')
             + ('## Own rulings\n' + '\n'.join(f'- {words.ruling_line(x)}' for x in q['rulings'])
-               + ('\n\n' + words.RULINGS_CHANGED if q.get('rulingsChanged') else '') + '\n\n' if q.get('rulings') else '')
+               + '\n\n' if q.get('rulings') else '')
             + ('## Earlier rulings\n' + '\n'.join(f"- {x['ruling'].strip()}: {x['verdict']}. {x['why'].strip()}" for x in q['priorRulings']) + '\n\n' if q.get('priorRulings') else '')
             + f"## Rule owner\n{fields['ruleOwner'].strip()}\n"
             + (f"\n## Reversal\n{fields['reversal'].strip()}\n" if q['origin'] == AWAY else '')
             + (f"Reopen the questions it closed: `agents board reopen {' '.join(board_keys(q.get('settles')))}`.\n"
                if q['origin'] == AWAY and board_keys(q.get('settles')) else ''))
-
-
-def mark_changed_rulings(ctx: Context, q: dict, record: str) -> None:
-    """The record whose own rulings changed after the user's answer (r7-q27): the release asks the person about it."""
-    if q.get('rulingsChanged'):
-        ctx.state.setdefault('rulingChanges', {})[record] = q['id']
 
 
 def record_tag(ctx: Context, q: dict) -> str:
@@ -422,7 +416,6 @@ def record_accept(ctx: Context, report: dict) -> str:
         q['recordFile'] = str(path)
         if not ctx.board:
             q['recorded'] = 'file'
-            mark_changed_rulings(ctx, q, path.stem)
             ctx.log('recorded', question=q['id'], board=None, file=str(path), ok=True)
             checkpoint(ctx)
             continue
@@ -449,7 +442,6 @@ def record_accept(ctx: Context, report: dict) -> str:
             for old in replaces:  # the items the old record settles move to the new record, or they stay claimed with no release to close them
                 move_settled(ctx, item, ctx.state.get('settles', {}).pop(old, []))
             q['recorded'] = item
-            mark_changed_rulings(ctx, q, item)
             if q.get('retired'):  # the release lists it with the own rulings, sure (r3-q18)
                 ctx.state.setdefault('sessionRulings', {})[item] = {'record': item, **q['rulings'][0], 'sure': True}
             (ctx.state.get('dropReasons') or {}).pop(item, None)  # a re-recorded record is back in the default set

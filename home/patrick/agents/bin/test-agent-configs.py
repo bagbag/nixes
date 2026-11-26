@@ -14742,9 +14742,9 @@ def test_protocol(root: Path, part: str) -> None:
             if "Problem:" not in batch["notice"] or "(changed" in batch["notice"]:
                 raise ValueError(f"the rule question's re-ask prints whole, unmarked (r36-q195):\n{batch['notice']}")
             proto("answer", "--origin", "dialog", stdin={"marker": batch["marker"], "answers": {batch["questions"][0]["question"]: "Keep"}}, **rules)
-            # r7-q27: the pass after the last answer names the answered questions and my rulings on them (its argument, its scope), and
-            # may change only the `rulings` of an answered, unrecorded question: each change is logged, the record carries it, the
-            # release asks the user even when every ruling is sure. The answer, the options and the rest stay locked.
+            # nixes-v4fqc: the pass after the last answer names the answered questions and my rulings on them (its argument, its scope).
+            # An answered question stays as answered, rulings included: a ruling of mine that would change is a finding, a new question
+            # checked and asked before Record.
             now = shown(**rules)
             scope_line = f"This pass covers {rule_q['id']} {store_c['id']} and my rulings on them"
             scope_value = json.loads(proto("scope", "--origin", "plugin", stdin={"command": "challenge-rulings", "pending": now["pending"]["id"]}, **rules).stdout)["text"]
@@ -14754,21 +14754,28 @@ def test_protocol(root: Path, part: str) -> None:
             changed_ruling = {"ruling": "Both stores keep their answer.", "why": "The answers entail it.", "alternative": "Ask again.",
                               "fails": "Remove manual burden.", "evidence": "The answers."}
             for stdin, needle in (
-                    ({"id": store_c["id"], "problem": "Reworded."}, "this pass may change only its `rulings`, not problem"),
-                    ({"id": store_c["id"], "recommendation": "Drop"}, "this pass may change only its `rulings`, not recommendation"),
-                    ({"id": store_c["id"], "remove": True, "reason": "x"}, "this pass may change only its `rulings`, not reason, remove"),
-                    ({"id": store_c["id"], "rulings": [{"ruling": "No disclosure."}]}, "rulings")):
+                    ({"id": store_c["id"], "problem": "Reworded."}, f"{store_c['id']} is answered; restart it first"),
+                    ({"id": store_c["id"], "remove": True, "reason": "x"}, f"{store_c['id']} is answered; restart it first"),
+                    ({"id": store_c["id"], "rulings": [{"ruling": "No disclosure."}]}, "is a finding: add it as a new question"),
+                    ({"id": store_c["id"], "rulings": [changed_ruling]}, "is a finding: add it as a new question")):
                 refused("step", stdin={"pass": "challenge-rulings", "updates": [stdin], "checked": ["x"]}, needle=needle, **rules)
             if any(q["answer"] is None for q in shown(**rules)["questions"]) or "rulings-changed" in (state / "0000-rules001.protocol" / "history.jsonl").read_text():
                 raise ValueError("a refused ruling update changes nothing")
-            proto("step", stdin={"pass": "challenge-rulings", "updates": [{"id": store_c["id"], "rulings": [changed_ruling]}], "checked": ["x"]}, **rules)
-            again = shown(**rules)
-            if again["step"] != "check" or (again["pending"] or {}).get("command") != "challenge-rulings" \
-                    or not any(line["text"] == f"{store_c['id']}: my rulings changed after the answer (the release asks you)" for line in again["log"]):
-                raise ValueError(f"a changed ruling is logged and the pass runs again: {again}")
-            after_answers(**rules)
+            finding = question("Does the store c ruling hold?", **{"for": "fx-c"})
+            proto("step", stdin={"pass": "challenge-rulings", "updates": [finding], "checked": ["x"]}, **rules)
+            converge(**rules)
+            asked_finding = shown(**rules)
+            if asked_finding["step"] != "ask" or [q["question"] for q in asked_finding["batch"]["questions"]] != ["Does the store c ruling hold?"]:
+                raise ValueError(f"a finding after the answers is asked before Record: {asked_finding['step']} {asked_finding['batch']}")
+            refused("step", stdin={"records": {}}, needle="round ask takes no `records`", **rules)
+            proto("say", "--origin", "composer", stdin={"text": "Drop the finding, the ruling holds."}, **rules)
+            proto("edit", stdin={"updates": [{"id": next(q["id"] for q in asked_finding["questions"] if q["text"] == "Does the store c ruling hold?"), "remove": True, "reason": "the ruling holds"}],
+                                 "quote": "Drop the finding, the ruling holds."}, **rules)
+            converge(**rules)
+            if shown(**rules)["step"] == "check":
+                after_answers(**rules)
             if shown(**rules)["step"] != "record":
-                raise ValueError(f"both questions answered: {shown(**rules)}")
+                raise ValueError(f"the finding is gone, all questions answered: {shown(**rules)}")
             # Record: the rule's record names each settled item (checked before any board write).
             calls()
             unnamed = {"records": {rule_q["id"]: {"rationale": "fx-a closes with the rule.", "ruleOwner": "docs/x.md"},
@@ -14828,22 +14835,8 @@ def test_protocol(root: Path, part: str) -> None:
                     or not done or done[-1]["records"] != ["fx-n2", "fx-d2"] or shown(**rules)["round"] is not None:
                 raise ValueError(f"a release must finish with a replaced draft superseded, not released:\n{out}\n{shown(**rules)}")
             patch_config(replacedDrafts=[])
-            if "Changed after the user's answer: the release asks the user about these rulings." not in recorded \
-                    or "Both stores keep their answer." not in recorded or recorded.count("Changed after the user's answer") != 1:
-                raise ValueError(f"the changed ruling is in its record's Own rulings, marked; the other record is not:\n{recorded}")
-            # The record with a changed ruling: a typed or pressed /release-round does not approve it though every ruling is sure.
-            patch_config(items={**board_items, "fx-c": {"status": "decided", "issue_type": "decision", "title": "Store c", "assignee": "rules001"}})
-            proto("pass", "--origin", "composer", stdin={"command": "release-round", "args": "fx-c", "pending": None}, **rules)
-            proto("step", stdin={"records": {"fx-c": "unchanged"}}, **rules)
-            out = proto("step", stdin={"checks": {"fx-c": no_hits}}, **rules).stdout
-            if "ruling you changed after the user's answer" not in out:
-                raise ValueError(f"the own-rulings step names the record whose ruling changed after the answer:\n{out}")
-            proto("step", stdin={"rulings": []}, **rules)
-            dialog = shown(**rules)
-            if dialog["step"] != "ask" or "Ruling changed after your answer: fx-c" not in dialog["batch"]["questions"][0]["question"] \
-                    or not any(line["text"].startswith("approval asked: ruling changed after the answer: fx-c") for line in dialog["log"]):
-                raise ValueError(f"a ruling changed after the answer makes the release ask though every ruling is sure: {dialog}")
-            proto("abandon", **rules)
+            if "Changed after the user's answer" in recorded:
+                raise ValueError(f"no record carries a changed-after-the-answer mark:\n{recorded}")
             # A deferred rule question releases its settled items as today.
             configure(**rule_config)
             proto("start", "round", **rules)

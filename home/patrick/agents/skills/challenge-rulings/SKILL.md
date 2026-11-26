@@ -26,7 +26,9 @@ argument-hint: "[focus and follow-ups]"
    fails. For each decisive reason, say why it decides the choice. An answered
    question's recommendation stays as advised; after answers, check instead
    what open questions and your rulings take from them, and reopen only where
-   an answer breaks one of your rulings.
+   an answer breaks one of your rulings. A ruling of yours that would change
+   then is a new question, asked before Record; never an edit of the answered
+   question's rulings.
    Output: per recommendation, kept strong with its evidence re-derived this
    run, or made a lean.
 4. **Released rulings.** Say why each holds on its merits, or why it fails.

@@ -35,12 +35,6 @@ def in_set(ctx: Context) -> list[str]:
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised')]
 
 
-def ruling_changes(ctx: Context) -> list[str]:
-    """The records of the set whose own rulings changed after the user's answer (r7-q27)."""
-    kept = ctx.state.get('rulingChanges') or {}
-    return [rid for rid in in_set(ctx) if rid in kept]
-
-
 def scoped_records(ctx: Context) -> list[str]:
     """The revised records whose Decision text changed: only these get the scoped passes (r24-q102)."""
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] == 'revised' and rec.get('decisionChanged', True)]

@@ -307,17 +307,16 @@ def draft_only_holds(where: str) -> str:
 MARK_FIELDS = ('recommendation', 'strength', 'leanBecause', 'strongBecause', 'options')
 
 
-def apply_updates(ctx: Context, updates, answered_rulings: bool = False) -> int:
+def apply_updates(ctx: Context, updates) -> int:
     """Applies a report's per-question updates, all or none (r23-q95): one refusal lists every error, and a refused call
     saves nothing. Returns the number of questions added, removed or changed in substance (PRESENTATION and SCHEDULING edits apply but do
-    not count); `ctx.applied` lists the question of each update that applied. `answered_rulings`: the pass after the last answer, whose
-    updates may also change the `rulings` of an answered, unrecorded question (r7-q27)."""
+    not count); `ctx.applied` lists the question of each update that applied."""
     if not isinstance(updates, list):
         fail('`updates` must be a list')
     changes, keys, errors, placed, touched = 0, {}, [], [], []
     for index, update in enumerate(updates):
         try:
-            changed, qid = apply_update(ctx, update, f'updates[{index}]', keys, answered_rulings)
+            changed, qid = apply_update(ctx, update, f'updates[{index}]', keys)
         except ProtocolError as error:
             errors.append(str(error))
             continue
@@ -368,26 +367,7 @@ def retire(ctx: Context, q: dict, update: dict, where: str) -> None:
     ctx.state['answers'][q['id']] = q['answer']
 
 
-def change_rulings(ctx: Context, q: dict, update: dict, where: str) -> tuple[int, str]:
-    """After the last answer my rulings on an answered question may change; the answer and its options stay the user's (r7-q27).
-    Logged, and the record and the release carry it: the release asks the user even when every ruling is sure."""
-    if q.get('retired'):
-        fail(f"{where}: {q['id']} is retired: its ruling is its answer (the engine lists it with the own rulings)")
-    if extra := set(update) - {'id', 'rulings'}:
-        fail(f"{where}: {q['id']} is answered; this pass may change only its `rulings`, not {', '.join(sorted(extra))} "
-             f"(anything else: restart it first, protocol restart {q['id']})")
-    if 'rulings' not in update:
-        return 0, q['id']
-    rulings = update['rulings'] or []
-    refuse_all(part_errors({**q, 'rulings': rulings}, f"{where} ({q['id']})", ('rulings',)))
-    if rulings == (q.get('rulings') or []):
-        return 0, q['id']
-    ctx.log('rulings-changed', question=q['id'], was=q.get('rulings') or [], now=rulings)
-    q.update(rulings=rulings, rulingsChanged=True)
-    return 1, q['id']
-
-
-def apply_update(ctx: Context, update, where: str, keys: dict, answered_rulings: bool = False) -> tuple[int, str]:
+def apply_update(ctx: Context, update, where: str, keys: dict) -> tuple[int, str]:
     """One update; returns (1 for a substantive change, else 0; the question's id)."""
     if not isinstance(update, dict):
         fail(f'{where}: must be an object')
@@ -402,8 +382,9 @@ def apply_update(ctx: Context, update, where: str, keys: dict, answered_rulings:
         q['status'] = 'draft'
         return 1, q['id']
     q = by_id(ctx, update['id'])
-    if answered_rulings and q['status'] == 'answered' and not q.get('recorded'):
-        return change_rulings(ctx, q, update, where)
+    if q['status'] == 'answered' and 'rulings' in update:
+        fail(f"{where}: {q['id']} is answered: a ruling of yours that would change after the answers is a finding: add it as a new "
+             'question (an update without `id`), which is checked and asked before Record')
     if q['status'] in ('asked', 'answered'):
         fail(f"{where}: {q['id']} is {q['status']}; restart it first (protocol restart {q['id']})")
     if update.get('remove'):

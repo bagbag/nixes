@@ -232,12 +232,10 @@ A round:
   before it is asked, and the pass runs again after its answer; a pass that
   changes nothing goes to Record, and a round with nothing answered skips it. It is invoked
   and scoped as the answered questions and my rulings on them (`challenge-rulings q1 q2 and my
-  rulings on them`; r7-q27), and its updates may change the `rulings` of an answered,
-  unrecorded question and nothing else of it (the answer and its options stay the user's; any
-  other field is refused, `protocol restart` is the way): each change is logged
-  (`rulings-changed`), the record carries it in its Own rulings (marked), and the release asks
-  the user about a record with such a change, even when every own ruling is sure and the
-  approval was typed or pressed (`ruling changed after the answer: <id>`).
+  rulings on them`; r7-q27). An answered question stays as answered, its rulings included: an
+  update of it is refused (`protocol restart` is the way to change what the user answered). A
+  ruling of mine that would change is a finding like any other: a new question (an update
+  without `id`), checked and asked before Record (nixes-v4fqc).
   A pass settles the pending pass only when its run carried the
   pending id: the console stamps `protocol pass` with the id when a run's command and arguments
   match the pending pass's (whitespace collapsed, wording and case exact), whether it was
