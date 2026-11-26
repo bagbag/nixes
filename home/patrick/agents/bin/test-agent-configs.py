@@ -2719,7 +2719,7 @@ def loaded_board(root: Path):
         scratch_repo.cleanup()
 
 
-CR_PARTS = ("crs-a", "crs-b", "crs-c", "crs-d", "crs-e")  # change requests: real git in a second scratch repository
+CR_PARTS = ("crs-a1", "crs-a2", "crs-b", "crs-c", "crs-d", "crs-e1", "crs-e2")  # change requests: real git in a second scratch repository
 BOARD_PARTS = ("views", "claims", "console", "rulings", "readiness", *CR_PARTS)
 
 
@@ -5936,7 +5936,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         git("add", name, cwd=wt_)
                         git("commit", "-q", "-m", message, cwd=wt_)
                         return git("rev-parse", "HEAD", cwd=wt_)
-                    if part == "crs-a":
+                    if part == "crs-a1":
 
                         # Landing: fast-forwards the target where it is checked out (merge --ff-only), else by update-ref; closes the CR, removes
                         # the worktree and the branch.
@@ -6205,6 +6205,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             if code or said not in output or any(w[:2] == ["close", "ly4"] for w in fake.writes()):
                                 raise ValueError(f"a refresh whose landing cannot run must still exit 0 and say why: {code} {errors}\n{output}")
 
+                    if part == "crs-a2":
                         # A look-after CR that passed review while its parent waits for the user is marked after it and is no pull.
                         p_issues, p_tip, _ = make_cr("ab", "ab.txt", "x\n")
                         c_issues, c_tip, _ = make_cr("ac", "ac.txt", "y\n", base="ab")
@@ -7733,7 +7734,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         if code or attached(wt3) != "refs/heads/cr/ed3" or git("status", "--porcelain", cwd=wt3) or not any(w[:3] == ["update", "ed3", "--status"] for w in fake.writes()) \
                                 or not any("--unset-metadata" in w and "opened_tip" in w for w in fake.writes()):
                             raise ValueError(f"returning a CR whose review holds no edits must end the review: {code} {output} {errors} {fake.writes()}")
-                    if part == "crs-e":
+                    if part == "crs-e1":
                         # A full check clears a targeted label.
                         issues4, tip4, wt4 = make_cr("ed4", "e4.txt", "e\n")
                         issues4[0]["metadata"].update(check_kind="targeted", check_command="x")
@@ -7898,6 +7899,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, output, errors = invoke(["cr", "refresh", "ed13"], fake, "lead0001")
                         if code or any(arg.startswith("review_tip=") for write in fake.writes() for arg in write):
                             raise ValueError(f"a reviewed range holding a recorded edit commit must keep its review: {code} {output} {errors}")
+                    if part == "crs-e2":
                         # A moved base: the edit commit rebases onto it, and the gate is stored for the rebased tip and the new base (r11-q38).
                         issues7, tip7, wt7 = make_cr("ed7", "e7.txt", "e\n")
                         commit(repo_root, "base-moves.txt", "b\n", "main moves under ed7")
@@ -10338,7 +10340,8 @@ def test_copied_install(root: Path) -> None:
             raise ValueError("a copied protocol left __pycache__ in the install")
 
 
-PROTOCOL_PARTS = ("rounds", "release", "answers", "texts", "rules", "context", "away", "coverage")
+PROTOCOL_PARTS = ("rounds-a", "rounds-b", "rounds-c", "rounds-d", "release-a", "release-b", "answers-a", "answers-b", "answers-c",
+                  "texts-a", "texts-b", "texts-c", "rules", "context", "away", "coverage")
 
 
 @pytest.mark.core
@@ -10589,7 +10592,27 @@ def test_protocol(root: Path, part: str) -> None:
         def item_status(rid):
             return json.loads(config.read_text(encoding="utf-8"))["items"][rid]["status"]
 
-        if part == "rounds":
+        texts, codex = {"session": "0000-texts001"}, {"session": "0000-cdx00001"}  # the sessions the texts parts drive
+        anchor = "approved-dependencies-settlement-and-retry--implementation-pending"  # a heading slug the release parts name as a rule owner
+        def texts_round(word):
+            found = re.search(r"(pt\d+) \[pasted\]", proto("start", "round", "--no-board", stdin={"points": [word]}, **texts).stdout)[1]
+            proto("step", stdin={"classes": {found: "user"}}, **texts)
+            proto("step", stdin={"select": [found]}, **texts)
+            proto("step", **texts, stdin={**ROUND_INFO, "questions": [question(word, **{"for": found})]})
+            return shown(**texts)["questions"][0]["id"]
+
+        def report(command="", updates=None, observe=True):
+            command = command or shown(**texts)["pending"]["command"]
+            return proto("step", **texts, observe=observe, stdin={"pass": command, "updates": updates or [], "checked": ["q"]})
+
+        def lens_round(word):
+            """A round whose Step Back and confirmation have converged."""
+            found = texts_round(word)
+            while shown(**texts)["step"] == "check":
+                report()
+            return found
+
+        if part == "rounds-a":
             # No open round (R-B3): the null shape, `pending` null, exit 0.
             empty = shown()
             if empty != {"version": 1, "session": "0000-lead0001", "protocol": None, "round": None, "title": None, "summary": None, "subject": None,
@@ -11339,6 +11362,7 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"protocol Record rerun must reuse the tagged record (re-applying its holds) and skip the recorded one: {tags}\n{[c['args'] for c in first + second]}\n{out}")
             configure()
 
+        if part == "rounds-b":
             # G: a question that replaces records (r12-q44, r9-q33): Record links each, the release supersedes them.
             # Alpha: the dialog names the record, a record not naming it is refused, Record links it and reports it.
             planned = {"status": "closed", "issue_type": "decision", "title": "Planned cache ruling",
@@ -11487,6 +11511,7 @@ def test_protocol(root: Path, part: str) -> None:
                     or "Not recorded" in out or shown(cwd=repo)["round"] is not None:
                 raise ValueError(f"the rerun of Record must ask the one call again with every record it replaces: {[c['args'] for c in rows]}\n{out}")
             configure()
+        if part == "rounds-c":
             # Delta: one released record (revised, replaced at its release) and one decided record (closed).
             qid = replacing("Delta point", ["fx-r0", "fx-u5"], {"fx-r0": "supersedes", "fx-u5": "supersedes"},
                             items={"fx-r0": {**released_record, "title": "Delta old"}, "fx-u5": {**decided, "title": "Delta five"}}, newIds=["fx-n4"])
@@ -11597,6 +11622,7 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"a failed close must be retried on the rerun without a second record: {made}\n{out}")
             configure()
 
+        if part == "rounds-d":
             # F: step-back may strengthen an evidence lean; one left unverified is marked in the dialog.
             out = proto("start", "round", "--no-board", stdin={"points": ["Order?", "Batch?"]}, cwd=repo).stdout
             points = re.findall(r"(pt\d+) \[pasted\]", out)
@@ -11776,7 +11802,7 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"the release must list the retired ruling with the own rulings: {shown(cwd=repo)}")
             proto("abandon", cwd=repo)
 
-        if part == "release":
+        if part == "release-a":
             # N: `protocol next` uses board-ranked seeds and filters whole sets with live foreign holds. `next
             # --set` stores a validated proposal, a round start clears it, `show --json` carries it while no round is open.
             row = {"status": "open", "type": "decision", "blockedBy": []}
@@ -12030,6 +12056,7 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"a record revised in place keeps the old Question and Alternatives:\n{written}")
             configure()
 
+        if part == "release-b":
             # R: a release run (r3-q7, r4-q12..q19): the default set (the session's held decided records), refusals, a contained
             # drop that lapses the typed approval into a dialog, owner checks, a resumable release, spreads, Codex.
             docs = repo / "docs"
@@ -12038,7 +12065,6 @@ def test_protocol(root: Path, part: str) -> None:
                                        "```\n## Not a heading\n```\n<a id=\"explicit-one\"></a>\n", encoding="utf-8")
             (docs / "y.md").write_text("# Y\n", encoding="utf-8")
             (docs / "flat.md").write_text("Plain text, no headings.\n", encoding="utf-8")
-            anchor = "approved-dependencies-settlement-and-retry--implementation-pending"
             # A session holding no decided record has no default set; a cwd without a board refuses a release outright.
             refused("start", "release", needle="a release needs a board", cwd=plain)
             out = proto("start", "round", "--no-board", stdin={"points": ["File only?"]}, cwd=repo).stdout
@@ -12578,7 +12604,7 @@ def test_protocol(root: Path, part: str) -> None:
             configure()
 
 
-        if part == "answers":
+        if part == "answers-a":
             # H: a chat answer quotes only what the user wrote after the question went out (an earlier "yes" fails).
             out = proto("start", "round", "--no-board", stdin={"points": ["Quote?"]}, cwd=repo).stdout
             point = re.search(r"(pt\d+) \[pasted\]", out).group(1)
@@ -12754,6 +12780,7 @@ def test_protocol(root: Path, part: str) -> None:
                     raise ValueError(f"the routes of the person's own words go out in full once per compaction window, then as a pointer (full={full}): {solo_note}")
                 proto("abandon", cwd=repo)
 
+        if part == "answers-b":
             # H2: a question can wait on a named outside result (r8-q31, `waitsFor`): held out of the batches like a `waitsOn` one,
             # its dependents held with it; freeing it is a change the scoped check re-checks; still waiting at Record, it is
             # deferred with its reason, and its dependents with it.
@@ -12939,6 +12966,7 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"protocol step must send the read question out again with the rest: {second}")
             proto("abandon", cwd=repo)
 
+        if part == "answers-c":
             # E: --discussion skips the board list (Related still searches); --no-board touches no board and records
             # to the repo's records folder.
             calls()
@@ -13087,7 +13115,7 @@ def test_protocol(root: Path, part: str) -> None:
                             {"id": "fx-ovo.4", "title": "Implement store A", "outcome": None}]:  # four change requests more in the fixture: "store" is no longer a template word
                 raise ValueError(f"protocol Related through board related --json: {overlaps}")
 
-        if part == "texts":
+        if part == "texts-a":
             # r7-q26: a step refuses the keys its forms do not name, so the report example each step prints must name only its own keys.
             w, sch = engine_module.words, engine_module.schema
             printed = {"round prepass": w.PREPASS_EXAMPLE, "round collect": w.COLLECT_EXAMPLE, "round select": {"select": ["x"]},
@@ -13182,7 +13210,6 @@ def test_protocol(root: Path, part: str) -> None:
                     or check(schema.Answer, {"marker": "m", "answers": {"q": 1}}, "answers") != ["`answers` must be an object of strings (question text to answer string); see `protocol help answer`"]:
                 raise ValueError("the schema's required, type, null and due rules")
             # F: round texts: every error at once, the limits, examples, the report format once, hand-offs, the release dialog.
-            texts = {"session": "0000-texts001"}
             proto("start", "round", "--no-board", stdin={"points": ["Limits?"]}, **texts)
             # r10-q30: the field's type decides what a null is. `| None` takes it as a value; on another optional field it is dropped at parse
             # time and counts as absent; a required field keeps it and is refused. Nested forms and their lists are walked.
@@ -13435,7 +13462,6 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"a question with the required parts only prints no optional part:\n{notice}")
             proto("abandon", **texts)
             # Codex keeps its run line and gets the format with the round's first pass, as Claude does.
-            codex = {"session": "0000-cdx00001"}
             point = re.search(r"(pt\d+) \[pasted\]", proto("start", "round", "--no-board", stdin={"points": ["Codex?"]}, **codex).stdout)[1]
             proto("step", stdin={"classes": {point: "user"}}, **codex)
             proto("step", stdin={"select": [point]}, **codex)
@@ -13482,13 +13508,6 @@ def test_protocol(root: Path, part: str) -> None:
             proto("abandon", **texts)
             # Pass guard (Claude sessions): a report needs an observed run of its pass since its last report; a run stays
             # open while part of a report was not applied; Codex has no console and reports freely.
-            def texts_round(word):
-                found = re.search(r"(pt\d+) \[pasted\]", proto("start", "round", "--no-board", stdin={"points": [word]}, **texts).stdout)[1]
-                proto("step", stdin={"classes": {found: "user"}}, **texts)
-                proto("step", stdin={"select": [found]}, **texts)
-                proto("step", **texts, stdin={**ROUND_INFO, "questions": [question(word, **{"for": found})]})
-                return shown(**texts)["questions"][0]["id"]
-
             qid = texts_round("Guard?")
             unobserved = {"pass": "step-back", "updates": [], "checked": ["q"]}
             refused("step", **texts, observe=False, stdin=unobserved, needle="no /step-back ran since its last report")
@@ -13513,6 +13532,7 @@ def test_protocol(root: Path, part: str) -> None:
             if shown(**texts)["batch"]["marker"] != out_batch or shown(**texts)["questions"][0]["title"] == "Ask title":
                 raise ValueError(f"a refused report changes nothing in Ask: {shown(**texts)}")
             proto("abandon", **texts)
+        if part == "texts-b":
             # Lengths (r23-q95): the targets are stated, the limits refuse; a few characters over pass.
             found = re.search(r"(pt\d+) \[pasted\]", proto("start", "round", "--no-board", stdin={"points": ["Soft?"]}, **texts).stdout)[1]
             proto("step", stdin={"classes": {found: "user"}}, **texts)
@@ -13642,10 +13662,6 @@ def test_protocol(root: Path, part: str) -> None:
             def pending_now():
                 return (lambda p: (p["command"], p["args"]) if p else None)(shown(**texts)["pending"])
 
-            def report(command="", updates=None, observe=True):
-                command = command or shown(**texts)["pending"]["command"]
-                return proto("step", **texts, observe=observe, stdin={"pass": command, "updates": updates or [], "checked": ["q"]})
-
             qid = texts_round("Seq?")
             order, outs = [], []
             while shown(**texts)["step"] == "check":
@@ -13754,13 +13770,7 @@ def test_protocol(root: Path, part: str) -> None:
             if pending_now() != ("step-back", f"on {qid}; Rethink {qid}: criterion; reassess toward a strong recommendation under decision-protocol.md Recommendation strength"):
                 raise ValueError(f"the Think more goal ends when the question goes out again: {pending_now()}")
             proto("abandon", **texts)
-            def lens_round(word):
-                """A round whose Step Back and confirmation have converged."""
-                found = texts_round(word)
-                while shown(**texts)["step"] == "check":
-                    report()
-                return found
-
+        if part == "texts-c":
             # The edit verb: the user's requested change, quoted from a relayed message, applied without a pass or a check rerun.
             qid = lens_round("Edit?")
             before = shown(**texts)
@@ -15368,13 +15378,19 @@ def test_dispatcher(root: Path) -> None:
                 raise ValueError(f"dispatcher returned {result.returncode} for {option}, expected {expected}")
 
 
+BOARD_RULES_SHARDS = 4  # the registered cases run in this many parts, side by side; "rest" runs the repros and the random sequences
+BOARD_RULES_PARTS = (*(f"cases-{shard}" for shard in range(BOARD_RULES_SHARDS)), "rest")
+
+
 @pytest.mark.board
-def test_board_rules(root: Path) -> None:
+@pytest.mark.parametrize("phase", BOARD_RULES_PARTS)
+def test_board_rules(root: Path, phase: str) -> None:
     """model.md Write rules as tests (nixes-jczod, nixes-fmf56). Both tables are parsed: every cell reads `runs` or `n/a` outside the open gaps;
     every parser write verb and every non-verb writer has a verb row, and every row a verb; every cell is named by a row or is writer-less; and
     every (verb, input form, kind, cell) of the verb table has a registered case here, none more. A case runs the verb in-process against a
     recording bd (Rules.run): a refusal writes nothing, a write shows the data; a case marked static checks, from the source, that the verb's
-    handler reaches the cell's owner (the bookkeeping cells, whose key -> owner pin is the board group's allowlist)."""
+    handler reaches the cell's owner (the bookkeeping cells, whose key -> owner pin is the board group's allowlist). Every part checks
+    the tables; the cases are dealt over the `cases-N` parts (sorted, every N-th) and the repros and sequences run in `rest`."""
     loader = importlib.machinery.SourceFileLoader("board_rules", str(root / "bin" / "board"))
     board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(board)
@@ -16458,7 +16474,8 @@ def test_board_rules(root: Path) -> None:
             subprocess.run(["bash", str(registry), "activate", *args], check=True, capture_output=True, env={**os.environ, **session_env(state_dir), **identity, **project_env})
         failures = []
         with patch.dict(os.environ, session_env(state_dir)), patch.object(board, "holder_gone", lambda *a: False), patch.object(board, "person", lambda: "anna"):
-            for key, (mode, check) in sorted(registered.items()):
+            dealt = [] if phase == "rest" else sorted(registered.items())[int(phase.removeprefix("cases-")):: BOARD_RULES_SHARDS]
+            for key, (mode, check) in dealt:
                 try:
                     if check is not None:
                         check()
@@ -16511,18 +16528,18 @@ def test_board_rules(root: Path) -> None:
                 # N5: a cycle lifted through a done item of a live CR (A1 waits on B1, done in open B; B2 would wait on A1)
                 "N5 a lifted cycle through a done item is refused": refused(["wait", "r-cr2-item", "--on", "r-cr-item", "--for", "x"], "cycle", cell="blocks.cycle", actor=solo,
                                                                             issues=[*W(("r-cr-item", "r-cr2-done", "blocks")), done_in("r-cr2-done", "r-cr2"), record("r-cr2-item", "task", parent="r-cr2")])}
-            for name, check in repros.items():
+            for name, check in (repros.items() if phase == "rest" else ()):
                 try:
                     check()
                 except Exception as error:
                     failures.append(f"{name}: {str(error)[:600]}")
-            sequences = rule_sequences()
-            failures += sequences
+            if phase == "rest":
+                failures += rule_sequences()
         if failures:
-            raise ValueError(f"{len(failures)} of {len(registered) + len(repros)} write-rule cases and repros fail:\n  " + "\n  ".join(failures))
+            raise ValueError(f"{len(failures)} of {sum(ran.values()) + (len(repros) if phase == 'rest' else 0)} write-rule cases and repros fail:\n  " + "\n  ".join(failures))
     os.chdir(previous_cwd)
     scratch_repo.cleanup()
-    print(f"board rules: {len(registered)} cases ({ran['run']} run, {ran['static']} static reach, {ran['gap']} open gap) over {len(kinds_run)} cells")
+    print(f"board rules {phase}: {sum(ran.values())} of {len(registered)} cases ({ran['run']} run, {ran['static']} static reach, {ran['gap']} open gap) over {len(kinds_run)} cells")
 
 
 TEST_LIMIT = 600  # seconds per test; the slowest takes under a minute alone

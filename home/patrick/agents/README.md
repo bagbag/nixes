@@ -83,7 +83,7 @@ nix develop .#agent-tests --command python3 -B -m pytest -n auto \
 ```
 
 One test: add `-k test_hook_registrations` (or a node id such as
-`::test_protocol[rounds]`); one group: `-m core` (the markers are in
+`::test_protocol[rounds-a]`); one group: `-m core` (the markers are in
 `pytest.ini`); `-s` shows the sizes `test_read_sizes` prints.
 
 The generator translates portable fields to both formats. Each definition
