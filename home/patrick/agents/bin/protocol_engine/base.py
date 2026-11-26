@@ -163,13 +163,12 @@ def utcnow() -> str:
 
 class Call:
     """One `run_cli` invocation: everything the engine reads from its process, so calls with different environments
-    can share one interpreter. `state_root` is cached per call (the registry derives it from the environment)."""
+    can share one interpreter."""
 
     def __init__(self, env: Mapping[str, str], cwd: Path, stdin):
         self.env, self.cwd, self.stdin = dict(env), cwd, stdin
         self.stdout: list[str] = []
         self.stderr: list[str] = []
-        self.state_root: Path | None = None
 
 
 _call: contextvars.ContextVar[Call] = contextvars.ContextVar('protocol_call')

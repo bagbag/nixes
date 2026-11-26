@@ -10,12 +10,15 @@ from .base import ProtocolError, REGISTRY, _call, env
 
 # Session and registry: session owns the resolution.
 
+_state_roots: dict[tuple, Path] = {}  # per process: the location depends only on the environment
+
+
 def state_root() -> Path:
-    """The registry's state dir; session owns its location."""
-    call = _call.get()
-    if call.state_root is None:
-        call.state_root = Path(registry('state-dir').strip())
-    return call.state_root
+    """The registry's state dir; session owns its location, asked once per environment (`show` is not cached)."""
+    key = tuple(sorted(_call.get().env.items()))
+    if key not in _state_roots:
+        _state_roots[key] = Path(registry('state-dir').strip())
+    return _state_roots[key]
 
 
 def registry(*args: str) -> str:

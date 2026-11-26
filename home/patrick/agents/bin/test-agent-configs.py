@@ -10358,6 +10358,31 @@ def test_start_round(root: Path) -> None:
 
 
 @pytest.mark.engine
+def test_state_dir_per_environment(root: Path) -> None:
+    """The engine asks bin/session for its state dir once per environment and process, not per call; a changed environment asks again."""
+    engine = load_engine(root / "bin")
+    real_run = subprocess.run
+    with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+        def status(state_dir: str) -> None:
+            env = {**os.environ, **session_env(state_dir), **as_session("0000-lead0001")}
+            code, out, err = engine.cli.run_cli(["status", "--line"], env, Path(state_dir), io.StringIO(""))
+            if code != 0 or out.strip() != "protocol: no open round":
+                raise ValueError(f"protocol status: {code} {out!r} {err!r}")
+
+        def state_dir_starts(state_dir: str) -> int:
+            with patch.object(subprocess, "run", wraps=real_run) as run:
+                status(state_dir)
+                status(state_dir)
+            return sum(1 for call in run.call_args_list if call.args[0][-1:] == ["state-dir"])
+
+        for state_dir in (first, second):
+            subprocess.run(["bash", str(root / "bin" / "session"), "activate", "lead"], check=True,
+                           env={**os.environ, **session_env(state_dir), **as_session("0000-lead0001")})
+        if (starts := [state_dir_starts(first), state_dir_starts(first), state_dir_starts(second)]) != [1, 0, 1]:
+            raise ValueError(f"state-dir starts per two calls (first environment, again, a changed one) must be [1, 0, 1]: {starts}")
+
+
+@pytest.mark.engine
 @pytest.mark.parametrize("part", PROTOCOL_PARTS)
 def test_protocol(root: Path, part: str) -> None:
     """bin/protocol, the round engine, against a fake board CLI (PROTOCOL_BOARD) and once through the real board
