@@ -53,12 +53,16 @@ CODEX_SYSTEM_CONFIG = Path('/etc/codex/config.toml')  # Codex's system layer, un
 STALE_HOURS = 1  # a held work item without an update (fields, notes, comments) for longer is flagged stale
 DEEP_REVIEW = 'deep_review'  # item metadata a review sets to the failure path it escalates to deep-review; board show prints it
 FORCED_BY, FORCED_REASON = 'forced_hold_by', 'forced_hold'  # item metadata: who held it past the cap with --force, and why
-FIELD_LIMIT = 2000  # characters a work item's description, design, acceptance or notes, and a comment a session writes, may hold (refused above)
+FIELD_LIMIT = 2500  # characters a work item's description, design, acceptance or notes, and a return's finding, may hold (refused above)
+COMMENT_LIMIT = 1000  # characters a comment a session writes may hold (refused above; the board's packets are exempt) and plain show prints of one
+FIELD_RULE = ('Fields hold the current state; cite rulings and items by id; history stays in agents board bd history; long material goes in a linked doc; '
+              'open decisions (options, paths, trade-offs, planning) are questions (agents board ask), not prose; '
+              'a go to continue ("start it now?") is no decision and stays a plain ask.')  # the one text field export, create --help and the limit refusal print
 WORKER_KINDS = ('implement', 'review')  # kinds workers take; an agent's pulls narrow them
 ROWS = 50  # rows per view section unless --limit (0: all)
 READ_BUDGET = 35_000  # characters per command output; Codex cuts a call's output above ~40,000 from the middle
 PREVIEW = 600  # characters a cut section still prints
-SHOWN_COMMENTS = 5  # newest comments a plain board show prints, each cut at FIELD_LIMIT
+SHOWN_COMMENTS = 5  # newest comments a plain board show prints, each cut at COMMENT_LIMIT
 SESSION_HOURS = 24  # position lists sessions of this project active or registered this recently (plus any holding items)
 PULLS = ('plan', 'implement', 'review')  # an item's kind (a `kind:` label) is no pull: no rule reads it
 KINDS = (*PULLS, 'question', 'accept', 'milestone', 'refresh')  # refresh: review pulls take it (session_kinds)
@@ -3244,8 +3248,8 @@ def show(board: Board, args) -> int:
                 budget.out(f'comments: {len(comments)}' + (f', newest {len(shown)}' if len(shown) < len(comments) else ''))
             for note in reversed(shown):
                 text = note['text'] or ''
-                if not (args.comments or args.full) and len(text) > FIELD_LIMIT:
-                    text = f'{text[:FIELD_LIMIT]}\n… cut at {FIELD_LIMIT} of {len(text)} characters: agents board show {item_id} --comments'
+                if not (args.comments or args.full) and len(text) > COMMENT_LIMIT:
+                    text = f'{text[:COMMENT_LIMIT]}\n… cut at {COMMENT_LIMIT} of {len(text)} characters: agents board show {item_id} --comments'
                 budget.emit(f"--- {note['author']} {note['created_at']}\n{text}",
                             f'agents board show {item_id} --comments --full', f"comment {note['created_at']}", item_id)
             if len(shown) < len(comments):
@@ -3341,6 +3345,7 @@ def field_export(board: Board, args) -> int:
             folder.base[name] = field_digest(text)
             print(folder.path(name))
         folder.save()
+    print(f'fields: {FIELD_RULE} (limit {FIELD_LIMIT} characters per field)', file=sys.stderr)
     return 0
 
 
@@ -5850,12 +5855,17 @@ def finding_title(text: str) -> str:
     return line if len(line) <= 80 else line[:80].rsplit(' ', 1)[0].rstrip(',;:') + ' ...'
 
 
+def finding_description(cr_id: str, actor: str, text: str) -> str:
+    return f'Finding on {cr_id} (returned by {actor}): {text}'
+
+
 def return_item(board: Board, args) -> None:
     actor = derived_actor() or 'user'
     cr = cr_arg(board, args.id, 'return')
     findings = [f'{args.ruling}: {text}' if args.ruling else text for text in args.findings]
-    for text in findings:
-        refuse_long_comment(f'board return: {text}')
+    for text in findings:  # each becomes an item's description: held to the field limit
+        if refusal := size_refusal({'id': 'a finding', 'issue_type': WORK_TYPE}, {'description': finding_description(args.id, actor, text)}):
+            raise refuse('content.size', refusal)
     if args.ruling:
         reserve_planner_return(board, cr, args.ruling, caller())
     else:
@@ -5878,7 +5888,7 @@ def return_item(board: Board, args) -> None:
         filed = {item.get('description'): item['id'] for item in board.cr_items(args.id)}
         made = []
         for text in findings:
-            description = f'Finding on {args.id} (returned by {actor}): {text}'
+            description = finding_description(args.id, actor, text)
             if description not in filed:
                 filed[description] = create_item(board, finding_title(text), 'task', parent=args.id, description=description)
             made.append(filed[description])
@@ -6438,7 +6448,7 @@ def path_only_edit(old: str, new: str) -> bool:
     return len(before) == len(after) and all(a == b or ('/' in a and '/' in b and not a.isspace()) for a, b in zip(before, after))
 
 
-def size_refusal(issue: dict, texts: dict[str, str], update: bool = True) -> str | None:
+def size_refusal(issue: dict, texts: dict[str, str]) -> str | None:
     """Why a write of long fields is refused: a work item's description, design, acceptance_criteria or notes stays within FIELD_LIMIT
     characters, so items hold current state and not history. An edit that shrinks an over-limit field or only replaces paths in it
     (a move of the files it names) passes. Decisions and other types are not work items: records are long by design.
@@ -6448,22 +6458,20 @@ def size_refusal(issue: dict, texts: dict[str, str], update: bool = True) -> str
     for field, text in texts.items():
         old = issue.get(field) or ''
         if len(text) > FIELD_LIMIT and len(text) >= len(old) and not path_only_edit(old, text):
-            return (f"{issue['id']}: {field} is {len(text)} characters, over the {FIELD_LIMIT} limit. Rewrite it shorter as the current state: "
-                    f"dated history leaves{' (the board keeps the old text)' if update else ''}; every rule, gate and criterion still in force stays. "
-                    'Long material may go in a doc the item links, where that fits.')
+            return f"{issue['id']}: {field} is {len(text)} characters, over the {FIELD_LIMIT} limit. Rewrite it shorter. {FIELD_RULE}"
     return None
 
 
 def comment_refusal(size: int) -> str | None:
-    """Why a comment a session writes is refused: a comment is a one-line event, so it stays within FIELD_LIMIT characters."""
-    if size <= FIELD_LIMIT:
+    """Why a comment a session writes is refused: a comment is a one-line event, so it stays within COMMENT_LIMIT characters."""
+    if size <= COMMENT_LIMIT:
         return None
-    return (f'comment is {size} characters, over the {FIELD_LIMIT} limit. '
+    return (f'comment is {size} characters, over the {COMMENT_LIMIT} limit. '
             'Long material belongs in a doc the item links.')
 
 
 def comment_command(args) -> int:
-    """`board comment <id>... (-m <text> | -f <file>)`: the same comment on each item, within FIELD_LIMIT (the one-line event rule);
+    """`board comment <id>... (-m <text> | -f <file>)`: the same comment on each item, within COMMENT_LIMIT (the one-line event rule);
     `-f -` reads stdin. Items are independent: the exit code is non-zero when any was refused."""
     ids, text = list(dict.fromkeys(args.ids)), args.message
     if args.file is not None:
@@ -7178,7 +7186,7 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
             raise refuse('queue.route', f"{node['key']}: {', '.join(queue_labels(labels))}: a part takes its parent's queue")
     for node in nodes:  # the limit a plain create had: a work item's long fields, not a decision's record
         if refusal := size_refusal({'id': node['key'], 'issue_type': node.get('type') or WORK_TYPE},
-                                   {field: str(node[field]) for field in ('description', 'design', 'acceptance_criteria', 'notes') if node.get(field)}, update=False):
+                                   {field: str(node[field]) for field in ('description', 'design', 'acceptance_criteria', 'notes') if node.get(field)}):
             raise refuse('content.size', refusal)
     for node in nodes:
         if found := node.pop(FOUND_IN, None):
@@ -9151,6 +9159,7 @@ def run_command(argv: list[str]) -> int:
     sub.add_argument('person')
     sub.add_argument('ids', nargs='+', type=board_id)
     sub = add('create', 'create items: the flags describe one item, or --graph <plan.json> a whole plan (nodes, edges); prints the ids', create_command)
+    sub.epilog = f'{FIELD_RULE} (a field holds up to {FIELD_LIMIT} characters)\n{sub.epilog}'
     sub.add_argument('positional_title', nargs='?', metavar='TITLE', help='the title (or --title)')
     sub.add_argument('--graph', metavar='PLAN', help="a bd graph plan: {nodes: [{key, title, type, description, design, acceptance_criteria, priority, labels, "
                       "no_commit, look, view, parent_key|parent_id, deps: [{target, type}], …}], edges: [{from_key|from_id, to_key, type}]}; prints 'key id' lines")

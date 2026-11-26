@@ -2937,6 +2937,9 @@ def test_board(root: Path, board_env, part: str) -> None:
                     base = json.loads(Path(folder, "fx-fld", ".base.json").read_text(encoding="utf-8"))
                     if paths != [folder / "fx-fld" / "notes.md"] or paths[0].read_text(encoding="utf-8") != "state 1\n" or list(base) != ["notes"]:
                         raise ValueError(f"board field export --field: {paths} {base}")
+                    _, _, rule = field(["export", "fx-fld", "--field", "notes"], fake)
+                    if board.FIELD_RULE not in rule:
+                        raise ValueError(f"board field export must print the field rule: {rule!r}")
                     paths = exported(["fx-fld", "fx-fl2"], fake)  # every field, the empty ones too; one hidden base file per item folder
                     names = sorted(path.relative_to(folder).as_posix() for path in paths)
                     if names != sorted(f"{item}/{name}.md" for item in ("fx-fld", "fx-fl2") for name in ("description", "design", "acceptance", "notes")) \
@@ -3019,9 +3022,9 @@ def test_board(root: Path, board_env, part: str) -> None:
                     held[0]["notes"] = "state 3\n"
                     fake = Fake(held)
                     exported(["fx-fld", "--field", "notes"], fake)
-                    Path(folder, "fx-fld", "notes.md").write_text("x" * 2500, encoding="utf-8")
+                    Path(folder, "fx-fld", "notes.md").write_text("x" * 2501, encoding="utf-8")
                     code, _, errors = field(["apply", "fx-fld"], fake)
-                    if code != 2 or "over the 2000 limit" not in errors or fake.writes() or not Path(folder, "fx-fld", "notes.md").exists():
+                    if code != 2 or "over the 2500 limit" not in errors or fake.writes() or not Path(folder, "fx-fld", "notes.md").exists():
                         raise ValueError(f"board field apply must keep the field size limit and keep the file: {code} {errors!r} {fake.writes()}")
                     field(["discard", "fx-fld"], Fake(held))
                     for args, word in ((["export", "fx-fld", "--field", "title"], "unknown field"), (["export", "fx-nope"], "unknown fx-nope"),
@@ -3608,7 +3611,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 if not next(h for h in json.loads(shown)["held"] if h["id"] == ids["Held task"])["stale"]:
                     raise ValueError("board position --json lacks the stale mark")
 
-                # Field size guard (r13-q74): a work item's description, design or acceptance stays within 2000 characters.
+                # Field size guard (r13-q74): a work item's description, design or acceptance stays within 2500 characters.
                 def guarded(argv, issues=fixture):
                     """size_refusal for a create or an update, the texts given as flags (--body-file: a file's text)."""
                     command, rest = argv[0], argv[1:]
@@ -3623,45 +3626,40 @@ def test_board(root: Path, board_env, part: str) -> None:
                         elif arg in ("-t", "--type"):
                             kind = rest[at + 1]
                     issue = {"id": "the new item", "issue_type": kind} if command == "create" else next(i for i in issues if i["id"] == rest[0])
-                    return board.size_refusal(issue, texts, update=command == "update"), None
+                    return board.size_refusal(issue, texts), None
 
-                long = "x" * 2001
+                long = "x" * 2501
                 refusal, _ = guarded(["create", "T", "--description", long])
-                if not refusal or "description is 2001 characters" not in refusal or "2000" not in refusal \
-                        or "current state" not in refusal or "dated history leaves" not in refusal or "still in force stays" not in refusal \
-                        or "may go in a doc" not in refusal or "append" in refusal or "old text" in refusal:
-                    raise ValueError(f"board create took a 2001-character description: {refusal}")
+                if not refusal or "description is 2501 characters" not in refusal or "over the 2500 limit" not in refusal \
+                        or board.FIELD_RULE not in refusal or "agents board ask" not in refusal or "linked doc" not in refusal or "old text" in refusal:
+                    raise ValueError(f"board create took a 2501-character description: {refusal}")
                 for argv in (["create", "T", f"--design={long}"], ["create", "T", "--acceptance", long]):
                     if not guarded(argv)[0]:
                         raise ValueError(f"board create took an over-limit field: {argv[:3]}")
-                if guarded(["create", "T", "--description", "x" * 2000])[0] or guarded(["create", "T", "-t", "decision", "--description", long])[0]:
+                if guarded(["create", "T", "--description", "x" * 2500])[0] or guarded(["create", "T", "-t", "decision", "--description", long])[0]:
                     raise ValueError("board create refused a field within the limit, or a decision's record")
                 with tempfile.TemporaryDirectory() as folder:
                     body = Path(folder, "body.md")
                     body.write_text(long, encoding="utf-8")
                     if not guarded(["create", "T", "--body-file", str(body)])[0]:
                         raise ValueError("board create took an over-limit --body-file")
-                over = variant(**{"Ready task": {"description": "y" * 2500}})
-                if not guarded(["update", ready, "--description", "z" * 2600], over)[0] \
-                        or guarded(["update", ready, "--description", "z" * 2400], over)[0] \
-                        or guarded(["update", ready, "--description", "z" * 2400], fixture)[0] is None:
+                over = variant(**{"Ready task": {"description": "y" * 3000}})
+                if not guarded(["update", ready, "--description", "z" * 3100], over)[0] \
+                        or guarded(["update", ready, "--description", "z" * 2900], over)[0] \
+                        or guarded(["update", ready, "--description", "z" * 2900], fixture)[0] is None:
                     raise ValueError("board update must refuse a field that grows or stays over the limit, and pass one that shrinks")
-                # An update has old text the board keeps (r3-q14); a new item has none.
-                grown = guarded(["update", ready, "--description", "z" * 2600], over)[0]
-                if not grown or "dated history leaves (the board keeps the old text); every rule, gate and criterion still in force stays." not in grown:
-                    raise ValueError(f"board update refusal keeps the old-text wording of r3-q14: {grown}")
 
                 # Notes (r16-q96): --notes replaces, --append-notes counts the old notes plus the appended text; shrinking passes.
-                noted = variant(**{"Ready task": {"notes": "n" * 1500}, "Spike perf": {"notes": "n" * 2500}})
+                noted = variant(**{"Ready task": {"notes": "n" * 1500}, "Spike perf": {"notes": "n" * 3000}})
                 spike = ids["Spike perf"]
-                if not guarded(["update", ready, "--notes", long], noted)[0] or guarded(["update", ready, "--notes", "n" * 2000], noted)[0] \
+                if not guarded(["update", ready, "--notes", long], noted)[0] or guarded(["update", ready, "--notes", "n" * 2500], noted)[0] \
                         or not guarded(["create", "T", "--notes", long])[0]:
                     raise ValueError("board update must refuse notes over the limit and pass notes within it")
-                if guarded(["update", spike, "--notes", "m" * 2200], noted)[0] or not guarded(["update", spike, "--notes", "m" * 2600], noted)[0]:
+                if guarded(["update", spike, "--notes", "m" * 2700], noted)[0] or not guarded(["update", spike, "--notes", "m" * 3100], noted)[0]:
                     raise ValueError("a shrinking notes edit must pass, a growing one over the limit must not")
 
                 # A path-only edit passes over the limit: same tokens and whitespace, each changed token a path (a "/" on both sides).
-                filler = " ".join(["word"] * 500)
+                filler = " ".join(["word"] * 600)
                 path_old = variant(**{"Ready task": {"description": f"see .scratch/a/plan.md and `.scratch/b` {filler}"}})
                 moved = "see ~/.local/state/agents/scratch/r/shared/a/plan.md and `~/.local/state/agents/scratch/r/shared/b` " + filler
 
@@ -3674,7 +3672,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                                    ("a word turned into a path", moved.replace("word", "a/b", 1))):
                     if not path_edit(text):
                         raise ValueError(f"an over-limit edit with {what} must be refused")
-                if not guarded(["create", "T", "--description", moved + " " + filler])[0] or not path_edit(moved, variant(**{"Ready task": {"description": "q" * 2500}})):
+                if not guarded(["create", "T", "--description", moved + " " + filler])[0] or not path_edit(moved, variant(**{"Ready task": {"description": "q" * 2600}})):
                     raise ValueError("a path-only edit must not pass for a new item or for an old text without those paths")
 
                 # Comments a session writes (r16-q87): board comment takes text, -f file, -f - (stdin); one-line events within the limit. The board's
@@ -3687,18 +3685,21 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, output, errors = invoke(["comment", *argv], fake, "aaaa1111")
                     return code, output, errors, fake
 
-                code, output, errors, fake = comment_run(ready, ids["Spike perf"], "-m", "x" * 2000)
-                if code or fake.writes() != [["comments", "add", ready, "x" * 2000], ["comments", "add", ids["Spike perf"], "x" * 2000]] \
-                        or any(call[1] != "x" * 2000 for call in fake.calls if call[0][:2] == ["comments", "add"]) or f"{ready}: commented" not in output:
+                code, output, errors, fake = comment_run(ready, ids["Spike perf"], "-m", "x" * 1000)
+                if code or fake.writes() != [["comments", "add", ready, "x" * 1000], ["comments", "add", ids["Spike perf"], "x" * 1000]] \
+                        or any(call[1] != "x" * 1000 for call in fake.calls if call[0][:2] == ["comments", "add"]) or f"{ready}: commented" not in output:
                     raise ValueError(f"board comment must add the same comment to each item: {code} {output} {errors} {fake.writes()}")
+                code, _, errors, fake = comment_run(ready, "-m", "x" * 1001)
+                if code != 2 or "comment is 1001 characters, over the 1000 limit" not in errors or fake.writes():
+                    raise ValueError(f"board comment must refuse 1001 characters: {code} {errors} {fake.writes()}")
                 code, _, errors, fake = comment_run(ready, "-m", long)
-                if code != 2 or "comment is 2001 characters" not in errors or fake.writes():
+                if code != 2 or "comment is 2501 characters" not in errors or fake.writes():
                     raise ValueError(f"board comment must refuse a comment over the limit before any write: {code} {errors} {fake.writes()}")
                 with tempfile.TemporaryDirectory() as folder:
                     packet = Path(folder, "packet.md")
                     packet.write_text(long, encoding="utf-8")
                     code, _, errors, fake = comment_run(ready, "-f", str(packet))
-                    if code != 2 or "comment is 2001 characters" not in errors or fake.writes():
+                    if code != 2 or "comment is 2501 characters" not in errors or fake.writes():
                         raise ValueError(f"board comment -f must judge the file: {code} {errors}")
                     packet.write_text("a note from a file\n", encoding="utf-8")
                     code, _, _, fake = comment_run(ready, "-f", str(packet))
@@ -3709,7 +3710,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     if code or fake.writes() != [["comments", "add", ready, long]] or fake.calls[-1][1] != long:
                         raise ValueError(f"the board's own packet must pass the size limit through board comment --board-packet: {code} {fake.calls}")
                 code, _, errors, fake = comment_run(ready, "-f", "-", stdin=long)
-                if code != 2 or "comment is 2001 characters" not in errors or fake.writes():
+                if code != 2 or "comment is 2501 characters" not in errors or fake.writes():
                     raise ValueError(f"board comment -f - must judge stdin: {code} {errors}")
                 for argv in ((ready,), ("-f", "-"), (ready, "-m", "  "), (ready, "-m", "a", "-f", "x"), ("-m", "a")):
                     try:
@@ -3719,8 +3720,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                     if code != 2 or fake.writes():
                         raise ValueError(f"board comment {argv} needs ids and a text: {code} {errors} {fake.writes()}")
                 # handover evidence, return findings and block reasons are refused before any write.
+                fake = Fake(variant(**{"CR ready": {"status": "in_review", "assignee": "lead0001", "metadata": {}}}))
+                code, _, errors = invoke(["return", "fx-ovo.c1", "x" * 2501], fake, "lead0001")
+                if code != 1 or fake.writes() or "finding is" in errors or "over the 2500 limit" not in errors:
+                    raise ValueError(f"board return must hold a finding to the field limit: {code} {fake.writes()} {errors}")
                 for argv, actor in ((["handover", "fx-ovo.c2", long], "aaaa1111"),
-                                    (["return", "fx-ovo.c1", long], "lead0001"),
                                     (["wait", ready, "--on", ids["Open cache question"], "--for", long], "lead0001")):
                     fake = Fake(variant(**{"CR ready": {"status": "in_review", "assignee": "lead0001", "metadata": {}}}))
                     code, _, errors = invoke(argv, fake, actor)
@@ -4153,8 +4157,8 @@ def test_board(root: Path, board_env, part: str) -> None:
                 if code or len(text) > board.READ_BUDGET or "--- a1 " in text or text.index("--- a6") > text.index("--- a2"):
                     raise ValueError(f"board show broke the budget or the comment order ({len(text)} chars)")
                 # A plain read cuts each comment at the comment limit with the --comments pointer (r16-q88, q89); --comments prints whole.
-                if "y" * 2001 in text or "y" * 2000 + f"\n… cut at 2000 of 2500 characters: agents board show {new} --comments" not in text:
-                    raise ValueError(f"board show must cut a long comment at 2000 with the --comments pointer:\n{text[-1500:]}")
+                if "y" * 1001 in text or "y" * 1000 + f"\n… cut at 1000 of 2500 characters: agents board show {new} --comments" not in text:
+                    raise ValueError(f"board show must cut a long comment at 1000 with the --comments pointer:\n{text[-1500:]}")
                 if "y" * 2500 not in invoke(["show", new, "--comments"], Fake(shown))[1]:
                     raise ValueError("board show --comments must print a long comment whole")
                 if "  revises: " + new not in invoke(["show", "fx-rev"], Fake(shown))[1]:
@@ -5140,6 +5144,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                         board.main(["wait", "--help"])
                     except SystemExit:
                         pass
+                with contextlib.redirect_stdout(io.StringIO()) as create_help:
+                    try:
+                        board.main(["create", "--help"])
+                    except SystemExit:
+                        pass
+                if board.FIELD_RULE not in " ".join(create_help.getvalue().split()):
+                    raise ValueError(f"board create --help must print the field rule:\n{create_help.getvalue()}")
                 if not sub_help.getvalue().rstrip().endswith(f"example: {board.EXAMPLES['wait']}"):
                     raise ValueError(f"board wait --help must end with its example:\n{sub_help.getvalue()}")
 

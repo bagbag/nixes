@@ -265,11 +265,11 @@ def t_unshared() -> None:
     check(rc == 0 and 'other queues' not in out and not (ROOT / 'a/.beads/board-sync').exists(), 'only board\'s mark shares: a remote alone does not', err)
     raw('a', 'dolt', 'remote', 'remove', 'origin')
     # Field size guard (r13-q74) through real bd: stdin is judged and still reaches bd.
-    long = 'x' * 2001
+    long = 'x' * 2501
     rc, _, err, _ = run('a', 'create', 'long', '-t', 'task', '--description-file', '-', '--no-commit', stdin=long)
-    check(rc == 2 and 'description is 2001 characters' in err, 'a work item over 2000 characters is refused', err)
+    check(rc == 2 and 'description is 2501 characters' in err, 'a work item over 2500 characters is refused', err)
     rc, out, err, _ = run('a', 'create', 'long stdin', '-t', 'task', '--description-file', '-', '--no-commit', stdin=long)
-    check(rc == 2 and 'description is 2001 characters' in err and not out.strip(), 'the same through stdin', err)
+    check(rc == 2 and 'description is 2501 characters' in err and not out.strip(), 'the same through stdin', err)
     rc, out, err, _ = run('a', 'create', 'short stdin', '-t', 'task', '--parent', parent, '--description-file', '-', stdin='short text')
     made = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ''
     check(made != '' and items('a').get(made, {}).get('description') == 'short text', 'a short description through stdin reaches bd', err or out)

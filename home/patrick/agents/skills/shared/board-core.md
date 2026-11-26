@@ -134,8 +134,10 @@ On a shared board (`.beads/board-shared.json` exists):
 - Keep every field of every item (description, design, acceptance,
   `notes`) at its current state. Change fields with `agents board field export <id>…
   [--field F]…`, edit the files in place, `agents board field apply <id>…` (one update
-  per item; `discard` drops an export); never rewrite a field from memory. Comments hold only one-line events (a failed attempt is one line);
-  history lives in `agents board bd history`.
+  per item; `discard` drops an export); never rewrite a field from memory. A field holds up to 2500 characters (a return's finding
+  too); a comment you write, 1000: one-line events (a failed attempt is one line). Open decisions (options, paths, trade-offs,
+  planning) are questions (`agents board ask`), not prose in a field; a go to continue ("start it now?") is no decision and stays
+  a plain ask. Cite rulings and items by id; history lives in `agents board bd history`.
 - Before creating an item or question, search with
   `agents board related --like <draft>` (or `agents board related <terms>`); extend an open
   item on the same decision, files or migration instead.
