@@ -259,7 +259,7 @@ An explicit `actor` argument is a non-empty actor or None (derive it); `''` is r
 | a held CR, task, decision or milestone (the record itself) | `held-record.write` | Its fields, labels and parent moves (a held CR into a milestone) need `ITEM_WRITE` read on the record: its holder, the user, or a deciding session once the holder is gone. An unheld record is free (nixes-7mt77). `share`'s first queue label on an unlabelled top-level record passes this rule (nixes-3se1p: before a share every holder is the user's own session); `route` and `send` stay under it. | `write_fields`, `edge_rules` | n/a | runs |
 | | `held-record.wait` | Adding or removing a wait of a held record needs `ITEM_WAIT` read on the record (`ITEM_WRITE` plus `deciding`). An unheld record is free (nixes-7mt77). | `edge_rules` | n/a | runs |
 | `title`, `priority`, `description`, `design`, `acceptance_criteria`, `notes`, `external_ref`, `spec_id`, `estimate` | `content.hold` | Writes to an item need `ITEM_WRITE` on its CR. | `write_fields` | n/a | runs |
-| | `content.size` | A work task's long fields stay within `FIELD_LIMIT` (2500) unless the write shrinks them or only changes paths. Decisions are exempt. | `create_plan` (new), `write_fields` (`field_values`, existing) | runs | runs |
+| | `content.size` | A work task's long fields stay within `FIELD_LIMIT` (2500) unless the write shrinks them or only changes paths; a return's finding counts as the item description it becomes. Decisions are exempt. | `create_plan` (new), `write_fields` (`field_values`, existing), `return_item` (a finding) | runs | runs |
 | | `content.export` | `field apply` refuses a field that moved since its export, or an empty file. | `field_apply_one` | n/a | runs |
 | `labels` | `labels.hold` | A label write to an item needs `ITEM_WRITE` on its CR. | `write_fields` | n/a | runs |
 | | `labels.form` | A label has a known prefix, a `kind:` from `KIND_LABELS`, and no status word. | `create_plan` (new), `write_fields` (`field_values`, existing) | runs | runs |
@@ -350,7 +350,7 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `unclaim` | deep-review | cr | meta.deep-review, meta.allowlist |
 | `handover` | any | cr | status.{row, items-closed, not-open-for-review}, meta.{holder-keys, review, seen-tip, check, deep-review}, comments.size, meta.allowlist, actor.none |
 | `handover` | look-after | cr | status.row, meta.{landing, check, base, review} |
-| `return` | any | cr | status.row, meta.{review, info, review-unrecorded, deep-review}, comments.size, actor.none |
+| `return` | any | cr | status.row, meta.{review, info, review-unrecorded, deep-review}, content.size, actor.none |
 | `return` | ruling | cr | status.{row, who-planner, return}, assignee.row, queue.claim, meta.holder-keys |
 | `return` | finding | task | parent-child.{kind-fit, open-parent, work-needs-cr, item-create}, labels.form, queue.route |
 | `cr request-review` | any | cr | status.row, meta.{review, review-unrecorded}, comments.size, meta.info, actor.none |

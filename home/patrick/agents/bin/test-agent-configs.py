@@ -8400,7 +8400,7 @@ else:
             return [call for call in calls if call["args"][:1] == [word]]
 
         files = {name: Path(repo, name) for name in ("desc.md", "design.md", "accept.md", "long.md", "plan.json", "dec.json", "bad.json", "look.json")}
-        for name, text in (("desc.md", "What and where.\n"), ("design.md", "The design.\n"), ("accept.md", "Done when it works.\n"), ("long.md", "x" * 2001)):
+        for name, text in (("desc.md", "What and where.\n"), ("design.md", "The design.\n"), ("accept.md", "Done when it works.\n"), ("long.md", "x" * (board.FIELD_LIMIT + 1))):
             files[name].write_text(text, encoding="utf-8")
         # the flags describe one node of a graph plan; --deps waits-on: (or a bare id) makes the new item wait on that one
         result, calls = run_fake("create", "Login fails", "-t", "decision", "-p", "1", "--label", "topic:a,topic:b", "-l", "topic:c", "--description-file", str(files["desc.md"]),
@@ -8480,7 +8480,7 @@ else:
                              (("T", "--description-file", "/nonexistent/d.md"), "cannot read"), (("T", "--parent", "fx-nope"), "unknown parent"),
                              (("T", "--for", "ben"), "not shared"),
                              (("T", "--for", "ben", "--parent", "fx-p"), "drop --parent"), (("T", "--holds", "fx-a"), "goes with --type decision"),
-                             (("T", "--description-file", str(files["long.md"])), "description is 2001 characters"),
+                             (("T", "--description-file", str(files["long.md"])), f"description is {board.FIELD_LIMIT + 1} characters"),
                              (("T", "--priority", "9"), "invalid priority")):
             result, calls = run_fake("create", *args)
             if result.returncode == 0 or needle not in result.stderr or writes_of(calls, "create"):
@@ -15516,7 +15516,7 @@ def test_board_rules(root: Path) -> None:
 
     body = Path(tempfile.mkdtemp()) / "body.md"
     body.write_text("## Question\nq\n## Alternatives Considered\na\n## Decision\nd\n## Rationale\nr\n## Rule owner\nx\n## Reversal\nrevert\n", encoding="utf-8")
-    long_text = "x" * 2001
+    long_text = "x" * (board.FIELD_LIMIT + 1)
     with_comment = lambda argv, item: lambda writes, fake: any(w[:3] == ["comments", "add", item] for w in writes)
     SUBJECT = {"task": "r-t", "no-commit": "r-t", "cr": "r-cr", "decision": "r-q", "gate": "r-gate", "milestone": "r-ms"}
     WORLD += [record("r-crd-item2", "task", parent="r-crd"), record("r-loose", "task"),
@@ -15917,9 +15917,10 @@ def test_board_rules(root: Path) -> None:
     add("issue_type.types", {("create", "any"): refused([*CREATE, "-t", "feature"], "not a board type", actor=None),
                              ("create", "graph"): refused(["create", "--graph", plan_file([node(kind="gate")])], "gate create", actor=None),
                              ("gate create", "any"): wrote(["gate", "create", "--blocks", "r-t", "--reason", "a person signs"], lambda w, f: any(x[:3] == ["gate", "create", "--type=human"] for x in w), actor=None)})
-    add("content.size", {("create", "any"): refused(["create", "T", "--no-commit", "--description-file", str(long_file)], "2001 characters", actor=None),
-                         ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, description=long_text)])], "2001 characters", actor=None),
-                         ("field apply", "any"): None})  # a finding over the limit is refused first as its comment (comments.size, return any)
+    add("content.size", {("create", "any"): refused(["create", "T", "--no-commit", "--description-file", str(long_file)], f"{board.FIELD_LIMIT + 1} characters", actor=None),
+                         ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, description=long_text)])], f"{board.FIELD_LIMIT + 1} characters", actor=None),
+                         ("return", "any"): refused(["return", "r-ir", long_text], "characters", issues=W(r_ir={"assignee": agent}), actor=agent),  # a finding is held to the field limit
+                         ("field apply", "any"): None})
     add("content.hold", {("update", "content"): every(refused(["update", "r-item", "--title", "x"], "r-held", actor=agent),
                                                       refused(["update", "r-t", "r-item", "--title", "x"], "r-held", actor=agent)),  # every id before the write
                          ("field apply", "any"): None})
@@ -15995,7 +15996,7 @@ def test_board_rules(root: Path) -> None:
                               ("ruling supersede", "any"): wrote(SUPERSEDE, update_has("r-rule2", "board.revises_rule=Rule 2"), actor=solo,
                                                                  issues=revises(("r-rule", "r-dec"), r_rule={"metadata": {"board.revises_rule": "Rule 2"}}))})
     long_comment = {
-        ("comment", "any"): refused(["comment", "r-t", "-m", long_text], "2001", actor=None),
+        ("comment", "any"): refused(["comment", "r-t", "-m", long_text], str(board.FIELD_LIMIT + 1), actor=None),
         **{("wait", form): refused(["wait", waiter, "--on", target, "--for", long_text], "characters", actor=solo)
            for form, waiter, target in (("same-cr", "r-cr-item", "r-cr-item"), ("other-cr", "r-cr-item", "r-t"), ("cr", "r-cr", "r-cr2"))},
         ("create", "deps-id"): refused(["create", "--graph", plan_file([node(no_commit=True, waits_on=[{"on": "r-t", "for": long_text}])])], "characters", actor=None),
@@ -16006,7 +16007,6 @@ def test_board_rules(root: Path) -> None:
         ("unclaim", "resume"): refused(["unclaim", "r-theld", "--resume", long_text], "characters", actor=agent),
         ("unclaim", "agreed"): refused(["unclaim", "r-held", "--agreed", long_text], "characters", actor=lead),
         ("handover", "any"): refused(["handover", "r-held", long_text], "characters", issues=W(**items_closed)),
-        ("return", "any"): refused(["return", "r-ir", long_text], "characters", issues=W(r_ir={"assignee": agent}), actor=agent),
         ("cr request-review", "any"): None, ("cr land", "any"): None,
         ("cr reject", "any"): refused(["cr", "reject", "r-cr", long_text], "characters", actor=None),
         ("ruling supersede", "partial"): refused(["ruling", "supersede", "r-rule", "--with", "r-rule2", "--partial", long_text], "characters", actor=solo)}
