@@ -70,9 +70,10 @@ class Store:
 
 
 def migrate_release(r: dict | None) -> None:
-    """An open release saved before the approval step went (nixes-2ue4j): `approval` and `conditional` are `go` and `stamp`; a
-    release at the retired Approval or Ask step is at the Go step with no dialog, and keeps the go the person gave there (an
-    answered Release) or by a typed /release-round (the stamp, which no longer lapses)."""
+    """An open release saved before the approval step went (nixes-2ue4j): `approval` and `conditional` are `go` and `stamp`. One
+    at the retired Approval or Ask step restarts its checks at Re-check (nixes-rrnyt): an old dialog may hide a ruling not sure,
+    and its checks ran on a set the engine no longer computes that way. It keeps the go the person gave (an answered Release
+    dialog) or the typed /release-round (the stamp, which no longer lapses), and the scoped passes it ran."""
     if not r or r.get('protocol') != 'release':
         return
     for old, new in (('approval', 'go'), ('conditional', 'stamp')):
@@ -84,10 +85,7 @@ def migrate_release(r: dict | None) -> None:
     if asked and asked.get('status') == 'answered' and asked.get('answer') == 'Release' and not r.get('go'):
         r['go'] = {'origin': asked.get('origin'), 'how': 'dialog question', 'quote': asked.get('quote'), 'at': utcnow()}
     r['questions'] = [q for q in r.get('questions') or [] if q.get('kind') != 'confirm-own-rulings']
-    r['batch'] = None
-    if not r.get('go') and r.get('stamp'):
-        r['go'] = {'origin': r['stamp']['origin'], 'at': r['stamp']['at']}
-    r['step'] = 'owners' if r.get('go') else 'go'
+    r.update(step='recheck', batch=None, pending=None, checks={}, supersedes=[], closes={}, rulings=None)
 
 
 def new_round(**fields) -> dict:

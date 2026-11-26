@@ -7,7 +7,7 @@ from pathlib import Path
 from .base import lines
 from . import schema, words
 from .store import new_release
-from .boards import held_decided, split_holds
+from .boards import held_decided, split_holds, statuses, view_rows
 from .engine import Context, fail
 from .told import report_hint
 from .away import SWITCH_TO_SOLO
@@ -32,15 +32,40 @@ def in_set(ctx: Context) -> list[str]:
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised')]
 
 
-def fully_superseded(ctx: Context) -> list[str]:
-    """The records another record of the release supersedes in full: they never release (nixes-2yhcl)."""
-    return [sup['old'] for sup in ctx.round['supersedes'] if sup['partial'] is None]
+def submission(ctx: Context) -> dict:
+    """What the release submits, from the current state: the one owner Owners, Go and the release command read (nixes-rrnyt).
+    `ids`: the carried and released records but those another of the set supersedes in full, which never release (nixes-2yhcl);
+    `closes`: each answered question with the released records answering it (one only a replaced record answered stays open);
+    `replaced`: each record superseded in full, with its replacement."""
+    r = ctx.round
+    replaced = {sup['old']: sup['new'] for sup in r['supersedes'] if sup['partial'] is None}
+    ids = [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'released') and rec['id'] not in replaced]
+    closes = {q: kept for q, recs in r['closes'].items() if (kept := [rid for rid in recs if rid in ids])}
+    return {'ids': ids, 'closes': closes, 'replaced': replaced}
 
 
-def releasing(ctx: Context) -> list[str]:
-    """The records the release writes owners for and releases: the carried ones but those another of them supersedes in full."""
-    superseded = fully_superseded(ctx)
-    return [rid for rid in in_set(ctx) if rid not in superseded]
+def settle_submission(ctx: Context) -> dict:
+    """The submission after the blocker check on exactly its ids: board ruling release refuses a record waiting on an unsettled
+    item it does not release, and then releases none of the set, so such a record leaves for a round. A record waiting on one the
+    set replaces leaves too (the current rule, a safe default while the user decides: it waits on the replaced record, which never
+    comes into force; its supersede moves the wait to the replacement). A drop can free a replaced record or drop a dependent in
+    turn: the check runs until nothing waits."""
+    blocked = None
+    while True:
+        found = submission(ctx)
+        carried = [rid for rid in in_set(ctx) if rid in found['ids']]
+        if ctx.board is None or not carried:
+            return found
+        if blocked is None:
+            blocked = {item['id']: item.get('blockedBy') or []
+                       for item in view_rows(ctx.board.json('health', '--json', '--items', 'decided'), 'decided')}
+        waiting = {rid: [b for b in blocked.get(rid, []) if b not in found['ids']] for rid in carried}
+        waiting = {rid: blockers for rid, blockers in waiting.items() if blockers}
+        if not waiting:
+            return found
+        status = statuses(ctx, [b for blockers in waiting.values() for b in blockers if b not in found['replaced']])
+        for rid, blockers in waiting.items():
+            drop(ctx, rid, words.blocker_waits(blockers, status, found['replaced']))
 
 
 def scoped_records(ctx: Context) -> list[str]:

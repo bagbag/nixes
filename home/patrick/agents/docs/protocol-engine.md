@@ -424,14 +424,21 @@ session's records`), one run per session, on a board only:
   as a plain ask (a `step` there is refused); once given, the release runs on
   with no question open. The closing report lists what was released (revised
   records with their change), superseded and closed, what left the set with its
-  reason, and every own ruling. A drop after the board check (an unsure ruling, a
-  scoped pass) runs the blocker check again, so a record waiting on the dropped
-  one leaves too. A record another of the set supersedes in full is never
-  released (nixes-2yhcl): it writes no owner and closes no question; a close
-  stays only on the records that release. The state keeps an early
-  `/release-round` as `stamp` and the go in effect as `go` (the Log says `go`);
-  a release saved with the retired Approval or Ask step loads at Go (or Owners,
-  with the go it had).
+  reason, and every own ruling. One owner computes what the release submits
+  (`release_set.submission`), from the current state, at the board check, Go,
+  Owner writes and Release, so a resumed or migrated release submits what a
+  fresh one would (nixes-rrnyt): the released ids (a record another of the set
+  supersedes in full is never released, nixes-2yhcl: it writes no owner and
+  closes no question), the closes (a close stays only on the records that
+  release), and the blocker check on exactly those ids. A record waiting on an
+  unsettled item the release does not submit leaves for a round, so one waiting
+  on a dropped record leaves too; the current rule (a safe default, the user's
+  question pending) applies it to a record waiting on one the set replaces in
+  full: it leaves with the reason "waits on Old, which New replaces in this
+  release", and the supersede moves its wait to the replacement. The state keeps
+  an early `/release-round` as `stamp` and the go in effect as `go` (the Log
+  says `go`); a release saved with the retired Approval or Ask step restarts its
+  checks at Re-check, keeping its go or stamp.
 - Owner writes checks each owner: written paths exist (repo paths from the
   board root, absolute and `~` as written; installed files as rendered),
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending

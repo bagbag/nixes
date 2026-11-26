@@ -15,7 +15,7 @@ from .record import refresh_board
 from .release_files import release_files_enter
 from .away import away_guard
 from .release_set import (
-    fully_superseded, in_set, recheck_accept, recheck_text, release_label, releasing, set_record, set_rows, start_release, stop
+    recheck_accept, recheck_text, release_label, set_record, settle_submission, start_release, stop, submission
 )
 from .release_checks import (
     board_check_accept, board_check_enter, board_check_text, own_rulings_accept, own_rulings_text, scoped_accept,
@@ -29,19 +29,12 @@ def give_go(ctx: Context, origin: str) -> str:
     return 'owners'
 
 
-def settle_closes(ctx: Context) -> None:
-    """The answered closes against the records that release: a record another one of the set supersedes in full does not
-    release, so it closes nothing (a question only it answered stays open; the replacement closes one it answers itself)."""
-    superseded = fully_superseded(ctx)
-    closes = ctx.round['closes']
-    ctx.round['closes'] = {q: kept for q, recs in closes.items() if (kept := [rid for rid in recs if rid not in superseded])}
-
-
 def go_enter(ctx: Context) -> str | None:
     """The person's go (r3-q7, r4-q16): a typed or pressed /release-round, a plain ask, never a question. The release runs on
     from here with no question open: what needs the person has left the set for a round."""
     r = ctx.round
-    settle_closes(ctx)
+    if not settle_submission(ctx)['ids']:
+        return stop(ctx, words.EMPTY_SET, [])
     if r['go']:
         return 'owners'
     if r['stamp']:
@@ -135,18 +128,21 @@ def memory_section(name: str) -> str:
 
 
 def owners_text(ctx: Context) -> str:
+    ids = submission(ctx)['ids']
     return lines(
         words.owners_intro(ctx.round['id'], ctx.board is None),
         lines(memory_section('Durable owners'), memory_section('Closure')) if first_time(ctx, 'owners') else '',
-        *set_rows(ctx),
-        report_hint(ctx, 'owners', words.owners_example((in_set(ctx) or ['<id>'])[0])),
+        *(words.set_row(set_record(ctx, rid)) for rid in ids),
+        report_hint(ctx, 'owners', words.owners_example((ids or ['<id>'])[0])),
     )
 
 
 def owners_accept(ctx: Context, report: dict) -> str:
     schema.require(schema.Owners, report)
     owners = report['owners']
-    current = releasing(ctx)
+    current = settle_submission(ctx)['ids']
+    if not current:
+        return stop(ctx, words.EMPTY_SET, [])
     problems = [f'no owners for {rid}' for rid in current if not owners.get(rid)]
     problems += [f'{rid} is not in the set' for rid in owners if rid not in current]
     written, pending = {}, {}
@@ -211,17 +207,18 @@ def release_enter(ctx: Context) -> str | None:
     r = ctx.round
     if ctx.board is None:
         return release_files_enter(ctx)
-    fulls = fully_superseded(ctx)
-    # a rerun keeps the released ones; a record another one of the set supersedes in full is never released (nixes-2yhcl)
-    ids = [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'released') and rec['id'] not in fulls]
-    now = statuses(ctx, [*ids, *fulls, *r['closes']])
+    found = settle_submission(ctx)  # from the current state: a resumed or migrated release submits what a fresh one would
+    ids, closes, fulls = found['ids'], found['closes'], list(found['replaced'])
+    if not ids:
+        return stop(ctx, words.EMPTY_SET, [])
+    now = statuses(ctx, [*ids, *fulls, *closes])
     stray = [rid for rid in ids if now[rid] not in ('decided', 'in_force')]
     if stray:
         ctx.messages.append(words.stray_records(stray, now))
         return None
-    still = [q for q in r['closes'] if now[q] != 'closed']
+    still = [q for q in closes if now[q] != 'closed']
     if r['retry'] or still or any(now[rid] == 'decided' for rid in ids):
-        argv = ['ruling', 'release', *ids, *(arg for q in still for arg in ('--closes', f"{q}={','.join(r['closes'][q])}"))]
+        argv = ['ruling', 'release', *ids, *(arg for q in still for arg in ('--closes', f"{q}={','.join(closes[q])}"))]
         result = ctx.board.run(*argv)
         r['retry'] = result.returncode != 0
         ctx.log('board-release', records=ids, closes=still, exit=result.returncode)
@@ -240,7 +237,7 @@ def release_enter(ctx: Context) -> str | None:
             ctx.messages.append(words.supersede_failed(sup['old'], sup['new'], result.returncode,
                                                        result.stderr.strip() or result.stdout.strip()))
     try:  # the writes above stand: a failing read leaves the step to rerun, statuses first
-        after = statuses(ctx, [*ids, *fulls, *r['closes']])
+        after = statuses(ctx, [*ids, *fulls, *closes])
     except ProtocolError as error:
         ctx.messages.append(words.statuses_unavailable(error))
         return None
@@ -255,8 +252,7 @@ def release_enter(ctx: Context) -> str | None:
     for rec in r['set']:
         if rec['id'] in fulls and rec['state'] in ('set', 'revised') and after.get(rec['id']) == 'closed':
             rec['state'] = 'replaced'
-    r['outcome'] = {'closed': [q for q in r['closes'] if after[q] == 'closed'],
-                    'open': [q for q in r['closes'] if after[q] != 'closed']}
+    r['outcome'] = {'closed': [q for q in closes if after[q] == 'closed'], 'open': [q for q in closes if after[q] != 'closed'], 'by': closes}
     finished = not r['retry'] and all(after[rid] == 'in_force' or set_record(ctx, rid)['state'] == 'replaced' for rid in ids) and not r['outcome']['open'] \
         and all(f"{sup['old']}>{sup['new']}" in r['done'] for sup in r['supersedes'])
     if not finished:

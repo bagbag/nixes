@@ -956,8 +956,9 @@ def premise_waits(waiting: list[str]) -> str:
     return f"its premise waits on {', '.join(waiting)}"
 
 
-def blocker_waits(blockers: list[str], found: dict) -> str:
-    return 'waits on ' + ', '.join(f"{b} ({found[b] or 'not found'})" for b in blockers)
+def blocker_waits(blockers: list[str], found: dict, replaced: dict[str, str]) -> str:
+    return 'waits on ' + ', '.join(f"{b}, which {replaced[b]} replaces in this release" if b in replaced else f"{b} ({found[b] or 'not found'})"
+                                   for b in blockers)
 
 
 TOUCHES_HINT = ('touches: "own" (only your own rationale or evidence, or a correction that follows a later decision of the user\'s in the '
@@ -1058,7 +1059,7 @@ def release_closed(r: dict, board: str) -> str:
           for rec in r['set'] if rec['state'] == 'released'),
         *(f"- superseded {sup['old']} by {sup['new']}" + (f" (rule: {sup['partial']})" if sup['partial'] is not None else '')
           for sup in r['supersedes']),
-        *(f"- closed {q}: answered by released {', '.join(r['closes'][q])}" for q in outcome['closed']),
+        *(f"- closed {q}: answered by released {', '.join((outcome.get('by') or r['closes'])[q])}" for q in outcome['closed']),
         *(f"- dropped {rec['id']} ({rec['reason']}): it stays decided and held for a round" for rec in dropped),
         *(f"- own ruling ({x['record']}): {x['ruling']}" for x in r['rulings'] or []),
         board,
