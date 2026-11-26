@@ -24,6 +24,7 @@ SCRATCH_NO_BACKGROUND=1 (no detached scan; the trash purge deletes in the foregr
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import itertools
 import math
@@ -337,26 +338,48 @@ def write_json(path: Path, data: dict) -> None:
 
 def lock_scan(folder: Path) -> int | None:
     """The repository's scan lock as an open descriptor (closing it releases the lock), or None when a scan holds it."""
-    return lock_file(state_dir(folder) / 'scan.lock')
-
-
-def lock_file(lock: Path) -> int | None:
-    """The lock file's flock as an open descriptor (closing it releases the lock), or None when another holds it. A flock
-    dies with its process, so no lock is ever stale; the file stays (unlinking it would let two holders lock different
-    files)."""
+    lock = state_dir(folder) / 'scan.lock'
     lock.parent.mkdir(parents=True, exist_ok=True)
     if lock.is_dir() and not lock.is_symlink():
         shutil.rmtree(lock, ignore_errors=True)  # the directory lock older versions left
     try:
-        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+        return lock_file(lock)
     except OSError:
         return None
+
+
+def lock_file(lock: Path, wait: bool = False) -> int | None:
+    """The lock file's flock as an open descriptor (closing it releases the lock), or None when another holds it (never
+    with wait). A flock dies with its process, so no lock is ever stale; the file stays (unlinking it would let two holders
+    lock different files). An unopenable file raises OSError."""
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+        fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
         os.close(fd)
         return None
+    except OSError:
+        os.close(fd)
+        raise
     return fd
+
+
+@contextlib.contextmanager
+def trash_lock(wait: bool = True):
+    """The lock of the trash's names: whoever frees or allocates a trash name, or checks one to rename it away, holds it,
+    so no name is freed and reused between a purge's age check and its rename. Yields False when wait is off and another
+    holds it. Waiting is brief: holders only rename, create or remove wrappers."""
+    path = root() / '.cache' / '.purge.lock'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = lock_file(path, wait)
+    except OSError as error:
+        raise ScratchError(f'the trash lock {path}: {error.strerror}') from None
+    try:
+        yield fd is not None
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def scan(folder: Path, renamed: tuple[str, ...] = ()) -> list[dict] | None:
@@ -454,22 +477,24 @@ def move_to_trash(folder: Path, target: str, size: int | None = None) -> Path:
     parent.mkdir(parents=True, exist_ok=True)
     # Entries starting with . are skipped by restore and purge, so the name drops its leading dots (origin keeps them).
     base = os.path.basename(target).lstrip('.') or 'entry'
-    for number in itertools.count(1):
-        entry = parent / (base if number == 1 else f'{base}-{number}')
-        try:
-            os.mkdir(entry)
-            break
-        except FileExistsError:
-            continue
-        except OSError as error:  # e.g. a name too long
-            raise ScratchError(f'{target}: cannot move to the trash: {error.strerror}') from None
+    with trash_lock():
+        for number in itertools.count(1):
+            entry = parent / (base if number == 1 else f'{base}-{number}')
+            try:
+                os.mkdir(entry)
+                break
+            except FileExistsError:
+                continue
+            except OSError as error:  # e.g. a name too long
+                raise ScratchError(f'{target}: cannot move to the trash: {error.strerror}') from None
     try:
         (entry / 'origin').write_text(target + '\n', encoding='utf-8')
         (entry / 'trashed').write_text(f'{now():.6f}\n', encoding='utf-8')
         (entry / 'size').write_text(str(survey(target)[0] if size is None else size) + '\n', encoding='utf-8')
         os.rename(target, entry / 'data')  # same volume: a rename, never a copy
     except OSError as error:
-        shutil.rmtree(entry, ignore_errors=True)
+        with trash_lock():
+            shutil.rmtree(entry, ignore_errors=True)
         raise ScratchError(f'{target}: cannot move to the trash: {error}') from None
     return entry
 
@@ -511,13 +536,14 @@ def purge_trash() -> None:
     under the same name; a purge finding the lock held skips (the holder is purging)."""
     if not (root() / '.trash').is_dir():
         return  # nothing trashed yet: a read-only command creates nothing
-    lock = lock_file(root() / '.cache' / '.purge.lock')
-    if lock is None:
-        return
     try:
-        doomed = doom_trash()
-    finally:
-        os.close(lock)
+        with trash_lock(wait=False) as held:
+            if not held:
+                return
+            doomed = doom_trash()
+    except ScratchError as error:
+        print(f'scratch: trash purge skipped: {error}', file=sys.stderr)
+        return
     if doomed:
         command = ['rm', '-rf', '--', *map(str, doomed)]
         if background_off():
@@ -656,7 +682,8 @@ def cmd_restore(args) -> int:
         os.rename(entry / 'data', origin)
     except OSError as error:  # a purge took the entry, or the origin's parent is not a folder
         raise ScratchError(f'{entry.name}: cannot restore to {origin}: {error.strerror}') from None
-    shutil.rmtree(entry, ignore_errors=True)
+    with trash_lock():
+        shutil.rmtree(entry, ignore_errors=True)
     if note:
         print(f'scratch: restored {note}', file=sys.stderr)
     print(origin)
