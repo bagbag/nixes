@@ -12741,6 +12741,28 @@ def test_protocol(root: Path, part: str) -> None:
             # Nothing is left to take: a bare /release-round must not offer the dropped fx-r2 again (it goes to a round).
             refused("pass", "--origin", "composer", stdin={"command": "release-round", "args": "", "pending": None},
                     needle="was dropped or stopped by a release", cwd=repo)
+            # nixes-2yhcl: a record another record of the set supersedes in full is never released; its closed state does not
+            # block the rerun after the release failed once.
+            patch_config(items={**json.loads(config.read_text())["items"],
+                                "fx-t1": {"status": "decided", "issue_type": "decision", "title": "T1", "assignee": "lead0001"},
+                                "fx-t2": {"status": "decided", "issue_type": "decision", "title": "T2", "assignee": "lead0001"}},
+                         releaseFail=["fx-t1"])
+            proto("start", "release", "fx-t1", "fx-t2", cwd=repo)
+            proto("pass", "--origin", "press", stdin={"command": "release-round", "args": "fx-t1 fx-t2", "pending": None}, cwd=repo)
+            proto("step", stdin={"records": {"fx-t1": "unchanged", "fx-t2": "unchanged"}}, cwd=repo)
+            proto("step", stdin={"checks": {"fx-t1": {**nones, "revises": [{"item": "fx-t2", "action": "supersede"}]}, "fx-t2": nones},
+                                 "supersedes": [{"old": "fx-t2", "new": "fx-t1"}], "closes": {}}, cwd=repo)
+            proto("step", stdin={"rulings": []}, cwd=repo)
+            calls()
+            proto("step", stdin={"owners": {"fx-t1": [{"none": {"reason": "no rule"}}], "fx-t2": [{"none": {"reason": "no rule"}}]}}, cwd=repo)
+            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
+            if made != [["ruling", "release", "fx-t1"], ["ruling", "supersede", "fx-t2", "--with", "fx-t1"]] or shown(cwd=repo)["step"] != "release":
+                raise ValueError(f"a record superseded by another of the set must not be released: {made}")
+            patch_config(releaseFail=[])
+            proto("step", stdin={}, cwd=repo)
+            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
+            if made != [["ruling", "release", "fx-t1"]] or shown(cwd=repo)["round"] is not None:
+                raise ValueError(f"the rerun after a superseded record closed must finish: {made} {shown(cwd=repo)['step']}")
             # Spreads: the run stops, nothing releases, and the close names the next round on the ids.
             patch_config(items={**json.loads(config.read_text())["items"],
                                 "fx-s1": {"status": "decided", "issue_type": "decision", "title": "S1", "assignee": "lead0001"}})

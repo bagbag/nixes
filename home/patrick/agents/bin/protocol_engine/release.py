@@ -237,8 +237,9 @@ def release_enter(ctx: Context) -> str | None:
     r = ctx.round
     if ctx.board is None:
         return release_files_enter(ctx)
-    ids = [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'released')]  # a rerun keeps the released ones
     fulls = [sup['old'] for sup in r['supersedes'] if sup['partial'] is None]
+    # a rerun keeps the released ones; a record another one of the set supersedes in full is never released (nixes-2yhcl)
+    ids = [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'released') and rec['id'] not in fulls]
     now = statuses(ctx, [*ids, *fulls, *r['closes']])
     stray = [rid for rid in ids if now[rid] not in ('decided', 'in_force')]
     if stray:
@@ -277,6 +278,9 @@ def release_enter(ctx: Context) -> str | None:
     for sup in r['supersedes']:
         if sup['partial'] is None and after.get(sup['old']) == 'closed' and f"{sup['old']}>{sup['new']}" not in r['done']:
             r['done'].append(f"{sup['old']}>{sup['new']}")
+    for rec in r['set']:
+        if rec['id'] in fulls and rec['state'] in ('set', 'revised') and after.get(rec['id']) == 'closed':
+            rec['state'] = 'replaced'
     r['outcome'] = {'closed': [q for q in r['closes'] if after[q] == 'closed'],
                     'open': [q for q in r['closes'] if after[q] != 'closed']}
     finished = not r['retry'] and all(after[rid] == 'in_force' or set_record(ctx, rid)['state'] == 'replaced' for rid in ids) and not r['outcome']['open'] \
