@@ -280,10 +280,23 @@ def coverage_errors(ctx: Context) -> list[str]:
     return errors
 
 
+def waits_errors(ctx: Context) -> list[str]:
+    """A question whose own rulings name another question of the round waits on it (nixes-2ue4j): its rulings are then written
+    with that answer in, instead of changing after it."""
+    live = {q['id'] for q in ctx.round['questions']}
+    errors = []
+    for q in questions(ctx, 'draft', 'held', 'ready'):
+        text = ' '.join(str(part) for ruling in q.get('rulings') or [] if isinstance(ruling, dict) for part in ruling.values())
+        for ref in dict.fromkeys(re.findall(r'\bq\d+\b', text)):
+            if ref != q['id'] and ref in live and ref not in (q.get('waitsOn') or []):
+                errors.append(f"{q['id']} rulings rest on {ref}: add it to waitsOn")
+    return errors
+
+
 def question_set_errors(ctx: Context, changed: list[dict]) -> list[str]:
     """The round's set errors: coverage, shared board items, non-decision items, and the board's dry-run of each changed
     question's record (a create or revision; a question already on its board item records nothing new)."""
-    errors = coverage_errors(ctx) + shared_board_errors(ctx) + non_decision_errors(
+    errors = coverage_errors(ctx) + shared_board_errors(ctx) + waits_errors(ctx) + non_decision_errors(
         ctx, [q['board'] for q in ctx.round['questions'] if q.get('board')])
     if ctx.board and changed:
         from .record import record_board_command

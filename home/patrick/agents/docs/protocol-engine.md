@@ -362,7 +362,9 @@ A round:
 - Record writes the records; closing or abandoning releases the claims the
   round made and did not record (a hold the session had before, such as a
   decided record, stays). A question waits only within its round: `waitsOn` refuses
-  a circle, abandoning keeps no held question, and the board owns what a later
+  a circle, and Stage and every update set refuse a question whose own `rulings` name
+  another question of the round that is not in its `waitsOn` (`q2 rulings rest on q1: add it
+  to waitsOn`), so its rulings are written with that answer in (nixes-2ue4j), abandoning keeps no held question, and the board owns what a later
   round asks. A question still held on an outside result (`waitsFor`, below) at
   Record is deferred with that text as its reason (logged `deferred`), and the
   questions whose `waitsOn` reaches it with it; the Record step lists them. A result that

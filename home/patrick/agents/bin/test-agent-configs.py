@@ -13364,6 +13364,20 @@ def test_protocol(root: Path, part: str) -> None:
             if [q["question"] for q in shown(cwd=repo)["batch"]["questions"]] != ["Hold B?"]:
                 raise ValueError(f"protocol hold: the freed question goes out after its check: {shown(cwd=repo)}")
             proto("abandon", cwd=repo)
+            # nixes-2entc: a question whose own rulings name another question of the round waits on it.
+            proto("start", "round", "--no-board", stdin={"points": ["Rest A?", "Rest B?"]}, cwd=repo)
+            points = re.findall(r"(pt\d+) \[pasted\]", proto("show", cwd=repo).stdout)
+            proto("step", stdin={"classes": {point: "user" for point in points}}, cwd=repo)
+            proto("step", stdin={"select": points}, cwd=repo)
+            first = f"q{json.loads((session_dir / 'state.json').read_text())['seq']['question'] + 1}"
+            ruling = {"ruling": f"Keep it as {first} decides.", "why": "w", "alternative": "a", "fails": "f", "evidence": "e"}
+            refused("step", cwd=repo, needle=f"rulings rest on {first}: add it to waitsOn", stdin={**ROUND_INFO, "questions": [
+                question("Rest A?", **{"for": points[0]}), question("Rest B?", rulings=[ruling], **{"for": points[1]})]})
+            proto("step", cwd=repo, stdin={**ROUND_INFO, "questions": [
+                question("Rest A?", **{"for": points[0]}), question("Rest B?", rulings=[ruling], waitsOn=[first], **{"for": points[1]})]})
+            if [q["status"] for q in shown(cwd=repo)["questions"]] != ["draft", "held"]:
+                raise ValueError(f"a question whose rulings rest on another is held until it is answered: {shown(cwd=repo)['questions']}")
+            proto("abandon", cwd=repo)
             # Still waiting at Record: deferred with its reason, and its dependent with it; the Record step names both.
             out = proto("start", "round", "--no-board", stdin={"points": ["Wait A?", "Wait B?", "Wait C?"]}, cwd=repo).stdout
             points = re.findall(r"(pt\d+) \[pasted\]", out)
