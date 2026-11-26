@@ -7946,7 +7946,7 @@ def test_board_liveness(board_env) -> None:
         if own_start and (", active 10 min ago" not in row(fresh, "fx-running") or ", active 1 min ago" not in row(fresh, "fx-active") or "active" in row(fresh, "fx-idle")
                           or ", active 5 min ago" not in row(fresh, "fx-ended")):
             raise ValueError(f"board position activity ages:\n{fresh}")
-        if own_start and ("A deciding session takes fx-gone, fx-stale: agents board take <id>" not in fresh
+        if own_start and ("Assess fx-gone, fx-stale (cause, worktree state), then a deciding session takes it: agents board take <id>" not in fresh
                           or not row(fresh, "live0001").endswith("  process alive")
                           or not row(fresh, "gone0001").endswith("  GONE")
                           or "  workers 1/3  " not in row(fresh, "work0001")
