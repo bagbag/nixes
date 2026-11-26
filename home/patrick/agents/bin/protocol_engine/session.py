@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from pathlib import Path
 
 from .base import ProtocolError, REGISTRY, _call, env
@@ -10,15 +11,18 @@ from .base import ProtocolError, REGISTRY, _call, env
 
 # Session and registry: session owns the resolution.
 
-_state_roots: dict[tuple, Path] = {}  # per process: the location depends only on the environment
+_state_roots: dict[tuple, Path] = {}  # per process: the location depends on the environment and the directory the registry runs in
+_state_roots_lock = threading.Lock()
 
 
 def state_root() -> Path:
-    """The registry's state dir; session owns its location, asked once per environment (`show` is not cached)."""
-    key = tuple(sorted(_call.get().env.items()))
-    if key not in _state_roots:
-        _state_roots[key] = Path(registry('state-dir').strip())
-    return _state_roots[key]
+    """The registry's state dir; session owns its location, asked once per environment and directory (`show` is not cached)."""
+    call = _call.get()
+    key = (str(call.cwd), tuple(sorted(call.env.items())))
+    with _state_roots_lock:  # one registry call per key, also when threads miss it together
+        if key not in _state_roots:
+            _state_roots[key] = Path(registry('state-dir').strip())
+        return _state_roots[key]
 
 
 def registry(*args: str) -> str:

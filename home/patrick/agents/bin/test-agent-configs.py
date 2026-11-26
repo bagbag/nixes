@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import tomllib
@@ -10366,9 +10367,9 @@ def test_state_dir_per_environment(root: Path) -> None:
     engine = load_engine(root / "bin")
     real_run = subprocess.run
     with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
-        def status(state_dir: str) -> None:
+        def status(state_dir: str, cwd: str | None = None) -> None:
             env = {**os.environ, **session_env(state_dir), **as_session("0000-lead0001")}
-            code, out, err = engine.cli.run_cli(["status", "--line"], env, Path(state_dir), io.StringIO(""))
+            code, out, err = engine.cli.run_cli(["status", "--line"], env, Path(cwd or state_dir), io.StringIO(""))
             if code != 0 or out.strip() != "protocol: no open round":
                 raise ValueError(f"protocol status: {code} {out!r} {err!r}")
 
@@ -10383,6 +10384,20 @@ def test_state_dir_per_environment(root: Path) -> None:
                            env={**os.environ, **session_env(state_dir), **as_session("0000-lead0001")})
         if (starts := [state_dir_starts(first), state_dir_starts(first), state_dir_starts(second)]) != [1, 0, 1]:
             raise ValueError(f"state-dir starts per two calls (first environment, again, a changed one) must be [1, 0, 1]: {starts}")
+        # The registry runs in the call's directory: the same environment elsewhere asks again (its state dir may resolve differently).
+        with patch.object(subprocess, "run", wraps=real_run) as run:
+            status(first, cwd=second)
+        if (elsewhere := sum(1 for call in run.call_args_list if call.args[0][-1:] == ["state-dir"])) != 1:
+            raise ValueError(f"the same environment in another directory must ask once more: {elsewhere}")
+        # Two threads missing one new key together ask once (single flight).
+        with tempfile.TemporaryDirectory() as third, patch.object(subprocess, "run", wraps=real_run) as run:
+            subprocess.run(["bash", str(root / "bin" / "session"), "activate", "lead"], check=True,
+                           env={**os.environ, **session_env(third), **as_session("0000-lead0001")})
+            threads = [threading.Thread(target=status, args=(third,)) for _ in range(2)]
+            [thread.start() for thread in threads]
+            [thread.join() for thread in threads]
+            if (together := sum(1 for call in run.call_args_list if call.args[0][-1:] == ["state-dir"])) != 1:
+                raise ValueError(f"two threads on one new environment must ask once: {together}")
 
 
 @pytest.mark.engine
