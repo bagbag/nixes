@@ -58,7 +58,7 @@ def question_errors(q: dict, where: str, marks: bool = True, parts: tuple[str, .
         if any('preview' in o for o in options):  # r10-q37
             errors.append(f'{where}: rename `preview` to `example`')
     errors += [f'{where}: {text}' for text in schema.problems(schema.Question, q, 'multiSelect', 'waitsOn', 'waitsFor', 'board', 'settles', 'holds')]
-    if q.get('kind', 'decision') not in KINDS:  
+    if q.get('kind', 'decision') not in KINDS:
         errors.append(f"{where}: {schema.text_of(schema.Question, 'kind')}")
     if not marks:
         return errors
@@ -284,7 +284,7 @@ def waits_errors(ctx: Context) -> list[str]:
     errors = []
     for q in questions(ctx, 'draft', 'held', 'ready'):
         text = ' '.join(str(part) for ruling in q.get('rulings') or [] if isinstance(ruling, dict) for part in ruling.values())
-        for ref in dict.fromkeys(re.findall(r'\bq\d+\b', text)):
+        for ref in dict.fromkeys(re.findall(r'(?<![\w-])q\d+\b', text)):
             if ref != q['id'] and ref in live and ref not in (q.get('waitsOn') or []):
                 errors.append(f"{q['id']} rulings rest on {ref}: add it to waitsOn")
     return errors

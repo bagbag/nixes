@@ -785,7 +785,8 @@ def log_text(event: dict) -> str | None:
         'release-stopped': f"stopped: {(e.get('reason') or '')[:90]}",
         'board-checked': f"board check: {plural(e.get('supersedes') or 0, 'supersede')}, {plural(len(e.get('closes') or []), 'answered question')}",
         'own-rulings': f"own rulings: {e.get('rulings')}, {e.get('unsure')} unsure",
-        'approved': f"approved ({e.get('origin')}, {e.get('how')})",
+        'go': f"go ({e.get('origin')}, /release-round)",
+        'approved': f"approved ({e.get('origin')}, {e.get('how')})",  # a release saved before the approval step went
         'stamped': f"/release-round ({e.get('origin')}): the go",
         'owners-checked': f"owners checked: {plural(e.get('written') or 0, 'written path')}",
         # a clean release without closes is "released <ids>" (release-done) alone
@@ -1088,7 +1089,7 @@ def release_files_closed(r: dict) -> str:
     ])
 
 
-def release_approved(round_id: str) -> str:
+def release_has_go(round_id: str) -> str:
     return f"Release {round_id} has the go already."
 
 

@@ -1,4 +1,4 @@
-"""Release: the Approval, Owners, Release and Closed steps and the `release` protocol."""
+"""Release: the Go, Owners, Release and Closed steps and the `release` protocol."""
 from __future__ import annotations
 
 import itertools
@@ -14,27 +14,38 @@ from .told import first_time, report_hint
 from .record import refresh_board
 from .release_files import release_files_enter
 from .away import away_guard
-from .release_set import in_set, recheck_accept, recheck_text, release_label, set_record, set_rows, start_release, stop
+from .release_set import (
+    fully_superseded, in_set, recheck_accept, recheck_text, release_label, releasing, set_record, set_rows, start_release, stop
+)
 from .release_checks import (
     board_check_accept, board_check_enter, board_check_text, own_rulings_accept, own_rulings_text, scoped_accept,
     scoped_enter, scoped_text
 )
 
 
-def approve(ctx: Context, origin: str) -> str:
-    ctx.round['approval'] = {'origin': origin, 'how': '/release-round', 'quote': None, 'at': utcnow()}
-    ctx.log('approved', origin=origin, how='/release-round')
+def give_go(ctx: Context, origin: str) -> str:
+    ctx.round['go'] = {'origin': origin, 'at': utcnow()}
+    ctx.log('go', origin=origin)
     return 'owners'
+
+
+def settle_closes(ctx: Context) -> None:
+    """The answered closes against the records that release: a record another one of the set supersedes in full does not
+    release, so it closes nothing (a question only it answered stays open; the replacement closes one it answers itself)."""
+    superseded = fully_superseded(ctx)
+    closes = ctx.round['closes']
+    ctx.round['closes'] = {q: kept for q, recs in closes.items() if (kept := [rid for rid in recs if rid not in superseded])}
 
 
 def go_enter(ctx: Context) -> str | None:
     """The person's go (r3-q7, r4-q16): a typed or pressed /release-round, a plain ask, never a question. The release runs on
     from here with no question open: what needs the person has left the set for a round."""
     r = ctx.round
-    if r['approval']:
+    settle_closes(ctx)
+    if r['go']:
         return 'owners'
-    if r['conditional']:
-        return approve(ctx, r['conditional']['origin'])
+    if r['stamp']:
+        return give_go(ctx, r['stamp']['origin'])
     return None
 
 
@@ -135,7 +146,7 @@ def owners_text(ctx: Context) -> str:
 def owners_accept(ctx: Context, report: dict) -> str:
     schema.require(schema.Owners, report)
     owners = report['owners']
-    current = in_set(ctx)
+    current = releasing(ctx)
     problems = [f'no owners for {rid}' for rid in current if not owners.get(rid)]
     problems += [f'{rid} is not in the set' for rid in owners if rid not in current]
     written, pending = {}, {}
@@ -200,7 +211,7 @@ def release_enter(ctx: Context) -> str | None:
     r = ctx.round
     if ctx.board is None:
         return release_files_enter(ctx)
-    fulls = [sup['old'] for sup in r['supersedes'] if sup['partial'] is None]
+    fulls = fully_superseded(ctx)
     # a rerun keeps the released ones; a record another one of the set supersedes in full is never released (nixes-2yhcl)
     ids = [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'released') and rec['id'] not in fulls]
     now = statuses(ctx, [*ids, *fulls, *r['closes']])
@@ -294,9 +305,9 @@ ID_WORD = re.compile(r'^[A-Za-z][\w]*-[\w.]+$')
 
 
 def stamp_release(ctx: Context, origin: str, args: str = '') -> str:
-    """A /release-round the person typed or pressed (r4-q16, press: user 2026-10-31): conditional approval of the open
-    release, or of the release it starts. Leading id-shaped words after the command name the set; the rest is the
-    skill's focus. The stamp lapses when the run stops or its set changes."""
+    """A /release-round the person typed or pressed (r4-q16, press: user 2026-10-31): the go for the open release, or for the
+    release it starts, kept as the stamp until the Go step takes it; ordinary drops and corrections do not lapse it. Leading
+    id-shaped words after the command name the set; the rest is the skill's focus."""
     if origin not in ('composer', 'bridge', 'press'):
         fail(f'release-round: only the person approves (origin composer, bridge or press), not {origin}')
     ids = list(itertools.takewhile(ID_WORD.match, str(args or '').split()))
@@ -309,9 +320,9 @@ def stamp_release(ctx: Context, origin: str, args: str = '') -> str:
     elif ids and sorted(ids) != sorted(rec['id'] for rec in r['set']):
         fail(f"release {r['id']} is open on {', '.join(rec['id'] for rec in r['set'])}: finish it, or `protocol abandon`, "
              'before releasing other ids')
-    if r['approval']:
-        return words.release_approved(r['id'])
-    r['conditional'] = {'origin': origin, 'at': utcnow()}
+    if r['go']:
+        return words.release_has_go(r['id'])
+    r['stamp'] = {'origin': origin, 'at': utcnow()}
     ctx.log('stamped', origin=origin)
     if r['step'] == 'go':
         ctx.go('go')

@@ -45,6 +45,7 @@ class Store:
             raise ProtocolError(f'unreadable protocol state {self.dir / "state.json"}: {error}') from None
         if state.get('version') != VERSION:
             raise ProtocolError(f"protocol state version {state.get('version')} is not {VERSION}: {self.dir}")
+        migrate_release(state.get('round'))
         return state
 
     def save(self, state: dict) -> None:
@@ -68,6 +69,27 @@ class Store:
             self.pending = []
 
 
+def migrate_release(r: dict | None) -> None:
+    """An open release saved before the approval step went (nixes-2ue4j): `approval` and `conditional` are `go` and `stamp`; a
+    release at the retired Approval or Ask step is at the Go step with no dialog, and keeps the go the person gave there (an
+    answered Release) or by a typed /release-round (the stamp, which no longer lapses)."""
+    if not r or r.get('protocol') != 'release':
+        return
+    for old, new in (('approval', 'go'), ('conditional', 'stamp')):
+        if old in r:
+            r[new] = r.pop(old)
+    if r.get('step') not in ('approval', 'ask'):
+        return
+    asked = next((q for q in r.get('questions') or [] if q.get('kind') == 'confirm-own-rulings'), None)
+    if asked and asked.get('status') == 'answered' and asked.get('answer') == 'Release' and not r.get('go'):
+        r['go'] = {'origin': asked.get('origin'), 'how': 'dialog question', 'quote': asked.get('quote'), 'at': utcnow()}
+    r['questions'] = [q for q in r.get('questions') or [] if q.get('kind') != 'confirm-own-rulings']
+    r['batch'] = None
+    if not r.get('go') and r.get('stamp'):
+        r['go'] = {'origin': r['stamp']['origin'], 'at': r['stamp']['at']}
+    r['step'] = 'owners' if r.get('go') else 'go'
+
+
 def new_round(**fields) -> dict:
     """A round's state: the keys the shared views and the ask machinery read, then the protocol's own."""
     return {'items': [], 'points': [], 'classes': {}, 'selected': [], 'questions': [], 'check': {}, 'pending': None,
@@ -77,7 +99,7 @@ def new_round(**fields) -> dict:
 def new_release(state: dict, **fields) -> dict:
     """A release run's state (decide.md Release), from the board (`source`) or from record files (`records`)."""
     return new_round(id=next_id(state, 'round', 'r'), protocol='release', step='recheck', scope='release', title=None, summary=None,
-                     checks={}, supersedes=[], closes={}, rulings=None, conditional=None, approval=None, owners={}, done=[],
+                     checks={}, supersedes=[], closes={}, rulings=None, stamp=None, go=None, owners={}, done=[],
                      retry=False, stopped=None, outcome=None, scoped={'done': []}, **fields)
 
 

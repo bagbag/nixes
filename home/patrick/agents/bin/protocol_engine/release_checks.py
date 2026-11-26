@@ -130,21 +130,26 @@ def board_check_accept(ctx: Context, report: dict) -> str:
         waiting = sorted(hit_items(checks, rid, 'premise'))
         if waiting:
             drop(ctx, rid, words.premise_waits(waiting))
-    # board ruling release refuses a record waiting on an unsettled item outside the set: it leaves the set now, while the
-    # report can still change, not after the go (a blocker dropped here can drop its dependents in turn).
+    drop_blocked(ctx)
+    if not in_set(ctx):
+        return stop(ctx, words.EMPTY_SET, [])
+    return 'own-rulings'
+
+
+def drop_blocked(ctx: Context) -> None:
+    """board ruling release refuses a record waiting on an unsettled item outside the set, and then releases none of the set: such
+    a record leaves it, while the report can still change (a blocker dropped here can drop its dependents in turn). Every later
+    drop (own rulings, a scoped pass) runs it again over what remains."""
     blocked = {item['id']: item.get('blockedBy') or []
                for item in view_rows(ctx.board.json('health', '--json', '--items', 'decided'), 'decided')}
     while True:
         waiting = {rid: [b for b in blocked.get(rid, []) if b not in in_set(ctx)] for rid in in_set(ctx)}
         waiting = {rid: blockers for rid, blockers in waiting.items() if blockers}
         if not waiting:
-            break
+            return
         found = statuses(ctx, [b for blockers in waiting.values() for b in blockers])
         for rid, blockers in waiting.items():
             drop(ctx, rid, words.blocker_waits(blockers, found))
-    if not in_set(ctx):
-        return stop(ctx, words.EMPTY_SET, [])
-    return 'own-rulings'
 
 
 def board_targets(ctx: Context, closes: list[str], olds: list[str]) -> list[str]:
@@ -202,6 +207,8 @@ def own_rulings_accept(ctx: Context, report: dict) -> str:
     ctx.log('own-rulings', rulings=len(rulings), unsure=len(unsure))
     for rid in dict.fromkeys(x['record'] for x in unsure):  # a ruling of mine the user may rule on goes to a round (nixes-8pl6d)
         drop(ctx, rid, words.drop_unsure(next(x['ruling'] for x in unsure if x['record'] == rid)))
+    if ctx.board and unsure:
+        drop_blocked(ctx)
     return stop(ctx, words.EMPTY_SET, []) if not in_set(ctx) else 'scoped'
 
 
@@ -269,8 +276,11 @@ def scoped_accept(ctx: Context, report: dict) -> str:
     ctx.log('pass', command=command, changes=len(changed), questions=changed, added=[], origin=origin,
             summary=report.get('summary'), scope='release', records=ids,
             kind='scoped', scoped=ids)  # queued: a refusal drops it
+    carried = in_set(ctx)
     stopped = apply_changes(ctx, raw, 'records', every=True, scope=ids)
     r['observed'].pop(command, None)
     r['scoped']['done'].append(command)  # once per release: a later revision does not re-arm the pair
     r['pending'] = None
-    return stopped or 'scoped'
+    if not stopped and ctx.board and in_set(ctx) != carried:
+        drop_blocked(ctx)
+    return stopped or (stop(ctx, words.EMPTY_SET, []) if not in_set(ctx) else 'scoped')

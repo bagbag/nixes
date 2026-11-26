@@ -32,6 +32,17 @@ def in_set(ctx: Context) -> list[str]:
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised')]
 
 
+def fully_superseded(ctx: Context) -> list[str]:
+    """The records another record of the release supersedes in full: they never release (nixes-2yhcl)."""
+    return [sup['old'] for sup in ctx.round['supersedes'] if sup['partial'] is None]
+
+
+def releasing(ctx: Context) -> list[str]:
+    """The records the release writes owners for and releases: the carried ones but those another of them supersedes in full."""
+    superseded = fully_superseded(ctx)
+    return [rid for rid in in_set(ctx) if rid not in superseded]
+
+
 def scoped_records(ctx: Context) -> list[str]:
     """The revised records whose Decision text changed: only these get the scoped passes (r24-q102)."""
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] == 'revised' and rec.get('decisionChanged', True)]

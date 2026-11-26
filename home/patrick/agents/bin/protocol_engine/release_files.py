@@ -95,10 +95,14 @@ def write_atomic(path: Path, text: str) -> None:
         raise
 
 
-def released_line(approval: dict) -> str:
-    """`2026-11-11, user in chat: "/release-round".`, from the go the person gave."""
-    date = approval['at'][:10]
-    if approval['origin'] == 'press':
+def released_line(go: dict) -> str:
+    """`2026-11-11, user in chat: "/release-round".`, from the go the person gave; a go a saved release took from the dialog
+    question (store.migrate_release) keeps its words."""
+    date = go['at'][:10]
+    if go.get('how') == 'dialog question':
+        where = 'in chat' if go['origin'] == 'chat' else 'in the question dialog'
+        return f"{date}, user {where}: \"{(go.get('quote') or '').strip() or 'Release'}\"."
+    if go['origin'] == 'press':
         return f'{date}, user pressed /release-round.'
     return f'{date}, user in chat: "/release-round".'
 
@@ -127,7 +131,7 @@ def release_files_enter(ctx: Context) -> str | None:
     """Appends the Released block to each file. Per file: re-read, skip one that has the block, write beside it and
     replace; a rerun after a failure takes up the files left (never a second block)."""
     r = ctx.round
-    block = f"\n## Released\n{released_line(r['approval'])}\n"
+    block = f"\n## Released\n{released_line(r['go'])}\n"
     failed = []
     for rec in r['set']:
         if rec['state'] not in ('set', 'revised', 'released'):
