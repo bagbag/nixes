@@ -436,8 +436,7 @@ session's records`), one run per session, on a board only:
   closes no question), the closes (a close stays only on the records that
   release), and the blocker check on exactly those ids. A record waiting on an
   unsettled item the release does not submit leaves for a round, so one waiting
-  on a dropped record leaves too; the current rule (a safe default, the user's
-  question pending) applies it to a record waiting on one the set replaces in
+  on a dropped record leaves too; the released ruling (nixes-hwrj3) applies it to a record waiting on one the set replaces in
   full: it leaves with the reason "waits on Old, which New replaces in this
   release", and the supersede moves its wait to the replacement. The state keeps
   an early `/release-round` as `stamp` and the go in effect as `go` (the Log
@@ -451,6 +450,10 @@ session's records`), one run per session, on a board only:
   scoped pass, whose report can then stop the whole release; on resume the
   Owners rows can list a record the submission later drops, and its entry is
   refused.
+  Board check can refuse a close on a question another session holds even when
+  the release would discard that close (its only answering record is superseded
+  in full); the refusal is recoverable: hand the question off, or leave the
+  close out of the report.
 - Owner writes checks each owner: written paths exist (repo paths from the
   board root, absolute and `~` as written; installed files as rendered),
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending

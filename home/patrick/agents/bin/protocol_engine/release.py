@@ -301,6 +301,10 @@ def release_closed_text(ctx: Context) -> str:
 ID_WORD = re.compile(r'^[A-Za-z][\w]*-[\w.]+$')
 
 
+def named_ids(text: str | None) -> list[str]:
+    return list(itertools.takewhile(ID_WORD.match, str(text or '').split()))
+
+
 def stamp_release(ctx: Context, origin: str, args: str = '', quote: str | None = None) -> str:
     """A /release-round the person typed or pressed (r4-q16, press: user 2026-10-31): the go for the open release, or for the
     release it starts, kept as the stamp until the Go step takes it; ordinary drops and corrections do not lapse it. Leading
@@ -309,7 +313,13 @@ def stamp_release(ctx: Context, origin: str, args: str = '', quote: str | None =
         fail(f'release-round: only the person approves (origin composer, bridge, press or, in Codex, model-reported), not {origin}')
     if origin == 'model-reported' and not (quote or '').strip():
         fail("release-round: origin model-reported needs `quote`, the user's exact words")
-    ids = list(itertools.takewhile(ID_WORD.match, str(args or '').split()))
+    ids = named_ids(args)
+    if origin == 'model-reported':  # the quote is the user's word, the args the model's: the quote names the set
+        quoted = re.search(r'/release-round\b(.*)', quote, re.S)
+        quoted_ids = named_ids(quoted.group(1)) if quoted else []
+        if ids and sorted(ids) != sorted(quoted_ids):
+            fail(f"release-round: args name {', '.join(ids)} but the quoted words name {', '.join(quoted_ids) or 'no ids'}")
+        ids = quoted_ids
     r = ctx.round
     if r and r['step'] != 'closed' and r['protocol'] != 'release':
         fail(f"round {r['id']} is open at {r['step']}: the release starts once it closes")
