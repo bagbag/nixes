@@ -4901,6 +4901,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or "waits_on" in sent[0]["nodes"][1] or ["comments", "add", "fx-task", "Waits on fx-new for the cache API"] not in fake.writes() \
                         or any(w[:1] == ["update"] and w[2:4] == ["--assignee", ""] for w in fake.writes()):
                     raise ValueError(f"a plan's waits_on is a dep bd gets, a comment and a sentence: {code} {errors} {output!r} {sent} {fake.writes()}")
+                # The wait's reason is checked at entry with the longest id its key can become; the comment written with the real id is whole.
+                for what, extra in (("a run", ()), ("a dry run", ("--dry-run",))):
+                    code, _, errors, fake = bd_graph({"nodes": [tasks[0], dict(tasks[1], waits_on=[{"on": "q", "for": "w" * 985}])], "edges": []}, *extra)
+                    if code != 2 or "comment is" not in errors or fake.writes() or any(a[0] == "create" for a, _ in fake.calls):
+                        raise ValueError(f"{what} must refuse a wait reason whose comment can pass the limit with its id, before anything is created: {code} {errors} {fake.calls}")
+                code, _, errors, fake = bd_graph({"nodes": [tasks[0], dict(tasks[1], waits_on=[{"on": "q", "for": "w" * 950}])], "edges": []})
+                if code or ["comments", "add", "fx-task", "Waits on fx-new for " + "w" * 950] not in fake.writes():
+                    raise ValueError(f"a wait reason within the limit must complete the graph with its comment: {code} {errors} {fake.writes()}")
                 code, output, errors, fake = bd_graph({"nodes": [tasks[0], dict(tasks[1], waits_on=[{"on": "q", "for": "the cache API"}])], "edges": []}, "--dry-run")
                 if code or "t waits on q for the cache API" not in output or fake.writes() or any(a[0] == "create" for a, _ in fake.calls):
                     raise ValueError(f"a dry run prints the wait sentence and writes nothing: {code} {errors} {output!r} {fake.calls}")
@@ -5482,6 +5490,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                 if code or len(created) != 1 or "name y is misleading" not in " ".join(created[0]) or "fx-ovo.c1.f" not in output \
                         or not any(w[:4] == ["update", "fx-ovo.c1", "--status", "open"] for w in fake.writes()):
                     raise ValueError(f"board return must reuse an open finding item with the same text: {code} {errors} {fake.writes()}")
+                returnable = {"CR ready": {"status": "in_review", "assignee": "lead0001", "metadata": {}}}
+                # The comment it writes lists the ids it made: board-composed, so 200 findings (a list over the comment limit) still complete the return.
+                fake = Fake(variant(**returnable))
+                code, _, errors = invoke(["return", "fx-ovo.c1", *[f"finding {n}" for n in range(200)]], fake, "lead0001")
+                if code or not any(w[:3] == ["comments", "add", "fx-ovo.c1"] and w[3].startswith("board return: findings as items: ") for w in fake.writes()):
+                    raise ValueError(f"board return must write its id list however long: {code} {errors} {fake.writes()}")
                 namesake = {**earlier, "description": "Finding on fx-ovo.c1 (returned by lead0001): test x fails, but for another reason"}
                 fake = Fake([*variant(**{"CR ready": {"status": "in_review", "assignee": "lead0001", "metadata": {}}}), namesake])
                 code, output, errors = invoke(["return", "fx-ovo.c1", "test x fails"], fake, "lead0001")
@@ -5829,6 +5843,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                         if code or at_main() != tip or Path(repo_root, "c.txt").read_text() != "c\n" or wt.exists() or git("branch", "--list", "cr/land1") \
                                 or not any(w[:2] == ["close", "land1"] for w in fake.writes()) or "landed land1 on main" not in output:
                             raise ValueError(f"board cr land must fast-forward main, close the CR and remove its worktree and branch: {code} {errors} {fake.writes()}")
+                        # A reason accepted at handover lands whatever the length of the comment the board composes from it (no write refused after the landing).
+                        issues, tip, wt = make_cr("landlong", "ll.txt", "l\n")
+                        issues[0]["metadata"].update(no_agent_review_reason="r" * 975, user_seen_tip=tip, user_seen_base_tip=at_main())
+                        fake = Fake(issues)
+                        code, output, errors = invoke(["cr", "land", "landlong", "--tip", tip[:8], "--base", at_main()], fake, "lead0001")
+                        if code or at_main() != tip or "landed landlong on main" not in output \
+                                or not any(w[:3] == ["comments", "add", "landlong"] and "r" * 975 in w[3] for w in fake.writes()):
+                            raise ValueError(f"board cr land must complete for a long no-agent reason: {code} {errors} {output}")
                         # The user's Accept of an unedited review is one land: it ends the review (the opened tip cleared) and lands; a review holding
                         # edits is refused, naming the cr edits line, and nothing lands.
                         issues, tip, wt = make_cr("landv", "v.txt", "v\n")
@@ -6004,6 +6026,18 @@ def test_board(root: Path, board_env, part: str) -> None:
                             raise ValueError(f"board cr reject: {code} {errors}\n{written}\n{output}")
                         if invoke(["cr", "reject", "rej", "x"], Fake(rejected), "aaaa1111")[0] != 1:
                             raise ValueError("an agent session rejected a change request")
+                        # The reason is the session's text, judged at entry; the comments the board composes from it (its own and the stacked CR's, longer)
+                        # are written whole, so a valid reason finishes the reject: the base closed, every dependent back to planning.
+                        stacked = [cr_issue("rejl", "passed", look="before"), cr_item("rejl.i", "rejl", "closed"),
+                                   *[cr_issue(f"kid{n}", "in_progress", assignee="aaaa1111", base="rejl", base_sha="0" * 40) for n in range(2)]]
+                        fake = Fake(stacked)
+                        code, output, errors = invoke(["cr", "reject", "rejl", "r" * 950], fake, "lead0001")
+                        if code or "back to planning: kid0, kid1" not in output or sum(w[:2] == ["comments", "add"] for w in fake.writes()) != 3:
+                            raise ValueError(f"board cr reject must finish for a reason within the limit: {code} {errors} {output}")
+                        fake = Fake(stacked)
+                        code, _, errors = invoke(["cr", "reject", "rejl", "r" * 1001], fake, "lead0001")
+                        if code != 1 or fake.writes() or "comment is" not in errors:
+                            raise ValueError(f"board cr reject must refuse a reason over the limit before any write: {code} {errors} {fake.writes()}")
                         # An open item under a closed CR is no shape of the model: reject refuses and names the two ways out.
                         fake = Fake([cr_issue("rej2", "passed", look="before"), cr_item("rej2.i", "rej2", "open")])
                         code, _, errors = invoke(["cr", "reject", "rej2", "the approach cannot work"], fake, "lead0001")
@@ -7436,6 +7470,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                         git("worktree", "remove", "--force", str(off_wt))
                         git("branch", "-D", "cr/ed1o")
 
+                        # The comment that names the recorded commits is the board's: written whole, so the recording goes on to the check and routing.
+                        issues_c, tip_c, wt_c = make_cr("ed1c", "ec.txt", "e\n")
+                        view_of("ed1c", issues_c)
+                        with patch.object(board, "COMMENT_LIMIT", 100):
+                            code, output, errors, fake = edits("ed1c", tip_c, "--commit", "-m", "Fix e", "--no-gate", "docs only", issues=issues_c)
+                        if code or not any(w[:3] == ["comments", "add", "ed1c"] and len(w[3]) > 100 for w in fake.writes()):
+                            raise ValueError(f"board cr edits --commit must write its recorded-commits comment whole: {code} {errors} {fake.writes()}")
                         # cr edits without --commit prints the edits (the user's commits, tracked, hand-staged and new files), changes nothing, and refuses a wrong tip.
                         git("add", "new.txt", cwd=wt)  # staged by hand: the files count, staged or not
                         code, output, errors, fake = edits("ed1", tip, issues=issues)
@@ -16007,7 +16048,7 @@ def test_board_rules(root: Path) -> None:
         ("unclaim", "resume"): refused(["unclaim", "r-theld", "--resume", long_text], "characters", actor=agent),
         ("unclaim", "agreed"): refused(["unclaim", "r-held", "--agreed", long_text], "characters", actor=lead),
         ("handover", "any"): refused(["handover", "r-held", long_text], "characters", issues=W(**items_closed)),
-        ("cr request-review", "any"): None, ("cr land", "any"): None,
+        ("cr request-review", "any"): None,
         ("cr reject", "any"): refused(["cr", "reject", "r-cr", long_text], "characters", actor=None),
         ("ruling supersede", "partial"): refused(["ruling", "supersede", "r-rule", "--with", "r-rule2", "--partial", long_text], "characters", actor=solo)}
     long_comment[("wait", "same-cr")] = refused(["wait", "r-crd-item", "--on", "r-crd-item2", "--for", long_text], "characters", issues=W(r_crd={"status": "open"}), actor=solo)
@@ -16077,7 +16118,7 @@ def test_board_rules(root: Path) -> None:
                   "ruling record": ["ruling", "record", "r-dec", str(body)], "ruling revise": ["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"],
                   "ruling release": ["ruling", "release", "r-dec"], "ruling supersede": ["ruling", "supersede", "r-rule", "--with", "r-rule2"]}
     # Rule cases still static (review-deep-pzbhv F8: outside the fix pass nixes-7mj0n); any other rule cell's case must run the verb.
-    static_left = {("bd", "any", "raw.door"), ("close", "conflict", "blocks.no-dropped-close"), ("cr land", "any", "comments.size"), ("cr request-review", "any", "comments.size"),
+    static_left = {("bd", "any", "raw.door"), ("close", "conflict", "blocks.no-dropped-close"), ("cr request-review", "any", "comments.size"),
                    ("create", "for", "queue.attended"), *(("field apply", "any", cell) for cell in ("content.export", "content.hold", "content.size", "held-record.write")),
                    ("gate create", "any", "blocks.cycle"), ("gate create", "any", "blocks.target"), ("reopen", "any", "supersedes.row"),
                    *(("return", "finding", cell) for cell in ("labels.form", "parent-child.item-create", "parent-child.kind-fit", "parent-child.open-parent", "parent-child.work-needs-cr", "queue.route")),

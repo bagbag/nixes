@@ -62,6 +62,7 @@ WORKER_KINDS = ('implement', 'review')  # kinds workers take; an agent's pulls n
 ROWS = 50  # rows per view section unless --limit (0: all)
 READ_BUDGET = 35_000  # characters per command output; Codex cuts a call's output above ~40,000 from the middle
 PREVIEW = 600  # characters a cut section still prints
+NEW_ID_WIDTH = 24  # characters the longest id of a record a graph creates can have (prefix, hash, a child's levels); a wait's comment is judged at it
 SHOWN_COMMENTS = 5  # newest comments a plain board show prints, each cut at COMMENT_LIMIT
 SESSION_HOURS = 24  # position lists sessions of this project active or registered this recently (plus any holding items)
 PULLS = ('plan', 'implement', 'review')  # an item's kind (a `kind:` label) is no pull: no rule reads it
@@ -4053,11 +4054,12 @@ def refuse_long_comment(text: str) -> None:
         raise refuse('comments.size', refusal)
 
 
-def comment(item_id: str, text: str, packet: bool = False) -> None:
-    """The one comment writer (comments.owner): the size rule (comments.size; `--board-packet` text is exempt), then the text to bd on stdin.
+def comment(item_id: str, text: str, session_text: bool = True) -> None:
+    """The one comment writer (comments.owner): the size rule (comments.size), then the text to bd on stdin. `session_text` False: the board
+    composed the text (a packet, or after the command's other writes from input its entry already checked), so no size rule applies.
     Comments are free of the hold rule."""
     acting()  # actor.none: a session whose actor cannot be derived writes nothing
-    if not packet:
+    if session_text:
         refuse_long_comment(text)
     bd_checked('comments', 'add', item_id, '-f', '-', stdin=text)
 
@@ -5899,7 +5901,7 @@ def return_item(board: Board, args) -> None:
             if released is not None and released.returncode not in (0, 13):
                 raise combined([error], f'{error}; releasing the temporary return hold failed: {bd_message(released)}') from error
         raise
-    comment(args.id, f"board return: findings as items: {', '.join(made)}")
+    comment(args.id, f"board return: findings as items: {', '.join(made)}", session_text=False)
     print(f"returned {args.id} to the queue (worktree and branch kept); open items: {', '.join(made)}")
 
 
@@ -5935,7 +5937,7 @@ def land(board: Board, args) -> int:
             print(incoming_main_section(main, cr, cr_info(board, cr), incoming_base)[1])
         raise
     if reason := m.get('no_agent_review_reason'):
-        comment(args.id, f'board user review: {caller_actor} accepted {branch_tip[:12]} ({reason})')
+        comment(args.id, f'board user review: {caller_actor} accepted {branch_tip[:12]} ({reason})', session_text=False)
     else:
         comment(args.id, f'board user accept: {caller_actor} accepted tip {branch_tip[:12]}')
     for note in notes:
@@ -6005,14 +6007,14 @@ def reject(board: Board, args) -> int:
         raise refuse('status.items-closed', f'{args.id}: items still open: {ids}; no open item stays under a closed change request: '
                          f'agents board close {ids} --outcome dropped --reason "<why>", or agents board move {ids} --to <change request>')
     move(cr, 'cr reject', board=board, reason=f"rejected: {args.reason}"[:300].ljust(20, '.'), force=True)
-    comment(args.id, f'board cr reject: {actor}: {args.reason}')
+    comment(args.id, f'board cr reject: {actor}: {args.reason}', session_text=False)
     target = board_setting(board, 'target')
     back = []
     for other in live_crs(board):
         if meta(other).get('base') == args.id:
             put_meta(other, base=target, **{PLAN_FIRST: args.reason[:200]}, since=None)
             move(other, 'base rejected', board=board)
-            comment(other['id'], f"board cr reject: {args.id}, which this stacked on, was rejected ({args.reason}); back to planning with the base reset to the target.")
+            comment(other['id'], f"board cr reject: {args.id}, which this stacked on, was rejected ({args.reason}); back to planning with the base reset to the target.", session_text=False)
             back.append(other['id'])
     print(f"rejected {args.id}" + (f"; back to planning: {', '.join(back)}" if back else '')
           + f"; branch {cr_branch(args.id)} and its worktree stay until you confirm deleting them")
@@ -6362,7 +6364,7 @@ def cr_edits(board: Board, args) -> int:
         raise fault(f'{args.id}: the edits are recorded ({len(recorded)} commits, tip {new_tip[:12]} on {branch}), but {error}; run this command again') from None
     print(f'recorded your {len(recorded)} commits on {branch} as yours' + (f', the last one made from your uncommitted changes (author {git(main, "log", "-1", "--format=%an", commit).stdout.decode().strip()})' if commit else '')
           + '; your review ended')
-    comment(args.id, f'board cr edits: the review edits of {wt}@{opened[:12]} recorded as yours ({", ".join(c[:12] for c in recorded)}).')
+    comment(args.id, f'board cr edits: the review edits of {wt}@{opened[:12]} recorded as yours ({", ".join(c[:12] for c in recorded)}).', session_text=False)
     result = checked_sync(board, cr, main, wt, args)  # rebased onto the base, then the chosen gate (r11-q38)
     board._cr.pop(args.id, None)
     routed = route_uncovered(board, cr, cr_info(board, cr))
@@ -6483,7 +6485,7 @@ def comment_command(args) -> int:
     failed = False
     for item_id in ids:
         try:
-            comment(item_id, text, args.packet)
+            comment(item_id, text, not args.packet)
         except BoardError as error:
             print(combined([error], f'board: {item_id}: {error}'), file=sys.stderr)
             failed = True
@@ -7200,8 +7202,8 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
             node['metadata'] = {**(node.get('metadata') or {}), **settings}
     links, types = plan_links(plan)
     for waiter, target, why in given:
-        if why:
-            refuse_long_comment(wait_comment(target, why))
+        if why:  # the comment is written after the graph, with the new record's id for a key: judged at the width of the longest such id
+            refuse_long_comment(wait_comment(target.ljust(NEW_ID_WIDTH, 'x') if target in types else target, why))
         if target not in types and not target.startswith('external:') and not ((board and target in board.by_id) or bd_show([target], comments=False)):
             raise bad_input(f'{waiter} waits on {target}, which is unknown')
     parents = plan_parents(plan, links)
@@ -8727,7 +8729,7 @@ def create_command(args) -> int:
         waiter_id, target_id = made.get(waiter, waiter), made.get(target, target)
         print(wait_sentence(waiter_id, target_id, why or None))
         if why:
-            comment(waiter_id, wait_comment(target_id, why))
+            comment(waiter_id, wait_comment(target_id, why), session_text=False)
     return apply_waits(made, waits, types)
 
 

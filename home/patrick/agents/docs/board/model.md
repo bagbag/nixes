@@ -268,7 +268,7 @@ An explicit `actor` argument is a non-empty actor or None (derive it); `''` is r
 | | `queue.top-level` | `send` takes only a top-level item: one with a parent takes its parent's queue. | `send` | n/a | runs |
 | | `queue.claim` | On a shared board a session takes or reserves only what is in its person's queue; an unrouted item waits for a lead's route. | `foreign_claim` | n/a | runs |
 | | `queue.owner` | Every label write goes through the label owner. `share` checks every write, its labels included, before its first push, so a refusal leaves nothing half-done (nixes-3se1p). | `write_fields` | n/a | runs |
-| comments | `comments.size` | A session's comment stays within `COMMENT_LIMIT` (1000) whichever verb writes it, and a verb whose comment follows its other writes checks it before them (`refuse_long_comment`); `--board-packet` is exempt. Comments are free of the hold rule. | `comment` (`refuse_long_comment`) | runs | runs |
+| comments | `comments.size` | A session's comment stays within `COMMENT_LIMIT` (1000) whichever verb writes it, and a verb whose comment follows its other writes checks the session's text before them, in the comment's final form where known (`refuse_long_comment`; a graph's wait reason at the width of the longest new id). A comment the board composes after a write (land's accept record, reject's and return's, a graph wait's, `cr edits`' commit list) and `--board-packet` text are written without the limit. Comments are free of the hold rule. | `comment` (`refuse_long_comment`) | runs | runs |
 | | `comments.owner` | `comment()` is the one comment writer: it passes the text to bd on stdin (`-f -`) and runs `comments.size`, and `comment_command` and every verb that comments call it (nixes-7oqkc). | `comment` | runs | runs |
 | `no_commit`, `look`, `view` | `setting.values` | `setting_refusal`: `no_commit` on a task only, `look`/`view` on a CR from their value sets, never the project default. | `create_plan` (new), `write_fields` (`field_values`, existing) | runs | runs |
 | | `setting.who` | `update` sets them only from a lead, solo or person, on an unheld record: `no_commit` outside any CR, `look`/`view` on an open CR. | `write_fields` (`field_values`) | n/a | runs |
@@ -357,7 +357,7 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `cr refresh` | any | cr | status.{row, refresh, not-open-for-review}, meta.{landing, review, base, check, info, allowlist}, actor.none |
 | `cr edits` | any | cr | status.row, meta.{review, check, base, info, allowlist, edits}, actor.none |
 | `review open` | any | cr | meta.{review, user-review, allowlist, review-open}, actor.none |
-| `cr land` | any | cr | status.{row, land, landing, items-closed}, meta.{landing, review, user-review, base, review-unrecorded}, comments.size, meta.allowlist, actor.none |
+| `cr land` | any | cr | status.{row, land, landing, items-closed}, meta.{landing, review, user-review, base, review-unrecorded}, meta.allowlist, actor.none |
 | `cr reject` | any | cr | status.{row, items-closed}, blocks.no-dropped-close, meta.{base, plan-first, info}, comments.size, actor.none |
 | `gate create` | any | gate | blocks.{target, waiter, cycle, hold}, issue_type.types, held-record.wait, actor.none |
 | `gate create` | for | gate | queue.route |
