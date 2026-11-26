@@ -4106,33 +4106,38 @@ def hold_state(board: Board, issue: dict) -> str:
     return '; '.join(part for part in (hold_worktree(board, issue), f'last comment {age(last)} ago' if last else 'no comment') if part)
 
 
-def elsewhere_refusal(board: Board, issue: dict, verb: str, agreed: str | None) -> BoardError | None:
-    """The refusals of freeing a hold whose liveness this session cannot judge, both asking for `--agreed` (nixes-lleg9; model.md Holding):
-    a shared board's hold by a session outside this machine's registry (only its person frees it, beads-setup.md Shared boards), and a
-    live hold of another session here, which the caller is no authority over until the user agrees. Each shows the hold's state."""
+def transfer_evidence(board: Board, issue: dict, verb: str, actor: str, agreed: str | None) -> str | None:
+    """Read only, for one id of take or unclaim (nixes-lleg9; model.md Holding): the move's own check (its row and authority) under what
+    `--agreed` admits (a gone holder), then the holds this session cannot judge, both asking for `--agreed`: a shared board's hold by a session outside this machine's
+    registry (only its person frees it, beads-setup.md Shared boards) and another session's live hold, refused with its evidence. Returns the
+    evidence of another session's hold that changes hands, read once (unreadable evidence refuses, whatever the agreement); None for one's own."""
+    move(issue, verb, board=board, actor=actor, agreed=frozenset({'gone'}), write=False)  # a caller --agreed would not admit meets the table's own refusal, before any evidence
     holder = issue.get('assignee') or ''
-    if agreed or not holder:
+    if not holder or session_actor(holder) == session_actor(actor):
         return None
-    if elsewhere_hold(board, holder):
-        return refuse('assignee.stale-evidence', f"{issue['id']}: held elsewhere by {holder}, updated {age(board.last_activity(issue))} ago: ask its person; "
-                      f'with their agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
-    actor = acting()
-    if actor is None or session_actor(holder) == session_actor(actor) or table_refusal(board, issue, verb) is None \
-            or table_refusal(board, issue, verb, frozenset({'gone'})) is not None:  # no refusal here for a caller `--agreed` would not admit: the table's own says who may
-        return None
-    try:
-        state = hold_state(board, issue)
-    except BoardError as error:  # unreadable evidence: the transfer waits for it, whatever the agreement
-        return error
-    return refuse('assignee.stale-evidence', f"{issue['id']}: held by {holder}, a live session: {state}. Leave it, ask its holder, "
-                  f'or with the user\'s agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
+    if not agreed and elsewhere_hold(board, holder):
+        raise refuse('assignee.stale-evidence', f"{issue['id']}: held elsewhere by {holder}, updated {age(board.last_activity(issue))} ago: ask its person; "
+                     f'with their agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
+    state = hold_state(board, issue)
+    if not agreed and not holder_gone(board, board.registry(), holder):
+        raise refuse('assignee.stale-evidence', f"{issue['id']}: held by {holder}, a live session: {state}. Leave it, ask its holder, "
+                     f'or with the user\'s agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
+    return f"{issue['id']}: {holder}'s hold: {state}"
 
 
-def show_hold_state(board: Board, issue: dict, actor: str) -> None:
-    """The state of another session's hold, printed as it changes hands (a gone holder's, or one the user agreed to free)."""
-    holder = issue.get('assignee') or ''
-    if holder and session_actor(holder) != session_actor(actor):
-        print(f"{issue['id']}: {holder}'s hold: {hold_state(board, issue)}")
+def transfer_plan(board: Board, ids: list[str], verb: str, actor: str, agreed: str | None, rules) -> list[tuple[dict, str | None]]:
+    """take's and unclaim's preflight, read only and every id before the first write (all or none, as close): `rules(issue)` raises the verb's
+    own refusals or returns False for a no-op it printed, then transfer_evidence. Any refusal: every one reported together, nothing written."""
+    planned, refusals = [], []
+    for issue in require_open(board, ids):
+        try:
+            if rules(issue):
+                planned.append((issue, transfer_evidence(board, issue, verb, actor, agreed)))
+        except BoardError as error:
+            refusals.append(error)
+    if refusals:
+        raise combined(refusals, '\n'.join(map(str, refusals)) + ('\nnothing written' if len(ids) > 1 else ''))
+    return planned
 
 
 def take_text(actor: str, previous: str, agreed: str | None) -> str:
@@ -4145,26 +4150,27 @@ def take(board: Board, args) -> int:
     taken, failed = [], False
     for issue in require_open(board, args.ids):  # the comments' size before the first write
         refuse_long_comment(take_text(actor, issue.get('assignee') or 'nobody', args.agreed))
-    for issue in require_open(board, args.ids):
-        refusal = item_hold_refusal(board, issue) or foreign_claim(board, issue['id']) or elsewhere_refusal(board, issue, 'take', args.agreed)
-        if refusal:
+
+    def rules(issue: dict) -> bool:
+        if refusal := item_hold_refusal(board, issue) or foreign_claim(board, issue['id']) \
+                or board.is_cr(issue['id']) and self_review_refusal(issue, actor):
             raise refusal
-        if board.is_cr(issue['id']) and (refusal := self_review_refusal(issue, actor)):
-            raise refusal
-        previous = issue.get('assignee') or 'nobody'
-        if previous == actor:
+        if issue.get('assignee') == actor:
             print(f"{issue['id']}: already held by {actor}")
-            continue
-        # A work item held counts against the worker cap however the hold arrives.
+            return False
+        return True
+
+    agreement = frozenset({'gone'}) if args.agreed else frozenset()
+    for issue, evidence in transfer_plan(board, args.ids, 'take', actor, args.agreed, rules):
+        previous = issue.get('assignee') or 'nobody'
+        # A work item held counts against the worker cap however the hold arrives; past it, this id is skipped and the others proceed.
         over = cap_reached(board, entry, actor, taken) if is_work_hold(issue) else None
         if over and args.force is None:
             failed = True
             print(cap_refusal(issue['id'], over, 'take', 'not taken'), file=sys.stderr)
             continue
-        agreement = frozenset({'gone'}) if args.agreed else frozenset()
-        if refusal := table_refusal(board, issue, 'take', agreement):  # the table's refusal before any evidence; the move still decides
-            raise refusal
-        show_hold_state(board, issue, actor)
+        if evidence:
+            print(evidence)
         move(issue, 'take', board=board, actor=actor, agreed=agreement,
              fields={'reviewing_tip': None} if board.is_cr(issue['id']) and issue['status'] == 'in_review' else None)  # the new holder has seen nothing yet
         comment(issue['id'], take_text(actor, previous, args.agreed))
@@ -4183,37 +4189,27 @@ def unclaim_text(actor: str, issue: dict, agreed: str | None) -> str:
 
 def unclaim(board: Board, args) -> int:
     actor = caller()
-    failed = False
     for issue in require_open(board, args.ids):  # the comments' size and the escalation's hold before the first write
         refuse_long_comment(unclaim_text(actor, issue, args.agreed))
         if args.resume:
             refuse_long_comment(RESUME + args.resume)
         if args.deep_review and not (board.is_cr(issue['id']) and holds_cr(issue, actor)):
             raise refuse('meta.deep-review', f"{issue['id']}: --deep-review escalates a change request you hold for review; held by {issue.get('assignee') or 'nobody'}")
-    for issue in require_open(board, args.ids):
-        holder = issue.get('assignee')
-        if not holder:
+
+    def rules(issue: dict) -> bool:
+        if not issue.get('assignee'):
             print(f"{issue['id']}: not held")
-            continue
-        refusal = item_hold_refusal(board, issue) or elsewhere_refusal(board, issue, 'unclaim', args.agreed)
-        if refusal:
-            print(refusal, file=sys.stderr)
-            failed = True
-            continue
-        if refusal := resume_refusal(issue, actor, args.resume):
-            print(refusal, file=sys.stderr)
-            failed = True
-            continue
+            return False
+        if refusal := item_hold_refusal(board, issue) or resume_refusal(issue, actor, args.resume):
+            raise refusal
+        return True
+
+    agreement = frozenset({'gone'}) if args.agreed else frozenset()
+    for issue, evidence in transfer_plan(board, args.ids, 'unclaim', actor, args.agreed, rules):
+        holder = issue.get('assignee')
         reason = unclaim_text(actor, issue, args.agreed)
-        agreement = frozenset({'gone'}) if args.agreed else frozenset()
-        try:
-            if refusal := table_refusal(board, issue, 'unclaim', agreement):  # the table's refusal before any evidence; the move still decides
-                raise refusal
-            show_hold_state(board, issue, actor)
-        except BoardError as error:  # the table's refusal, or unreadable worktree evidence: this release waits
-            print(error, file=sys.stderr)
-            failed = True
-            continue
+        if evidence:
+            print(evidence)
         if args.deep_review:  # meta.deep-review: set under the hold, before it is released (nixes-df7kf)
             put_meta(issue, **{DEEP_REVIEW: args.deep_review})
         move(issue, 'unclaim', board=board, actor=actor, agreed=agreement, fields={RESUME_NOTE: args.resume} if args.resume else None)  # the status stays for the next claimer; a change request keeps its worktree and branch
@@ -4228,7 +4224,7 @@ def unclaim(board: Board, args) -> int:
         if args.resume:
             comment(issue['id'], RESUME + args.resume)
         print(f"unclaimed {issue['id']} from {holder} ({issue['status']})")
-    return 1 if failed else 0
+    return 0
 
 
 def git(root: Path, *args: str, env: dict[str, str] | None = None, check: bool = True, input: str | None = None) -> subprocess.CompletedProcess:

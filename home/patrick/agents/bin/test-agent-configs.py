@@ -5269,6 +5269,18 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or writes[2] != ["update", ids["Released ruling"], "--assignee", "", "--if-assignee", "cccc3333", "--if-status", "in_force", "--json"] \
                         or writes[3][:3] != ["comments", "add", ids["Released ruling"]]:
                     raise ValueError(f"board unclaim: {writes}")
+                # All or none: take and unclaim check every id before the first write, so a refusal on one id of a mixed batch writes nothing for any
+                # (take: a lead without --agreed meets another live session's hold; unclaim: an agent frees its own hold and one it has no authority over).
+                for verb, world, who, permitted in (("take", fixture, "lead0001", ids["Released ruling"]),
+                                                    ("unclaim", variant(**{"Released ruling": {"assignee": "cccc3333"}}), "cccc3333", ids["Released ruling"])):
+                    fake = Fake(world)
+                    if invoke([verb, permitted], fake, who)[0] != 0 or not fake.writes():
+                        raise ValueError(f"board {verb} {permitted} by {who} alone must write: {fake.writes()}")
+                    for batch in ([permitted, ids["Held task"]], [ids["Held task"], permitted]):
+                        fake = Fake(world)
+                        code, _, errors = invoke([verb, *batch], fake, who)
+                        if code != 1 or fake.writes() or ids["Held task"] not in errors:
+                            raise ValueError(f"board {verb} {batch} by {who}: a refusal on one id must write nothing for any: {code} {errors!r} {fake.writes()}")
 
                 # Own work in progress (a worker's included) hands back blocked (board wait) or with its next action (--resume),
                 # never plainly; --resume is for that hand-back only. board claim shows the latest next action.
