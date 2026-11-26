@@ -155,6 +155,17 @@ def _read(path: str):
         return json.load(handle)
 
 
+def _load(path: str) -> dict:
+    """A registration that must be readable: a refusal, not a traceback, when it is not."""
+    try:
+        data = _read(path)
+    except (OSError, ValueError) as error:
+        raise RegistryError(f'unreadable registration {path}: {error}') from None
+    if not isinstance(data, dict):
+        raise RegistryError(f'unreadable registration {path}')
+    return data
+
+
 def show(env, session: str, times: bool = False) -> dict:
     """A session's registration; an unregistered one answers a null role. `times` adds active_at and workers (what the
     command line prints); the engine's reads leave them out."""
@@ -162,13 +173,7 @@ def show(env, session: str, times: bool = False) -> dict:
         raise RegistryError(f"invalid session id '{session}'")
     path = f'{state_dir(env)}/{session}.json'
     if os.path.isfile(path):
-        try:
-            data = _read(path)
-        except (OSError, ValueError) as error:
-            raise RegistryError(f'unreadable registration {path}: {error}') from None
-        if not isinstance(data, dict):
-            raise RegistryError(f'unreadable registration {path}')
-        return _entry(data, path[:-5], times)
+        return _entry(_load(path), path[:-5], times)
     entry = {'role': None, 'pulls': [], 'actor': session[-8:], 'tool': None, 'session': session, 'registered_at': None,
              'pid': None, 'pid_started': None, 'project': None}
     if times:
@@ -401,7 +406,7 @@ def set_workers(env, session: str, workers: str) -> None:
         lock.require()
         if not os.path.isfile(path):
             raise RegistryError(f'session {session} has no role')
-        data = _read(path)
+        data = _load(path)
         data['worker_cap'] = int(workers)
         _write(path, data)
 
@@ -417,7 +422,7 @@ def alive(env) -> None:
         lock.require()
         if not os.path.isfile(path):  # pruned meanwhile: it registers again
             return
-        data = {key: value for key, value in _read(path).items() if key not in ('pid', 'pid_started', 'project', 'ended_workers')}
+        data = {key: value for key, value in _load(path).items() if key not in ('pid', 'pid_started', 'project', 'ended_workers')}
         data.update(identity)
         if project:
             data['project'] = project
