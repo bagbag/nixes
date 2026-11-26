@@ -13785,19 +13785,20 @@ def test_protocol(root: Path, part: str) -> None:
             refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "quote": "/release-round"}, needle="Codex path only", cwd=repo)
             if shown(**codex_repo)["step"] != "go":
                 raise ValueError("a go without the user's quote must leave the release at Go")
-            # A go whose quoted command names another set leaves this release at Go, with args omitted or contradicting the quote.
+            # A go quoting another record set (args omitted, or the same other set) leaves this release at Go.
             for named_args in ("", "fx-other"):
                 refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": named_args, "quote": "/release-round fx-other"},
                         needle="fx-c1", **codex_repo)
                 if shown(**codex_repo)["step"] != "go":
                     raise ValueError("a Codex go naming another record set must leave the release at Go")
-            refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "go ahead"},
-                    needle="typed /release-round", **codex_repo)
-            if shown(**codex_repo)["step"] != "go":
-                raise ValueError("a Codex go quoting no /release-round must leave the release at Go")
+            for words_quoted in ("go ahead", "Don't run /release-round yet"):
+                refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": words_quoted},
+                        needle="typed /release-round", **codex_repo)
+                if shown(**codex_repo)["step"] != "go":
+                    raise ValueError("a Codex go whose quote does not begin with /release-round must leave the release at Go")
             refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "fx-other", "quote": "/release-round fx-c1"},
                     needle="quoted words name fx-c1", **codex_repo)
-            proto("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "/release-round"}, **codex_repo)
+            proto("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "/release-round fx-c1"}, **codex_repo)
             result = json.loads(proto("show", "--json", **codex_repo).stdout)
             if result["step"] != "owners":
                 raise ValueError(f"protocol Codex release goes on after the reported go: {result}")

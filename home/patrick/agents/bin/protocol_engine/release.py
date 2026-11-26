@@ -315,9 +315,9 @@ def stamp_release(ctx: Context, origin: str, args: str = '', quote: str | None =
         fail("release-round: origin model-reported needs `quote`, the user's exact words")
     ids = named_ids(args)
     if origin == 'model-reported':  # the quote is the user's word, the args the model's: the quote names the set
-        quoted = re.search(r'/release-round\b(.*)', quote, re.S)
+        quoted = re.match(r'\s*/release-round(?=\s|$)(.*)', quote, re.S)
         if not quoted:
-            fail("release-round: origin model-reported needs a `quote` holding the user's typed /release-round (and the ids after it), not other words")
+            fail("release-round: origin model-reported needs a `quote` beginning with the user's typed /release-round (the ids after it), not other words")
         quoted_ids = named_ids(quoted.group(1))
         if ids and sorted(ids) != sorted(quoted_ids):
             fail(f"release-round: args name {', '.join(ids)} but the quoted words name {', '.join(quoted_ids) or 'no ids'}")

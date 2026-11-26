@@ -452,8 +452,9 @@ session's records`), one run per session, on a board only:
   refused.
   Board check can refuse a close on a question another session holds even when
   the release would discard that close (its only answering record is superseded
-  in full); the refusal is recoverable: hand the question off, or leave the
-  close out of the report.
+  in full); the refusal is recoverable: hand the question off (leaving the
+  close out helps only when the report supplied it; a close Board check
+  prefilled needs the handoff).
 - Owner writes checks each owner: written paths exist (repo paths from the
   board root, absolute and `~` as written; installed files as rendered),
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending
