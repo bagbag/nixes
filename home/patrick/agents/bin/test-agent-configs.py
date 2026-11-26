@@ -10325,17 +10325,10 @@ def test_self_review(root: Path) -> None:
 
 @pytest.mark.contract
 def test_board_model(root: Path) -> None:
-    """docs/board/model.md embeds the code's tables (`model_tables`): statuses, outcomes, transitions and authority words."""
+    """board-migrate's grouped writes, the converter's model marker, and the CLI help printing the model's tables."""
     loader = importlib.machinery.SourceFileLoader("board_model", str(root / "bin" / "board"))
     board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(board)
-    text = (root / "docs" / "board" / "model.md").read_text(encoding="utf-8")
-    start, end = "<!-- model-tables -->\n", "\n<!-- /model-tables -->"
-    if start not in text or end not in text:
-        raise ValueError("docs/board/model.md lost its model-tables markers")
-    embedded = text.split(start, 1)[1].split(end, 1)[0]
-    if embedded != board.model_tables():
-        raise ValueError("docs/board/model.md's tables differ from bin/board's model_tables(): regenerate the block between the markers")
     # board-migrate's grouped writes (itb3h): identical updates go out as one multi-id call, every batch line in one batch; a refused call is retried one record at a time.
     loader = importlib.machinery.SourceFileLoader("convert_stored_forms", str(root / "skills" / "board-migrate" / "scripts" / "convert-stored-forms.py"))
     converter = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

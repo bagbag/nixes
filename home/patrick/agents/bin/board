@@ -529,7 +529,7 @@ def bd_checked(*args: str, stdin: str | None = None, transaction: bool = False) 
 
 
 # The board model: one table of states per type, one of transitions, and `move`, the one function that writes a status.
-# docs/board/model.md embeds both tables (`model_tables`) and a test keeps them equal; the prose there gives the meaning and the reasons.
+# `agents board help` and each verb's `--help` print them; docs/board/model.md gives the meaning and the reasons.
 CR_GROUP, WORK_GROUP, ITEM_GROUP = 'change request', 'task', 'item'
 GROUP_OF = {CR_TYPE: CR_GROUP, WORK_TYPE: WORK_GROUP,
             'decision': 'decision', 'milestone': 'milestone', 'gate': 'gate'}  # a work-type record inside a change request is an item (group_of)
@@ -630,7 +630,7 @@ def who_text(who: tuple[str, ...]) -> str:
 
 
 def states_table() -> str:
-    """Statuses and outcomes by type, from STATES and the closing rows of MOVES: `agents board help` and model.md print it."""
+    """Statuses and outcomes by type, from STATES and the closing rows of MOVES: `agents board help` prints it."""
     outcomes = {group: list(dict.fromkeys(o for m in MOVES if m.group == group for o in m.outcomes)) for group in STATES}
     return '\n'.join(['| Type | Statuses | Outcomes when closed |', '|---|---|---|',
                       *(f"| {group} | {', '.join(statuses)} | {', '.join(outcomes[group]) or '-'} |" for group, statuses in STATES.items())])
@@ -650,15 +650,6 @@ def verb_rules(verb: str) -> str:
     lines = [f"  {m.command}: {m.group} {', '.join(m.frm)} -> {m.to if m.to != '=' else 'same status'}; holder {m.held} -> {m.holds}; who: {who_text(m.who)}"
              + (f"; guards: {', '.join(m.guards)}" if m.guards else '') + (f"; outcomes: {', '.join(m.outcomes)}" if m.outcomes else '') for m in rows]
     return "rules (the board's transition table; holder: - none, you the caller, * any, = unchanged):\n" + '\n'.join(lines) + '\n\n'
-
-
-def model_tables() -> str:
-    """The tables docs/board/model.md embeds, as markdown: statuses and outcomes by type, the transitions, and what each `who` word means."""
-    states = states_table()
-    moves = ['| Command | Type | From | To | Held before | Held after | Who | Guards | Outcomes |', '|---|---|---|---|---|---|---|---|---|',
-             *(f"| {m.command} | {m.group} | {', '.join(m.frm)} | {m.to} | {m.held} | {m.holds} | {' / '.join(m.who)} | {', '.join(m.guards) or '-'} | {', '.join(m.outcomes) or '-'} |" for m in MOVES)]
-    words = ['| Who word | Means |', '|---|---|', *(f'| {word} | {meaning} |' for word, meaning in WHO_WORDS.items())]
-    return '\n\n'.join([states, '\n'.join(moves), '\n'.join(words)])
 
 
 def group_of(board: 'Board | None', issue: dict) -> str | None:
