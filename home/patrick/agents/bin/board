@@ -6206,12 +6206,23 @@ def reject(board: Board, args) -> int:
             comment(other['id'], f"board cr reject: {args.id}, which this stacked on, was rejected ({args.reason}); back to planning with the base reset to the target.", session_text=False)
             back.append(other['id'])
     print(f"rejected {args.id}" + (f"; back to planning: {', '.join(back)}" if back else '')
-          + f"; branch {cr_branch(args.id)} and its worktree stay (the only copy) until agents board cr prune {args.id} deletes them")
+          + f"; branch {cr_branch(args.id)} and its worktree stay until agents board cr prune {args.id} deletes them")
     return 0
 
 
+def registered_worktree(main: Path, wt: Path) -> dict[str, str] | None:
+    """The `git worktree list --porcelain` fields (worktree, HEAD, branch or detached, locked, prunable) of the registration at `wt`, else None."""
+    for block in git_text(main, 'worktree', 'list', '--porcelain').split('\n\n'):
+        fields = {key: value for key, _, value in (line.partition(' ') for line in block.splitlines())}
+        if fields.get('worktree') and Path(fields['worktree']).resolve() == wt.resolve():
+            return fields
+    return None
+
+
 def prune(board: Board, args) -> int:
-    """`board cr prune <cr>`: deletes a rejected change request's branch and worktree, printing the commits it drops (the only copy)."""
+    """`board cr prune <cr>`: deletes a rejected change request's branch and worktree. Every refusal comes before the first deletion; the
+    commits are listed from resolved tips and the branch goes only at the listed tip. Not CR_AWARE: it acts on a CR already closed
+    `dropped`, which a landing in progress cannot be, so settling first would only add writes before a possible refusal."""
     if not may_attend(board):
         raise refuse('status.prune', 'only a lead or solo session, or a person, prunes a rejected change request')
     known_items(board, [args.id])
@@ -6220,21 +6231,45 @@ def prune(board: Board, args) -> int:
         raise bad_input(f"{args.id}: agents board cr prune works on a change request")
     if cr['status'] != 'closed':
         raise refuse('status.prune', f"{args.id}: {cr['status']}, not rejected; agents board cr reject {args.id} \"<reason>\" closes it unlanded first")
-    if meta(cr).get('outcome') != 'dropped':
-        raise refuse('status.prune', f"{args.id}: landed; its commits are on the target and the branch is not the only copy")
+    outcome = meta(cr).get('outcome')
+    if outcome != 'dropped':
+        raise refuse('status.prune', f"{args.id}: closed with {f'outcome {outcome}' if outcome else 'no recorded outcome'}, not dropped; "
+                                     'only a rejected change request is pruned')
     main = main_root()
     wt, branch = cr_worktree(main, args.id), cr_branch(args.id)
-    if wt.is_dir() and (why := tree_problem(wt)):
-        raise refuse('status.prune', f'{args.id}: {why}')
-    has_branch = rev(main, f'refs/heads/{branch}') is not None
-    if not has_branch and not wt.is_dir():
+    ref = f'refs/heads/{branch}'
+    tip, entry = rev(main, ref), registered_worktree(main, wt)
+    if entry and 'locked' in entry:
+        raise refuse('status.prune', f'{args.id}: worktree {wt} is locked ({entry["locked"] or "no reason given"}): git worktree unlock {wt}, then rerun')
+    if wt.is_dir():
+        if entry is None:
+            raise refuse('status.prune', f'{args.id}: {wt} is a directory git does not know as a worktree: remove it yourself, then rerun')
+        head = git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.decode().strip()
+        if head != ref:
+            at = head or f"a detached HEAD at {git_text(wt, 'rev-parse', '--short', 'HEAD').strip()}"
+            raise refuse('status.prune', f'{args.id}: {wt} is on {at}, not {branch}; commits made there would be lost with it: '
+                                         'move them to a branch or drop them yourself, put the worktree back on its branch, then rerun')
+        if why := tree_problem(wt):
+            raise refuse('status.prune', f'{args.id}: {why}')
+        ignored = [row[3:] for row in git_text(wt, 'status', '--porcelain', '--ignored', '--untracked-files=normal').splitlines() if row.startswith('!! ')]
+        if ignored:
+            shown = ', '.join(ignored[:5]) + (f' and {len(ignored) - 5} more' if len(ignored) > 5 else '')
+            raise refuse('status.prune', f'{args.id}: ignored files in {wt} would be deleted with it ({shown}): keep or remove them, then rerun')
+    elif entry:
+        raise refuse('status.prune', f'{args.id}: worktree {wt} is registered but its directory is gone: git worktree prune '
+                                     '(it drops every stale registration), then rerun')
+    if tip is None and not wt.is_dir():
         raise refuse('status.prune', f'{args.id}: no branch {branch} and no worktree {wt}: nothing to prune')
-    dropped = git_text(main, 'log', '--oneline', f'{target_branch(board, main)}..{branch}').strip() if has_branch else ''
-    print(f"{args.id}: dropping {len(dropped.splitlines())} commit(s) of {branch} beyond the target" + (f":\n{dropped}" if dropped else ''))
+    if tip:
+        target = rev(main, f'refs/heads/{target_branch(board, main)}')
+        dropped = git_text(main, 'log', '--oneline', f'{target}..{tip}').strip()
+        print(f"{args.id}: would drop {len(dropped.splitlines())} commit(s) of {branch} beyond the target" + (f":\n{dropped}" if dropped else ''), flush=True)
+        if rev(main, ref) != tip:
+            raise refuse('status.prune', f'{args.id}: {branch} moved while listing; nothing deleted, rerun to see its commits')
     if wt.is_dir():
         git(main, 'worktree', 'remove', str(wt))
-    if has_branch:
-        git(main, 'branch', '-D', branch)
+    if tip:
+        git(main, 'update-ref', '-d', ref, tip)
     print(f'pruned {args.id}: branch {branch} and worktree {wt} deleted')
     return 0
 
@@ -9115,7 +9150,7 @@ def pointer_for(word: str, rest: list[str], groups: dict) -> str | None:
 
 
 GIT_READERS = {'console', 'queue', 'health', 'position', 'check', 'mine'}  # change no git state: they read it through one GitView
-CR_AWARE = {'claim', 'handover', 'return', 'unclaim', 'take', 'cr land', 'cr reject', 'cr prune', 'cr refresh', 'cr request-review', 'cr edits', 'review open', 'queue', 'health', 'position', 'console', 'check', 'mine', 'wait'}
+CR_AWARE = {'claim', 'handover', 'return', 'unclaim', 'take', 'cr land', 'cr reject', 'cr refresh', 'cr request-review', 'cr edits', 'review open', 'queue', 'health', 'position', 'console', 'check', 'mine', 'wait'}
 
 
 def set_view(board: Board, chosen: str | None) -> None:

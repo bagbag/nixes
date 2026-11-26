@@ -6201,6 +6201,70 @@ def test_board(root: Path, board_env, part: str) -> None:
                                 or subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--verify", "-q", "refs/heads/cr/pr1"], capture_output=True).returncode == 0:
                             raise ValueError(f"board cr prune must print the dropped commits and remove the worktree and branch: {code} {output} {errors}")
 
+                        # Prune refuses what it cannot account for, deleting nothing: ignored files, a worktree off its branch (detached with a commit),
+                        # a registration whose directory is gone, an unrecorded outcome, a tip moved after the listing. A tag named cr/<id> does not
+                        # change the listed range or the deleted ref.
+                        def branch_tip(name):
+                            found = subprocess.run(["git", "-C", repo_root, "rev-parse", "--verify", "-q", f"refs/heads/cr/{name}"], capture_output=True, text=True)
+                            return found.stdout.strip() or None
+
+                        def prune_refused(name, rows, needle, wt, tip, patches=()):
+                            fake = Fake(rows)
+                            with contextlib.ExitStack() as stack:
+                                for patcher in patches:
+                                    stack.enter_context(patcher)
+                                code, output, errors = invoke(["cr", "prune", name], fake, "lead0001")
+                            if code != 1 or needle not in errors or fake.writes() or not wt.is_dir() and needle != "directory is gone" or branch_tip(name) != tip \
+                                    or "pruned" in output:
+                                raise ValueError(f"board cr prune {name} must refuse {needle!r}, deleting nothing: {code} {errors} {output}")
+                            return output
+
+                        def dropped_rows(name):
+                            return [cr_issue(name, "closed", outcome="dropped"), cr_item(f"{name}.i", name, "closed")]
+
+                        _, tip_i, wt_i = make_cr("pr2", "pr2.txt", "p\n")
+                        commit(wt_i, ".gitignore", "*.local\n", "pr2: ignore")
+                        tip_i = git("rev-parse", "HEAD", cwd=wt_i)
+                        Path(wt_i, "keep.local").write_text("only copy\n", encoding="utf-8")
+                        prune_refused("pr2", dropped_rows("pr2"), "keep.local", wt_i, tip_i)
+
+                        _, tip_d, wt_d = make_cr("pr3", "pr3.txt", "p\n")
+                        git("checkout", "-q", "--detach", cwd=wt_d)
+                        commit(wt_d, "later.txt", "x\n", "pr3: detached follow-up")
+                        prune_refused("pr3", dropped_rows("pr3"), "detached HEAD", wt_d, tip_d)
+
+                        _, tip_g, wt_g = make_cr("pr4", "pr4.txt", "p\n")
+                        git("tag", "cr/pr4", at_main())
+                        code, output, errors = invoke(["cr", "prune", "pr4"], Fake(dropped_rows("pr4")), "lead0001")
+                        if code or "pr4: pass" not in output or "would drop 1 commit" not in output or wt_g.exists() or branch_tip("pr4") \
+                                or git("rev-parse", "--verify", "refs/tags/cr/pr4") != at_main():
+                            raise ValueError(f"board cr prune must list and delete the branch, not a tag named cr/pr4: {code} {output} {errors}")
+
+                        _, tip_m, wt_m = make_cr("pr5", "pr5.txt", "p\n")
+                        real_git_text = board.git_text
+
+                        def move_after_listing(root, *args, **kwargs):
+                            result = real_git_text(root, *args, **kwargs)
+                            if args[:1] == ("log",):
+                                commit(wt_m, "raced.txt", "x\n", "pr5: raced")
+                            return result
+                        fake = Fake(dropped_rows("pr5"))
+                        with patch.object(board, "git_text", move_after_listing):
+                            code, output, errors = invoke(["cr", "prune", "pr5"], fake, "lead0001")
+                        if code != 1 or "moved while listing" not in errors or "would drop" not in output or fake.writes() or not wt_m.is_dir() \
+                                or branch_tip("pr5") != git("rev-parse", "HEAD", cwd=wt_m) or branch_tip("pr5") == tip_m:
+                            raise ValueError(f"board cr prune must refuse a tip that moved after the listing: {code} {output} {errors}")
+
+                        _, tip_x, wt_x = make_cr("pr6", "pr6.txt", "p\n")
+                        shutil.rmtree(wt_x)
+                        prune_refused("pr6", dropped_rows("pr6"), "directory is gone", wt_x, tip_x)
+                        if "pr6" not in git("worktree", "list", "--porcelain"):
+                            raise ValueError("board cr prune must leave a stale registration for the user to prune")
+
+                        _, tip_o, wt_o = make_cr("pr7", "pr7.txt", "p\n")
+                        prune_refused("pr7", [cr_issue("pr7", "closed"), cr_item("pr7.i", "pr7", "closed")], "no recorded outcome", wt_o, tip_o)
+                        prune_refused("pr7", [cr_issue("pr7", "closed", outcome="landed")], "outcome landed", wt_o, tip_o)
+
                         # A CR with commits of its own and no review cannot land: nothing but a stored review, or the user's own look, covers its series.
                         issues_nr, tip_nr, wt_nr = make_cr("nr1", "nr.txt", "n\n")
                         issues_nr[0]["metadata"] = {k: v for k, v in issues_nr[0]["metadata"].items() if not k.startswith("review")}
