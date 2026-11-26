@@ -11,7 +11,7 @@ Approvals (answers, the check cap's "ask now") count only from the person: `answ
 console relays the dialog result of the batch out), `chat` (the model maps an answer the user typed, accepted only
 when its quote appears in a message the console relayed with `say`), or `model-reported` in a Codex session (no
 console: the model records the user's quoted words). A release asks no question: its go is a /release-round
-the person typed or pressed (`pass --origin composer|bridge|press`). Board writes run through `board`
+the person typed or pressed (`pass --origin composer|bridge|press`; in Codex the model reports their quoted words, `pass --origin model-reported`). Board writes run through `board`
 with the session's actor. While the session's registered role is autopilot (away, in Claude and Codex alike) Ask opens no batch:
 the model reports `act` or `park` per question (docs/protocol-engine.md, Away rounds).
 """
@@ -340,8 +340,10 @@ def run(ctx: Context, args) -> str:
         return instructions(ctx)
     if command == 'pass':
         schema.require(schema.PassRun, report)
+    if command == 'pass' and args.origin == 'model-reported' and report['command'] != 'release-round':
+        fail('pass: origin model-reported reports only the user\'s /release-round')
     if command == 'pass' and report['command'] == 'release-round':
-        note = stamp_release(ctx, args.origin, report.get('args') or '')
+        note = stamp_release(ctx, args.origin, report.get('args') or '', report.get('quote'))
         ctx.messages.insert(0, note)
         ctx.complete = True  # the console does not forward this note: nothing here counts as told
         return json.dumps({**show_json(ctx), 'note': instructions(ctx)}, indent=1, ensure_ascii=False)

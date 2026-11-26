@@ -1098,13 +1098,14 @@ def release_stamped(round_id: str) -> str:
     return f"Release {round_id}: the /release-round is the go; the release runs on once no record or question is left to decide."
 
 
-def go_waits(round_id: str) -> str:
-    return (f"Release {round_id} waits for the user's go: ask them, as a plain ask, to type or press /release-round; "
-            'a `protocol step` cannot give it.')
+def go_waits(round_id: str, codex: bool = False) -> str:
+    how = ('to type /release-round, then report their quoted words with `protocol pass --origin model-reported` '
+           '(stdin: command release-round, quote)' if codex else 'to type or press /release-round')
+    return f"Release {round_id} waits for the user's go: ask them, as a plain ask, {how}; a `protocol step` cannot give it."
 
 
-def go_text(round_id: str) -> str:
-    return f"Release {round_id} · Go: " + go_waits(round_id).split(': ', 1)[1] + ' The release continues on its own once they do.'
+def go_text(round_id: str, codex: bool = False) -> str:
+    return f"Release {round_id} · Go: " + go_waits(round_id, codex).split(': ', 1)[1] + ' The release continues on its own once they do.'
 
 
 def release_abandoned(headline_line: str, messages: list[str], round_id: str, held: bool = True) -> str:

@@ -13779,10 +13779,25 @@ def test_protocol(root: Path, part: str) -> None:
             if result["step"] != "go" or result["batch"] is not None or "/release-round" not in out or "protocol answer" in out:
                 raise ValueError(f"protocol Codex release waits for the go and asks no question: {out}")
             refused("step", stdin={}, needle="waits for the user's go", **codex_repo)
+            # Codex: the model reports the user's quoted /release-round (origin model-reported); without the quote the go refuses,
+            # and Claude's console path stays the only other way (model-reported is Codex-only).
+            refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": ""}, needle="needs `quote`", **codex_repo)
+            refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "quote": "/release-round"}, needle="Codex path only", cwd=repo)
+            if shown(**codex_repo)["step"] != "go":
+                raise ValueError("a go without the user's quote must leave the release at Go")
+            proto("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "/release-round"}, **codex_repo)
+            result = json.loads(proto("show", "--json", **codex_repo).stdout)
+            if result["step"] != "owners":
+                raise ValueError(f"protocol Codex release goes on after the reported go: {result}")
+            proto("abandon", **codex_repo)
+            proto("start", "release", "fx-c1", **codex_repo)
+            proto("step", stdin={"records": {"fx-c1": "unchanged"}}, **codex_repo)
+            proto("step", stdin={"checks": {"fx-c1": nones}}, **codex_repo)
+            proto("step", stdin={"rulings": []}, **codex_repo)
             proto("pass", "--origin", "composer", stdin={"command": "release-round", "args": "", "pending": None}, **codex_repo)
             result = json.loads(proto("show", "--json", **codex_repo).stdout)
             if result["step"] != "owners":
-                raise ValueError(f"protocol Codex release goes on after the go: {result}")
+                raise ValueError(f"protocol Codex release goes on after the typed go: {result}")
             proto("abandon", **codex_repo)
             # Pruning at start: other sessions' folders without an open round go after 30 days without changes.
             old = time.time() - 31 * 86400

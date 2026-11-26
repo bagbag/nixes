@@ -36,7 +36,7 @@ REVISES, REVISES_RULE = 'tracks', 'board.revises_rule'  # bin/board: the pending
 PASSES = ('step-back', 'ground', 'challenge-rulings')
 # Origins (contract rulings R-B2, R-B9-R-B11): the console stamps them; the model's tool stamps chat on answer and
 # model on every other verb.
-PASS_ORIGINS = ('composer', 'bridge', 'press', 'plugin', 'model')
+PASS_ORIGINS = ('composer', 'bridge', 'press', 'plugin', 'model', 'model-reported')
 AWAY = 'away'  # the origin of an answer an away round took from the recommendation: no verb accepts it, so no person origin passes as it (r28-q128)
 SETTLES = ('act', 'park')
 DROP_KINDS = ('pass', 'batch')  # what a dropped console action was: a pass run or prompt, a batch's dialog

@@ -179,7 +179,8 @@ user.
 1. **Re-check.** Use `verify` for large sets.
 2. **Board check.** Act on every hit class the engine lists.
 3. **Own rulings.** Report them in the fields the engine asks for.
-4. **Go.** The user's `/release-round` is the go; without it, ask for it as a
+4. **Go.** The user's `/release-round` is the go (in Codex, report their quoted
+   words with `protocol pass --origin model-reported`); without it, ask for it as a
    plain ask ([Asking the user](../../shared/asking.md#standing-rules)). The
    engine asks no question. Mark each owner write: `write` (no CR, no look) or
    `show` (its diff joins the ask for the go; the user can switch a mark).

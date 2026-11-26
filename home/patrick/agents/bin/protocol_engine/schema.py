@@ -305,6 +305,7 @@ class PassRun:
     command: Literal[PASS_RUNS] = req()
     args: str = opt('the argument the pass runs with')
     pending: str | None = opt("the pending pass's id, as stamped")
+    quote: Text = opt("the user's exact words (origin model-reported: the /release-round they typed)")
 
 
 @form('defer', where='defer')

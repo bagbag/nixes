@@ -102,6 +102,8 @@ def released_line(go: dict) -> str:
     if go.get('how') == 'dialog question':
         where = 'in chat' if go['origin'] == 'chat' else 'in the question dialog'
         return f"{date}, user {where}: \"{(go.get('quote') or '').strip() or 'Release'}\"."
+    if go['origin'] == 'model-reported':
+        return f"{date}, user in chat: \"{go['quote']}\" (model-reported)."
     if go['origin'] == 'press':
         return f'{date}, user pressed /release-round.'
     return f'{date}, user in chat: "/release-round".'

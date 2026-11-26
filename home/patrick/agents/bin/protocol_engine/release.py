@@ -23,8 +23,9 @@ from .release_checks import (
 )
 
 
-def give_go(ctx: Context, origin: str) -> str:
-    ctx.round['go'] = {'origin': origin, 'at': utcnow()}
+def give_go(ctx: Context, stamp: dict) -> str:
+    origin = stamp['origin']
+    ctx.round['go'] = {'origin': origin, 'at': utcnow(), **({'quote': stamp['quote']} if 'quote' in stamp else {})}
     ctx.log('go', origin=origin)
     return 'owners'
 
@@ -38,18 +39,18 @@ def go_enter(ctx: Context) -> str | None:
     if r['go']:
         return 'owners'
     if r['stamp']:
-        return give_go(ctx, r['stamp']['origin'])
+        return give_go(ctx, r['stamp'])
     return None
 
 
 def go_text(ctx: Context) -> str:
-    return words.go_text(ctx.round['id'])
+    return words.go_text(ctx.round['id'], ctx.codex)
 
 
 def go_accept(ctx: Context, report: dict) -> str:
     if ctx.away:
         away_guard(ctx)
-    fail(words.go_waits(ctx.round['id']))
+    fail(words.go_waits(ctx.round['id'], ctx.codex))
 
 
 def anchors_of(text: str) -> set[str]:
@@ -300,12 +301,14 @@ def release_closed_text(ctx: Context) -> str:
 ID_WORD = re.compile(r'^[A-Za-z][\w]*-[\w.]+$')
 
 
-def stamp_release(ctx: Context, origin: str, args: str = '') -> str:
+def stamp_release(ctx: Context, origin: str, args: str = '', quote: str | None = None) -> str:
     """A /release-round the person typed or pressed (r4-q16, press: user 2026-10-31): the go for the open release, or for the
     release it starts, kept as the stamp until the Go step takes it; ordinary drops and corrections do not lapse it. Leading
     id-shaped words after the command name the set; the rest is the skill's focus."""
-    if origin not in ('composer', 'bridge', 'press'):
-        fail(f'release-round: only the person approves (origin composer, bridge or press), not {origin}')
+    if origin not in ('composer', 'bridge', 'press', 'model-reported'):
+        fail(f'release-round: only the person approves (origin composer, bridge, press or, in Codex, model-reported), not {origin}')
+    if origin == 'model-reported' and not (quote or '').strip():
+        fail("release-round: origin model-reported needs `quote`, the user's exact words")
     ids = list(itertools.takewhile(ID_WORD.match, str(args or '').split()))
     r = ctx.round
     if r and r['step'] != 'closed' and r['protocol'] != 'release':
@@ -318,7 +321,7 @@ def stamp_release(ctx: Context, origin: str, args: str = '') -> str:
              'before releasing other ids')
     if r['go']:
         return words.release_has_go(r['id'])
-    r['stamp'] = {'origin': origin, 'at': utcnow()}
+    r['stamp'] = {'origin': origin, 'at': utcnow(), **({'quote': quote.strip()} if origin == 'model-reported' else {})}
     ctx.log('stamped', origin=origin)
     if r['step'] == 'go':
         ctx.go('go')

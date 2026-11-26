@@ -420,7 +420,11 @@ session's records`), one run per session, on a board only:
   the go comes from the person only, a typed or pressed `/release-round` (the
   console relays it as `pass --origin composer|bridge|press` with command
   `release-round`, which starts the release on the ids leading its arguments,
-  else on the default set, or stamps the open one). The Go step waits for it
+  else on the default set, or stamps the open one; in Codex, with no console, the
+  model reports the user's quoted words as `pass --origin model-reported` with a
+  `quote`, the origin Codex answers and declines use: it guards against mistakes,
+  not against a model that lies; a pass without the quote is refused, so the go
+  stays unmet). The Go step waits for it
   as a plain ask (a `step` there is refused); once given, the release runs on
   with no question open. The closing report lists what was released (revised
   records with their change), superseded and closed, what left the set with its
@@ -439,6 +443,14 @@ session's records`), one run per session, on a board only:
   an early `/release-round` as `stamp` and the go in effect as `go` (the Log
   says `go`); a release saved with the retired Approval or Ask step restarts its
   checks at Re-check, keeping its go or stamp.
+
+  Known conservative behaviour (the release guards against mistakes; these
+  edges fail safe and get no code): a record dropped at Board check for a
+  supersede that Own rulings later undoes (the replacement drops as unsure)
+  stays dropped and waits a round; a late drop can leave a blocked record in a
+  scoped pass, whose report can then stop the whole release; on resume the
+  Owners rows can list a record the submission later drops, and its entry is
+  refused.
 - Owner writes checks each owner: written paths exist (repo paths from the
   board root, absolute and `~` as written; installed files as rendered),
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending

@@ -20,3 +20,7 @@ Re-check, Board check and Own rulings steps. The console has already started
 it (on the argument's ids, else every decided record this session holds that
 no release dropped) or stamped the open one; without an open release, start it
 (`protocol start release [<ids>]`).
+
+In Codex there is no console: report my words as the go with `protocol pass
+--origin model-reported` (stdin: `command` release-round, `args` the ids, `quote`
+my exact words), then continue.
