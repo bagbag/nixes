@@ -8,6 +8,12 @@
 # (pytest and xdist come from the flake's agent-tests dev shell, which board-setup.sh checks).
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
+# A shell started in the background by a non-interactive shell inherits SIGINT ignored, and bash cannot trap what it inherited ignored:
+# restart once with the default disposition so an INT reaches the trap below.
+if [[ -z ${BOARD_CHECKS_RESTARTED:-} ]]; then
+  BOARD_CHECKS_RESTARTED=1 exec python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' bash "$0" "$@"
+fi
+unset BOARD_CHECKS_RESTARTED  # the suites (this script is a test fixture of one) must restart too
 cd "$(dirname "${BASH_SOURCE[0]}")"
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT

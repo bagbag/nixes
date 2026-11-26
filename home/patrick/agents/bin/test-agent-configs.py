@@ -2475,7 +2475,7 @@ def without_bd(board, deck):
 
 
 @pytest.fixture(name="board_env")
-def loaded_board(root: Path):
+def loaded_board(root: Path, tmp_path: Path):
     """The board module loaded in-process with the bd fake, the `bd export` fixture and a throwaway git repository as the working
     directory (change request claims run real git there); every board test starts from it."""
     loader = importlib.machinery.SourceFileLoader("board", str(root / "bin" / "board"))
@@ -2484,6 +2484,8 @@ def loaded_board(root: Path):
         raise RuntimeError("cannot load board")
     board = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(board)
+    # The board's machine-wide slots live under $XDG_STATE_HOME (nixes-ol927); the build sandbox has no writable home (own_process restores it).
+    os.environ["XDG_STATE_HOME"] = str(tmp_path / "board-limits")
 
     def bare_deck(issues: list[dict], complete: bool = True):
         """An in-process board with no bd behind it (the nix build has none)."""
@@ -6371,6 +6373,106 @@ def test_board(root: Path, board_env, part: str) -> None:
                             board.base_failures(board_obj, dummy, Path(repo_root), base_tip_now)
                         if counter.read_text().count("run") != 2 or first != {("a.ts", "E1"): 1, ("b.ts", "E2"): 1} or any(r != first for r in results):
                             raise ValueError(f"the base run must happen once per (base commit, settings) however many hand-overs ask: {counter.read_text()!r} {results}")
+                        # Machine-wide limits (nixes-ol927): a slot is an flock a dying holder frees, a waiter names the holders once, and a
+                        # check unit (tip check plus base check) takes one slot, so a one-slot limit cannot deadlock on its own base run.
+                        import threading
+                        with tempfile.TemporaryDirectory() as limits_home, patch.dict(os.environ, {"XDG_STATE_HOME": limits_home}):
+                            live, peak, lock = [0], [0], threading.Lock()
+
+                            def hold():
+                                with board.slot("t", 2):
+                                    with lock:
+                                        live[0] += 1
+                                        peak[0] = max(peak[0], live[0])
+                                    time.sleep(0.3)
+                                    with lock:
+                                        live[0] -= 1
+
+                            runners = [threading.Thread(target=hold) for _ in range(5)]
+                            [t.start() for t in runners]
+                            [t.join(30) for t in runners]
+                            if peak[0] != 2 or live[0] != 0:
+                                raise ValueError(f"a slot limit of 2 must run 5 holders two at a time and all of them: peak {peak[0]}")
+                            killed = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfile = open(sys.argv[1], 'a+')\nfcntl.flock(file, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(60)",
+                                                       str(Path(limits_home, "agents", "limits", "k.0"))], stdout=subprocess.PIPE, text=True)
+                            killed.stdout.readline()
+                            killed.kill()
+                            killed.wait()
+                            started = time.monotonic()
+                            with board.slot("k", 1, "cr-x"):
+                                pass
+                            if time.monotonic() - started > 5:
+                                raise ValueError("a killed holder must free its slot")
+                            seen = io.StringIO()
+
+                            def second():
+                                with contextlib.redirect_stderr(seen), board.slot("w", 1, "cr-wait"):
+                                    pass
+
+                            with board.slot("w", 1, "cr-holder"):
+                                late = threading.Thread(target=second)
+                                late.start()
+                                time.sleep(0.5)
+                                if "cr-holder" not in seen.getvalue() or seen.getvalue().count("waiting for a w slot") != 1:
+                                    raise ValueError(f"a waiting run must name the holders once: {seen.getvalue()!r}")
+                            late.join(10)
+                            if late.is_alive():
+                                raise ValueError("a waiter must start when the slot frees")
+                            base_open = board_obj.settings["checks"]
+                            board_obj.settings["checks"] = checks_cmd + "; :"
+                            unit = []
+                            with patch.object(board, "CHECK_SLOTS", 1):
+                                runner = threading.Thread(target=lambda: unit.append(board.check_verdict(board_obj, dummy, Path(repo_root), Path(repo_root), base_tip_now)), daemon=True)
+                                runner.start()
+                                runner.join(60)
+                            board_obj.settings["checks"] = base_open
+                            if runner.is_alive() or not unit:
+                                raise ValueError("the base check must run inside its tip check's slot, not wait for a second one")
+                            # bd calls: a burst of cores + n concurrent calls runs at most BD_SLOTS at once; one call waits for nothing.
+                            in_bd, top = [0], [0]
+
+                            def slow_bd(argv, **kwargs):
+                                with lock:
+                                    in_bd[0] += 1
+                                    top[0] = max(top[0], in_bd[0])
+                                time.sleep(0.2)
+                                with lock:
+                                    in_bd[0] -= 1
+                                return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+                            with patch.object(board, "BD_SLOTS", 3), patch.object(board.subprocess, "run", slow_bd):
+                                burst = [threading.Thread(target=lambda: board.bd("list", server=False)) for _ in range(7)]
+                                [t.start() for t in burst]
+                                [t.join(30) for t in burst]
+                                started = time.monotonic()
+                                board.bd("list", server=False)
+                                single = time.monotonic() - started
+                            if top[0] != 3 or single > 1:
+                                raise ValueError(f"7 concurrent bd calls under a cap of 3 must run 3 at a time, one call without delay: peak {top[0]}, single {single:.2f}s")
+                        # board-checks.sh: an INT, even to a shell that inherited SIGINT ignored (a background start), stops the script and every suite.
+                        import signal
+                        gate = Path(root).parents[2] / "board-checks.sh"
+                        if gate.is_file():
+                            with tempfile.TemporaryDirectory() as gate_dir:
+                                stub, marker, nap = Path(gate_dir, "board-checks.sh"), Path(gate_dir, "started"), 600 + os.getpid() % 1000
+                                stub.write_text(re.sub(r"suites=\(.*?\n\)\n", f'suites=(\n  "a.py|touch {marker}; sleep {nap}"\n  "b.py|sleep {nap + 1000}"\n)\n', gate.read_text(encoding="utf-8"),
+                                                       count=1, flags=re.S), encoding="utf-8")
+                                script = subprocess.Popen(["bash", str(stub)], preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
+                                for _ in range(300):  # the suites run only once the script's traps are set
+                                    if marker.exists():
+                                        break
+                                    time.sleep(0.1)
+                                time.sleep(0.3)
+                                script.send_signal(signal.SIGINT)
+                                try:
+                                    script.wait(20)
+                                except subprocess.TimeoutExpired:
+                                    script.kill()
+                                left = subprocess.run(["pgrep", "-f", f"sleep ({nap}|{nap + 1000})$"], capture_output=True, text=True).stdout.split()
+                                for pid in left:
+                                    os.kill(int(pid), signal.SIGKILL)
+                                if script.returncode is None or script.returncode < 0 or left:
+                                    raise ValueError(f"an INT to board-checks.sh must stop the script and its suites: exit {script.returncode}, suites left {left}")
                         issues, tip, wt = make_cr("nf-silent", "silent.txt", "x\n")
                         fake = Fake(issues)
                         fake.settings["custom.board.checks"] = "echo oops; false"
@@ -15437,6 +15539,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     loader = importlib.machinery.SourceFileLoader("board_rules", str(root / "bin" / "board"))
     board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(board)
+    os.environ["XDG_STATE_HOME"] = str(tmp_path / "board-limits")  # the slots need a writable state dir; own_process restores it
     model = (root / "docs" / "board" / "model.md").read_text(encoding="utf-8")
     rule_text = model[model.index("| Row (data) | Cell |"):model.index("### Gaps")]
     verb_text = model[model.index("| Verb | Input form | Kinds | Cells |"):model.index("`command start` is `settle_landed`")]

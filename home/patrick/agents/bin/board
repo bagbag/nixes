@@ -307,6 +307,46 @@ def server_holding(beads: Path) -> tuple[int, str] | None:
     return (int(pid), port) if 'sql-server' in args else None
 
 
+CHECK_SLOTS = 2  # concurrent project-check runs, machine-wide
+BD_SLOTS = os.cpu_count() or 1  # concurrent bd calls, machine-wide
+
+
+@contextlib.contextmanager
+def slot(name: str, count: int, label: str | None = None) -> Iterator[None]:
+    """One of `count` machine-wide slots: an flock on a file under the agents state dir, which the kernel frees when its holder dies.
+    A waiter with a label says once who holds the slots (each holder writes its label and pid into its file)."""
+    folder = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local' / 'state') / 'agents' / 'limits'
+    folder.mkdir(parents=True, exist_ok=True)
+    files = [(folder / f'{name}.{i}').open('a+') for i in range(count)]
+    try:
+        told = False
+        while True:
+            for file in files:
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue
+                if label:
+                    file.seek(0)
+                    file.truncate()
+                    file.write(f'{label} (pid {os.getpid()})')
+                    file.flush()
+                try:
+                    yield
+                finally:
+                    if label:
+                        file.truncate(0)
+                return
+            if label and not told:
+                held = [text for file in files if (text := Path(file.name).read_text(encoding='utf-8').strip())]
+                print(f"board: waiting for a {name} slot ({count} run at once); held by {', '.join(held) or 'unknown'}", file=sys.stderr)
+                told = True
+            time.sleep(0.05)
+    finally:
+        for file in files:
+            file.close()
+
+
 BD_GLOBALS: list[str] = []  # bd's global flags (-C, --actor, --db …) of the `board bd` call being run, for the reads and writes it makes
 
 
@@ -317,7 +357,8 @@ def bd(*args: str, stdin: str | None = None, server: bool = True, verb: str | No
         ensure_server()
     verb = verb or (args[0] if args else '')
     for retry in range(1, WRITE_RETRIES + 2):
-        result = subprocess.run(['bd', *BD_GLOBALS, *args], input=stdin, capture_output=True, text=True, env=bd_env())
+        with slot('bd', BD_SLOTS):
+            result = subprocess.run(['bd', *BD_GLOBALS, *args], input=stdin, capture_output=True, text=True, env=bd_env())
         if result.returncode == 0 or retry > WRITE_RETRIES:
             return result
         if not transaction:
@@ -991,11 +1032,12 @@ class Shared:
         """{'unsent': a write or commit has not reached the remote, 'conflicts': live conflict rows}; None when the
         server does not answer. A commit a failed sync left behind counts: the working set alone would strand it."""
         ensure_server(self.root)
-        result = subprocess.run(['bd', 'sql', '--json',
-                                 "select (select count(*) from dolt_status) dirty, (select count(*) from dolt_conflicts) conflicts, "
-                                 "(select hash from dolt_branches where name = active_branch()) local, "
-                                 f"(select hash from dolt_remote_branches where name = concat('remotes/{self.remote}/', active_branch())) remote"],
-                                cwd=self.root, capture_output=True, text=True, env=bd_env())
+        with slot('bd', BD_SLOTS):
+            result = subprocess.run(['bd', 'sql', '--json',
+                                     "select (select count(*) from dolt_status) dirty, (select count(*) from dolt_conflicts) conflicts, "
+                                     "(select hash from dolt_branches where name = active_branch()) local, "
+                                     f"(select hash from dolt_remote_branches where name = concat('remotes/{self.remote}/', active_branch())) remote"],
+                                    cwd=self.root, capture_output=True, text=True, env=bd_env())
         try:
             row = json.loads(result.stdout)[0]
         except (ValueError, IndexError, KeyError, TypeError):
@@ -1095,8 +1137,9 @@ class Shared:
     def check_moved(self) -> None:
         """After each pull: whether the board brought a moved note (board relocate). A failed read keeps what was known."""
         ensure_server(self.root)
-        result = subprocess.run(['bd', 'sql', '--json', f"select value from config where `key` = '{MOVED}'"], cwd=self.root,
-                                capture_output=True, text=True, env=bd_env())
+        with slot('bd', BD_SLOTS):
+            result = subprocess.run(['bd', 'sql', '--json', f"select value from config where `key` = '{MOVED}'"], cwd=self.root,
+                                    capture_output=True, text=True, env=bd_env())
         try:
             rows = json.loads(result.stdout)
         except ValueError:
@@ -1110,11 +1153,13 @@ class Shared:
 
     def sync_once(self) -> bool:
         """One commit and sync. True when the wait may go on trying (it succeeded, or the failure is transient)."""
-        subprocess.run(['bd', 'dolt', 'commit', '-m', f"sync {person() or socket.gethostname()}"], cwd=self.root,
-                       capture_output=True, env=bd_env())
+        with slot('bd', BD_SLOTS):
+            subprocess.run(['bd', 'dolt', 'commit', '-m', f"sync {person() or socket.gethostname()}"], cwd=self.root,
+                           capture_output=True, env=bd_env())
         try:
-            result = subprocess.run(['bd', 'sync', '--remote', self.remote], cwd=self.root, capture_output=True, text=True,
-                                    timeout=SYNC_TIMEOUT, env=bd_env())
+            with slot('bd', BD_SLOTS):
+                result = subprocess.run(['bd', 'sync', '--remote', self.remote], cwd=self.root, capture_output=True, text=True,
+                                        timeout=SYNC_TIMEOUT, env=bd_env())
         except subprocess.TimeoutExpired:
             self.failed(f'a sync ran over {SYNC_TIMEOUT} s', 'stuck')
             return False
@@ -4560,7 +4605,7 @@ def run_shell(cwd: Path, command: str) -> tuple[int, str]:
 
 def run_check(cwd: Path, command: str) -> tuple[int, str, str]:
     """The project check's exit status, its stdout (where the failure lines go, q241) and stdout plus stderr for display."""
-    result = subprocess.run(['/bin/sh', '-c', command], cwd=cwd, capture_output=True, text=True)
+    result = subprocess.run(['nice', '-n', '10', '/bin/sh', '-c', command], cwd=cwd, capture_output=True, text=True)
     return result.returncode, result.stdout, result.stdout + result.stderr
 
 
@@ -4619,20 +4664,23 @@ def base_failures(board: Board, cr: dict, main: Path, base_tip: str) -> dict[tup
 
 
 def check_verdict(board: Board, cr: dict, main: Path, wt: Path, base_tip: str) -> tuple[bool, str, dict | None]:
-    """Runs the project check at the tip; passes when no (file, code) failure count rises from the base to the tip (q241)."""
-    code, stdout, full = run_check(wt, board_setting(board, 'checks'))
-    at_tip = failure_counts(stdout)
-    # Exit status contract: 0 = ran, the `file code` lines on stdout are the failures; 1 = ran with failures, at least one such
-    # line; anything else, or 1 with no line, is a broken check and fails closed.
-    if code not in (0, 1) or (code == 1 and not at_tip):
-        return False, f'check broken (exit {code}' + (', no failure line on stdout' if code == 1 else '') + f'):\n{tail(full)}', None
-    if not at_tip:
-        return True, '', None  # no comparison ran
-    base = base_failures(board, cr, main, base_tip)
-    rises = [(f, c) for (f, c), n in sorted(at_tip.items()) if n > base.get((f, c), 0)]
-    text = '\n'.join(f'{f} {c}: {base.get((f, c), 0)} -> {at_tip[(f, c)]}' for f, c in rises)
-    return not rises, ('new failures:\n' + text) if rises else '', \
-        {'new': [f'{f} {c}' for f, c in rises], 'base': sum(base.values()), 'tip': sum(at_tip.values())}
+    """Runs the project check at the tip; passes when no (file, code) failure count rises from the base to the tip (q241).
+    The tip check and its base check run as one unit under one of CHECK_SLOTS machine-wide slots (the base check takes no second one, so
+    the units cannot deadlock each other)."""
+    with slot('check', CHECK_SLOTS, cr['id']):
+        code, stdout, full = run_check(wt, board_setting(board, 'checks'))
+        at_tip = failure_counts(stdout)
+        # Exit status contract: 0 = ran, the `file code` lines on stdout are the failures; 1 = ran with failures, at least one such
+        # line; anything else, or 1 with no line, is a broken check and fails closed.
+        if code not in (0, 1) or (code == 1 and not at_tip):
+            return False, f'check broken (exit {code}' + (', no failure line on stdout' if code == 1 else '') + f'):\n{tail(full)}', None
+        if not at_tip:
+            return True, '', None  # no comparison ran
+        base = base_failures(board, cr, main, base_tip)
+        rises = [(f, c) for (f, c), n in sorted(at_tip.items()) if n > base.get((f, c), 0)]
+        text = '\n'.join(f'{f} {c}: {base.get((f, c), 0)} -> {at_tip[(f, c)]}' for f, c in rises)
+        return not rises, ('new failures:\n' + text) if rises else '', \
+            {'new': [f'{f} {c}' for f, c in rises], 'base': sum(base.values()), 'tip': sum(at_tip.values())}
 
 
 def check_pair(cr: dict) -> dict | None:
@@ -6656,7 +6704,7 @@ def run_bd(argv: list[str], flags: set[str], command: str, rest: list[str], read
     transaction (`--graph <file>` or `--graph=<file>`, before any `--`): the 1213 error and, on a shared board, the sync's foreign-key error;
     any other write is tried once and reported."""
     if sys.stdin.isatty() or flags & {'--watch', '-w'}:
-        return subprocess.run(['bd', *argv], env=bd_env()).returncode
+        return subprocess.run(['bd', *argv], env=bd_env()).returncode  # no slot: a prompt or --watch may hold it indefinitely
     reads_stdin = argv[:1] == ['batch'] or any(arg in ('-', '--stdin') or arg.endswith('=-') for arg in argv)
     result = bd(*argv, stdin=sys.stdin.read() if reads_stdin else None, server=command not in BD_NO_DATABASE, verb=command,
              transaction=command == 'create' and graph_create(rest))
