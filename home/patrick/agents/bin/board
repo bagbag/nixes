@@ -315,7 +315,8 @@ BD_SLOTS = os.cpu_count() or 1  # concurrent bd calls, machine-wide
 @contextlib.contextmanager
 def slot(name: str, count: int, label: str | None = None, weight: int = 1) -> Iterator[None]:
     """`weight` of `count` machine-wide units: flocks on files under the agents state dir, which the kernel frees when their holder dies.
-    The units are taken together, one claimant at a time (the gate file), so two weighted runs never each hold part of what the other needs.
+    One claimant at a time takes units: the gate file's holder keeps the units it has found free while it waits for the rest, and a later claimant
+    waits for the gate, so a waiting full check is not passed by a stream of small runs.
     A waiter with a label says once who holds the units (each holder writes its label and pid into its files)."""
     folder = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local' / 'state') / 'agents' / 'limits'
     folder.mkdir(parents=True, exist_ok=True)
@@ -325,22 +326,23 @@ def slot(name: str, count: int, label: str | None = None, weight: int = 1) -> It
     try:
         told = False
         while True:
-            fcntl.flock(gate, fcntl.LOCK_EX)
-            for file in files:
-                try:
-                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
-                    continue
-                taken.append(file)
-                if len(taken) == weight:
-                    break
+            try:
+                fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                pass
             else:
-                for file in taken:
-                    fcntl.flock(file, fcntl.LOCK_UN)
-                taken.clear()
-            fcntl.flock(gate, fcntl.LOCK_UN)
-            if taken:
-                break
+                for file in files:
+                    if len(taken) == weight:
+                        break
+                    if file not in taken:
+                        try:
+                            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except OSError:
+                            continue
+                        taken.append(file)
+                if len(taken) == weight:
+                    fcntl.flock(gate, fcntl.LOCK_UN)
+                    break
             if label and not told:
                 held = list(dict.fromkeys(text for file in files if (text := Path(file.name).read_text(encoding='utf-8').strip())))
                 print(f"board: waiting for {weight} of {count} {name} units; held by {', '.join(held) or 'unknown'}", file=sys.stderr)

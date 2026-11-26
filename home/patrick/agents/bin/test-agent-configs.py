@@ -15534,6 +15534,27 @@ def test_board_test_pool(root: Path, board_env) -> None:
                                ([2, 1], 2, True), ([2, 1, 1], 2, False)):
         if admitted(held, weight) != fits:
             raise ValueError(f"a pool of {board.POOL_UNITS} with holders {held}: a run of {weight} must {'start' if fits else 'wait'}")
+    # A waiting check is not passed by later runs: with 4 units held, it keeps the gate and the free unit, a 1-unit claimant waits, and the check enters first.
+    order = []
+
+    def claim(label: str, weight: int):
+        with board.slot("test", board.POOL_UNITS, None, weight):
+            order.append(label)
+
+    with contextlib.ExitStack() as keep, contextlib.ExitStack() as leaving:
+        keep.enter_context(board.slot("test", board.POOL_UNITS, "keep", 2))
+        leaving.enter_context(board.slot("test", board.POOL_UNITS, "leaving", 2))
+        waiting = [threading.Thread(target=claim, args=(label, weight), daemon=True) for label, weight in (("check", 2), ("run", 1))]
+        waiting[0].start()
+        time.sleep(0.3)
+        waiting[1].start()
+        time.sleep(0.5)
+        if order:
+            raise ValueError(f"a run must wait behind a waiting check even with a unit free: {order}")
+        leaving.close()
+        [t.join(10) for t in waiting]
+    if order != ["check", "run"]:
+        raise ValueError(f"the waiting check must get in before the later run: {order}")
     if (board.POOL_UNITS, board.CHECK_UNITS, board.RUN_UNITS) != (5, 2, 1):
         raise ValueError("the pool is 5 units, a check 2, a run 1")
     killer = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfiles = [open(f'{sys.argv[1]}/test.{i}', 'a+') for i in range(5)]\n"
