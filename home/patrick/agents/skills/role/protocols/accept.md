@@ -71,7 +71,7 @@ members.
 
 The user reviews a CR in its own worktree on its own branch.
 `agents board review open <cr>` opens it at the recorded tip. The user's edits are their
-commits after the opened tip plus uncommitted changes. Before Accept or
+commits after the opened tip plus uncommitted changes (tracked and new files, not ignored ones; ignored files are not recorded). Opening a review already open changes nothing it holds, uncommitted changes included. Before Accept or
 Return, use `agents board cr edits` to commit the uncommitted changes as the user's
 and record all of their edits. `agents board show <cr>` names whether it is open for review
 and whether the user edited it.
