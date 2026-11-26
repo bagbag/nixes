@@ -2282,26 +2282,39 @@ def test_shared_board(root: Path) -> None:
                 expect((board.authority_refusal(issue, row.who, command, actor, board.Board([])) is None) == (actor != "auto0001"), f"{actor} on {command} of a {group}")
 
     # The retry: a sync's error on a shared board and a lost concurrent write on any, counted on stderr; never a stopped merge.
-    def attempts(message, is_shared, code=1, verb="create", stdout="", ids=("t-a",)):  # message: stderr of the failed call; stdout likewise
+    def attempts(message, is_shared, code=1, verb="create", stdout="", call=None):  # message: stderr of the failed call; stdout likewise; call: a board function run for real
         calls, errors = [], io.StringIO()
 
         def fake_run(command, **kwargs):
             calls.append(command)
             first = len(calls) == 1
-            return subprocess.CompletedProcess(command, code if first else 0, stdout if first else "", message)
+            return subprocess.CompletedProcess(command, code if first else 0, stdout if first else "", message if first else "{}")
 
         with patch.object(board.subprocess, "run", fake_run), patch.object(board, "ensure_server", lambda *a: None), \
                 patch.object(board, "bd_env", lambda: {}), patch.object(board.time, "sleep", lambda s: None), \
                 patch.object(board, "shared", SimpleNamespace() if is_shared else None), contextlib.redirect_stderr(errors):
-            board.bd(*((verb, "--graph", "plan.json") if verb == "create" else (verb, *ids)))
+            try:
+                (call or (lambda: board.bd(*((verb, "--graph", "plan.json") if verb == "create" else (verb,)), transaction=verb == "create")))()
+            except board.BoardError:  # a caller that does not retry raises the failed call
+                pass
         return len(calls), errors.getvalue()
 
     count, said = attempts("Error: foreign key conflicts on commit", True)
     expect(count == 2 and "retry 1 of 4" in said, "the write retry", (count, said))
     expect(attempts("Error: Merge conflict detected", True)[0] == 1, "a stopped merge is not retried")
     expect(attempts("Error: foreign key conflicts", False)[0] == 1, "an unshared board does not retry a sync's error")
-    expect(attempts("Error: foreign key conflicts", True, verb="update")[0] == 2, "a single-id write is retried on the sync's error")
-    expect(attempts("Error: foreign key conflicts", True, verb="update", ids=("t-a", "t-b"))[0] == 1, "a multi-id write commits per id and is tried once")
+    sync = "Error: foreign key conflicts"
+    flat = board.Board([{"id": i, "status": "open", "issue_type": "task"} for i in ("my--team-abc", "my--team-def")])
+    expect(attempts(sync, True, call=lambda: board.bd("update", "t-a"))[0] == 1, "a call that does not say it is one transaction is tried once")
+    expect(attempts(sync, True, call=lambda: board.bd("--json", "update", "t-a", "t-b", verb="update"))[0] == 1, "the raw passthrough never replays")
+    expect(attempts(sync, True, call=lambda: board.write_fields(flat, ["my--team-abc"], ["--title", "t"]))[0] == 2, "a single-subject update is retried")
+    expect(attempts(sync, True, call=lambda: board.write_fields(flat, ["my--team-abc", "my--team-def"], ["--title", "t"]))[0] == 1, "a multi-id update (any id shape) is tried once")
+    with patch.object(board, "known_items", lambda *a: None), patch.object(board, "edge_rules", lambda *a, **k: None):
+        expect(attempts(sync, True, call=lambda: board.create_gate(flat, "my--team-abc", "why", None))[0] == 1, "a gate create (row, then its wait) is tried once")
+    with patch.object(board, "edge_rules", lambda *a, **k: ([("my--team-abc", "my--team-xyz", "parent-child")], [])):
+        expect(attempts(sync, True, call=lambda: board.write_edges(flat, "move", "m", links=[("my--team-abc", "my--team-xyz", "parent-child")]))[0] == 2, "a single reparent is retried")
+    with patch.object(board, "edge_rules", lambda *a, **k: ([("my--team-abc", "my--team-def", "blocks")], [])):
+        expect(attempts(sync, True, call=lambda: board.write_edges(flat, "wait", "m", links=[("my--team-abc", "my--team-def", "blocks")]))[0] == 2, "a dependency batch is retried")
     expect(attempts("Error: other failure", True, stdout="issue text: foreign key conflicts")[0] == 1, "the sync's marker in issue text on stdout is not retried")
     count, said = attempts("Error 1213 (40001): serialization failure", False)
     expect(count == 2 and "retry 1 of 4" in said and "Error 1213" in said, "a lost concurrent write of a create is retried on an unshared board too", (count, said))

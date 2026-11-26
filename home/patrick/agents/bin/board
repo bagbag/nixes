@@ -121,11 +121,12 @@ WRITE_RETRIES = 4
 # bd raises this on a write that meets a sync's merge. Retire the retry when a bd release stops raising it: rerun the soak (bin/test-shared-board.py --upgrade).
 # On a bd upgrade recheck beads issues 4796 and 7839 and PR 7849.
 # `Merge conflict detected` is a different error, a stopped merge, and never retried.
-# Only a call that replays safely as a whole is retried: bd 1.3.4 `update` (and its kin) with several ids commits per id (cmd/update.go, one
-# transaction per id, a failing id `continue`s), so a replay would write the ids that already committed again (an appended note twice). A call
-# with at most one id (create --graph has none) is one transaction. The marker is matched on bd's message, not on issue text in stdout.
+# Only a call that replays safely as a whole is retried, and only its caller knows that: bd() replays on this error when the caller passes
+# `transaction=True`, saying the call is one transaction (create --graph, a `bd batch`, an update of one id). Not one that commits in steps:
+# bd 1.3.4 `update` with several ids commits per id (cmd/update.go, a failing id `continue`s), `gate create` writes the gate and then its wait in
+# two transactions, a plain `create` has steps after its commit, and the raw passthrough cannot tell; a replay would repeat what committed
+# (an appended note twice, a second gate). The marker is matched on bd's message, not on issue text in stdout.
 WRITE_RETRY_ERROR = 'foreign key conflicts'
-ISSUE_ID = re.compile(r'[A-Za-z][\w]*(?:-[a-z0-9]+)+(?:\.\d+)*')  # ids counted by shape: any id-like argument counts, so a doubt means no retry
 # bd's `create --graph` (board's one create path, create_plan) loses a race on the events journal's one counter row (bd_events_seq) to a parallel
 # writer, on any board: it fails at its single sql commit ("graph create: sql commit"), which Dolt rolls back, so nothing of the call was written
 # and it reruns safely. No other write is replayed: bd 1.3.4 `update` with several ids commits per id, and a plain `create` has steps after its
@@ -309,8 +310,9 @@ def server_holding(beads: Path) -> tuple[int, str] | None:
 BD_GLOBALS: list[str] = []  # bd's global flags (-C, --actor, --db …) of the `board bd` call being run, for the reads and writes it makes
 
 
-def bd(*args: str, stdin: str | None = None, server: bool = True, verb: str | None = None) -> subprocess.CompletedProcess:
-    """bd with `args`, retrying the write errors above; `verb` is bd's command when global flags precede it (the raw passthrough)."""
+def bd(*args: str, stdin: str | None = None, server: bool = True, verb: str | None = None, transaction: bool = False) -> subprocess.CompletedProcess:
+    """bd with `args`, retrying the write errors above; `verb` is bd's command when global flags precede it (the raw passthrough); `transaction`: the
+    caller says this call is one transaction, so a sync's error rolled all of it back and it may replay."""
     if server:
         ensure_server()
     verb = verb or (args[0] if args else '')
@@ -320,7 +322,7 @@ def bd(*args: str, stdin: str | None = None, server: bool = True, verb: str | No
             return result
         # any board; bd's --json errors arrive on stdout, an issue's text there is no error
         concurrent = verb == 'create' and '--graph' in args and SERIALIZATION_ERROR in bd_message(result)
-        if not (concurrent or shared is not None and WRITE_RETRY_ERROR in bd_message(result) and sum(bool(ISSUE_ID.fullmatch(arg)) for arg in args) <= 1):
+        if not (concurrent or transaction and shared is not None and WRITE_RETRY_ERROR in bd_message(result)):
             return result
         if concurrent:
             print(f'board: bd {verb} met a concurrent write ({SERIALIZATION_ERROR}); retry {retry} of {WRITE_RETRIES}', file=sys.stderr)
@@ -344,8 +346,8 @@ def bd_message(result: subprocess.CompletedProcess) -> str:
     return text
 
 
-def bd_checked(*args: str, stdin: str | None = None) -> str:
-    result = bd(*args, stdin=stdin)
+def bd_checked(*args: str, stdin: str | None = None, transaction: bool = False) -> str:
+    result = bd(*args, stdin=stdin, transaction=transaction)
     if result.returncode != 0:
         raise fault(f"`bd {' '.join(args)}` failed: {bd_message(result)}")
     return result.stdout
@@ -672,7 +674,7 @@ def write_fields(board: 'Board', ids: list[str], flags: list[str], command: str 
     field_values(board, ids, pairs, command, who)
     if not write:
         return
-    bd_checked('update', *ids, *flags, '--json')  # the flags as given: each one passed field_pairs
+    bd_checked('update', *ids, *flags, '--json', transaction=len(ids) == 1)  # the flags as given: each one passed field_pairs
 
 
 CLOSE_REASON_MIN = 20  # bd refuses a shorter close reason
@@ -797,21 +799,21 @@ def move(issue: dict, command: str, *, to: str | None = None, actor: str | None 
         # closer expects a holder that is gone, and its guard fails. A closer who already holds it changes nothing by taking, so it releases first and retakes.
         closer, original = bd_actor(), current
         if current == closer:  # between this release and the retake another session could claim it: the retake then fails as changed meanwhile, and the holder is put back below
-            released = bd('update', issue['id'], '--assignee', '', '--if-assignee', closer, '--if-status', issue['status'], '--json')
+            released = bd('update', issue['id'], '--assignee', '', '--if-assignee', closer, '--if-status', issue['status'], '--json', transaction=True)
             if released.returncode != 0:
                 return refused(fault(f"{issue['id']}: {command} refused, it changed meanwhile: {bd_message(released)}" if released.returncode == 13
                                       else f"{issue['id']}: {command} failed: {bd_message(released)}"))
             current = ''
-        guard = bd('update', issue['id'], '--assignee', closer, '--if-assignee', current, '--if-status', issue['status'], *meta_args, '--json')
+        guard = bd('update', issue['id'], '--assignee', closer, '--if-assignee', current, '--if-status', issue['status'], *meta_args, '--json', transaction=True)
         if guard.returncode != 0:
             if original == closer:
-                bd('update', issue['id'], '--assignee', original, '--if-assignee', '', '--if-status', issue['status'], '--json')  # the release stands only if the retake won
+                bd('update', issue['id'], '--assignee', original, '--if-assignee', '', '--if-status', issue['status'], '--json', transaction=True)  # the release stands only if the retake won
             return refused(fault(f"{issue['id']}: {command} refused, it changed meanwhile: {bd_message(guard)}" if guard.returncode == 13
                                   else f"{issue['id']}: {command} failed: {bd_message(guard)}"))
         result = bd('supersede', issue['id'], '--with', reason or '') if via == 'supersede' else bd('close', issue['id'], '--reason', reason or '', '--force')
         if result.returncode != 0:  # bd refused the close: the record stays open, so the guard's writes are undone: the holder and the metadata it set are put back
             undo = [arg for key in (fields or {}) for arg in (('--set-metadata', f'{key}={meta(issue)[key]}') if key in meta(issue) else ('--unset-metadata', key))]
-            bd('update', issue['id'], '--assignee', original, '--if-assignee', closer, '--if-status', issue['status'], *undo, '--json')
+            bd('update', issue['id'], '--assignee', original, '--if-assignee', closer, '--if-status', issue['status'], *undo, '--json', transaction=True)
         holder_after = closer
     elif target == 'closed':
         if via != 'supersede' and len(reason or '') < CLOSE_REASON_MIN:
@@ -819,7 +821,7 @@ def move(issue: dict, command: str, *, to: str | None = None, actor: str | None 
         # One compare-and-set writes the status, the outcome and the holder (the closer takes a record another actor holds, which bd's close of it requires),
         # and bd validates the close in it (open children, blockers). `bd close` or `bd supersede` then only records the reason.
         holder_closing = current if not current or current == bd_actor() else bd_actor()
-        written = bd('update', issue['id'], '--status', 'closed', '--assignee', holder_closing, '--if-assignee', current, '--if-status', issue['status'], *meta_args, '--json')
+        written = bd('update', issue['id'], '--status', 'closed', '--assignee', holder_closing, '--if-assignee', current, '--if-status', issue['status'], *meta_args, '--json', transaction=True)
         if written.returncode != 0:
             return refused(fault(f"{issue['id']}: {command} refused, it changed meanwhile: {bd_message(written)}" if written.returncode == 13
                                   else f"{issue['id']}: {command} failed: {bd_message(written)}"))
@@ -828,7 +830,7 @@ def move(issue: dict, command: str, *, to: str | None = None, actor: str | None 
     else:
         result = bd('update', issue['id'], *(['--status', target] if row.to != '=' else []),
                     *(['--assignee', holder_after] if holder_after != current or row.holds == '-' else []),
-                    '--if-assignee', current, '--if-status', issue['status'], *meta_args, '--json')
+                    '--if-assignee', current, '--if-status', issue['status'], *meta_args, '--json', transaction=True)
     if check and result.returncode != 0:
         raise fault(f"{issue['id']}: {command} failed: {bd_message(result)}")
     if result.returncode == 0:
@@ -4312,7 +4314,7 @@ def put_meta(issue: dict, **fields) -> None:
             flags += ['--set-metadata', f'{key}={value}']
             issue['metadata'][key] = str(value)
     if flags:
-        bd_checked('update', issue['id'], *flags, '--json')
+        bd_checked('update', issue['id'], *flags, '--json', transaction=True)
 
 
 def stamp() -> str:
@@ -7056,14 +7058,14 @@ def write_edges(board: Board, verb: str, message: str, links: list[Edge] = (), r
     adds, _ = edge_rules(board, list(links), verb, removes=list(removes), actor=actor)
     lines = [f'dep remove {source} {target}' for source, target, _ in removes] + [f'dep add {a} {b} {kind}' for a, b, kind in adds if kind != 'parent-child']
     if lines:
-        bd_checked('batch', '-m', message, '--json', stdin='\n'.join(lines) + '\n')
+        bd_checked('batch', '-m', message, '--json', stdin='\n'.join(lines) + '\n', transaction=True)
     for target in dict.fromkeys(b for _, b, kind in adds if kind == 'parent-child'):
         moving = [a for a, b, kind in adds if kind == 'parent-child' and b == target]
         cleared = [a for a in moving if is_no_commit(board.by_id[a]) and not board.is_cr(a)]
         if rest := [a for a in moving if a not in cleared]:
-            bd_checked('update', *rest, '--parent', target, '--json')
+            bd_checked('update', *rest, '--parent', target, '--json', transaction=len(rest) == 1)
         if cleared:
-            bd_checked('update', *cleared, '--parent', target, '--unset-metadata', NO_COMMIT, '--json')
+            bd_checked('update', *cleared, '--parent', target, '--unset-metadata', NO_COMMIT, '--json', transaction=len(cleared) == 1)
     return adds
 
 
@@ -7228,7 +7230,7 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
     with tempfile.NamedTemporaryFile('w', suffix='.json', encoding='utf-8', delete=False) as handle:
         json.dump(plan, handle)
     atexit.register(os.unlink, handle.name)
-    result = bd('create', '--graph', handle.name, '--json')
+    result = bd('create', '--graph', handle.name, '--json', transaction=True)
     if result.returncode != 0:
         raise fault(f'`bd create` failed: {bd_message(result)}')
     try:
@@ -7780,7 +7782,7 @@ def undefer_command(args) -> int:
 
 
 def create_gate(board: Board, blocks: str, reason: str, title: str | None) -> str:
-    """bd's gate create, which writes the gate and the wait on `blocks` together: that wait meets edge_rules first (the hold rule on a CR's item);
+    """bd's gate create, which writes the gate and then the wait on `blocks` in two transactions (so never replayed): that wait meets edge_rules first (the hold rule on a CR's item);
     bd's output."""
     known_items(board, [blocks])
     edge_rules(board, [(blocks, 'gate', WAIT_LINK)], 'wait', {'gate': 'gate'})
