@@ -2282,7 +2282,7 @@ def test_shared_board(root: Path) -> None:
                 expect((board.authority_refusal(issue, row.who, command, actor, board.Board([])) is None) == (actor != "auto0001"), f"{actor} on {command} of a {group}")
 
     # The retry: a sync's error on a shared board and a lost concurrent write on any, counted on stderr; never a stopped merge.
-    def attempts(message, is_shared, code=1, verb="create", stdout=""):  # message: stderr of the failed call; stdout likewise
+    def attempts(message, is_shared, code=1, verb="create", stdout="", ids=("t-a",)):  # message: stderr of the failed call; stdout likewise
         calls, errors = [], io.StringIO()
 
         def fake_run(command, **kwargs):
@@ -2293,13 +2293,16 @@ def test_shared_board(root: Path) -> None:
         with patch.object(board.subprocess, "run", fake_run), patch.object(board, "ensure_server", lambda *a: None), \
                 patch.object(board, "bd_env", lambda: {}), patch.object(board.time, "sleep", lambda s: None), \
                 patch.object(board, "shared", SimpleNamespace() if is_shared else None), contextlib.redirect_stderr(errors):
-            board.bd(*((verb, "--graph", "plan.json") if verb == "create" else (verb, "t")))
+            board.bd(*((verb, "--graph", "plan.json") if verb == "create" else (verb, *ids)))
         return len(calls), errors.getvalue()
 
     count, said = attempts("Error: foreign key conflicts on commit", True)
     expect(count == 2 and "retry 1 of 4" in said, "the write retry", (count, said))
     expect(attempts("Error: Merge conflict detected", True)[0] == 1, "a stopped merge is not retried")
     expect(attempts("Error: foreign key conflicts", False)[0] == 1, "an unshared board does not retry a sync's error")
+    expect(attempts("Error: foreign key conflicts", True, verb="update")[0] == 2, "a single-id write is retried on the sync's error")
+    expect(attempts("Error: foreign key conflicts", True, verb="update", ids=("t-a", "t-b"))[0] == 1, "a multi-id write commits per id and is tried once")
+    expect(attempts("Error: other failure", True, stdout="issue text: foreign key conflicts")[0] == 1, "the sync's marker in issue text on stdout is not retried")
     count, said = attempts("Error 1213 (40001): serialization failure", False)
     expect(count == 2 and "retry 1 of 4" in said and "Error 1213" in said, "a lost concurrent write of a create is retried on an unshared board too", (count, said))
     expect(attempts("Error 1213 (40001): serialization failure", False, verb="update")[0] == 1, "a non-create write failing with 1213 is not replayed")
