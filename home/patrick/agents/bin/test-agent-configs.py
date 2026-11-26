@@ -714,6 +714,10 @@ def test_session_registry(root: Path) -> None:
                 != (["plan", "review"], "codex"):
             raise ValueError("session did not store the Codex agent's pulls in canonical order")
 
+        # A trailing comma in --pulls is accepted, as the shell parser read it.
+        run("activate", "agent", "--pulls", "plan,", env={**env, **as_session(other)}).check_returncode()
+        if json.loads(run("show", other, env=env).stdout)["pulls"] != ["plan"]:
+            raise ValueError("--pulls with a trailing comma must store the named pulls")
         # --pulls sets any role's pulls.
         for role, given, stored in (("lead", "implement,plan", ["plan", "implement"]), ("solo", "review", ["review"]), ("autopilot", "implement,review", ["implement", "review"])):
             run("activate", role, "--pulls", given, env={**env, **as_session(other)}).check_returncode()
@@ -779,7 +783,7 @@ def test_session_registry(root: Path) -> None:
         if sorted(entry["actor"] for entry in listed) != sorted([SESSION_ACTOR, other[-8:]]):
             raise ValueError(f"session list: {listed}")
 
-    # list is one jq over all registrations: each line must equal what `show` (one registration, entry_json) prints, whatever the
+    # list reads every registration in one pass: each line must equal what `show` (one registration) prints, whatever the
     # number of files, a state dir with spaces, activity files and worker markers; an unparseable file is skipped alone.
     with tempfile.TemporaryDirectory() as raw_state:
         state_dir = str(Path(raw_state) / "state dir")
@@ -952,6 +956,16 @@ def test_session_registry(root: Path) -> None:
         under_claude("alive")
         if "ended_workers" in json.loads(entry_file.read_text(encoding="utf-8")):
             raise ValueError("alive kept the legacy ended_workers field")
+        # A corrupt registration is refused by alive and set-workers, and left as it is.
+        good = entry_file.read_text(encoding="utf-8")
+        for corrupt in ('{"session": "abc', "[1]"):
+            entry_file.write_text(corrupt, encoding="utf-8")
+            for command in (("alive",), ("set-workers", SESSION, "--workers", "4")):
+                refused = run(*command, env={**env, **as_session(SESSION)})
+                if refused.returncode != 2 or not refused.stderr.startswith("session: unreadable registration") \
+                        or "Traceback" in refused.stderr or entry_file.read_text(encoding="utf-8") != corrupt:
+                    raise ValueError(f"{command[0]} must refuse a corrupt registration and leave it: {corrupt!r} {refused!r}")
+        entry_file.write_text(good, encoding="utf-8")
         under_claude("activate", "lead", tool="codex")
         shown = shown_entry()
         if shown["pid"] is not None or shown["pid_started"] is not None:
@@ -10206,6 +10220,20 @@ def test_session_prune(root: Path) -> None:
         waiting.communicate(timeout=HANG_GUARD)
         if not held or waiting.returncode != 0 or json.loads(Path(state, "aaaa0000-live0005.json").read_text(encoding="utf-8")).get("worker_cap") != 3:
             raise ValueError("a registration write must wait for a live holder's lock and then go through")
+        # activate without --pulls keeps the stored pulls it reads under the lock: a writer's change made while it waited stays.
+        register("cccc0000-pull0020", recent, None, None)
+        pulls_file = Path(state, "cccc0000-pull0020.json")
+        pulls_file.write_text(json.dumps({**json.loads(pulls_file.read_text(encoding="utf-8")), "pulls": ["plan"]}), encoding="utf-8")
+        holder = hold(2)
+        waiting = subprocess.Popen([str(registry), "activate", "solo"], env={**env, "CLAUDE_CODE_SESSION_ID": "cccc0000-pull0020"},
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(0.6)
+        pulls_file.write_text(json.dumps({**json.loads(pulls_file.read_text(encoding="utf-8")), "pulls": ["review"]}), encoding="utf-8")
+        waiting.communicate(timeout=20)
+        holder.wait()
+        if waiting.returncode != 0 or json.loads(pulls_file.read_text(encoding="utf-8"))["pulls"] != ["review"]:
+            raise ValueError("activate must keep the pulls a writer saved while it waited for the lock")
+        pulls_file.unlink()
         # An activity write does not wait for the lock; neither does list.
         holder = hold(60)  # held past the registry's own 10 s lock wait, so a command that waited for it fails instead of passing late
         quick = subprocess.run([str(registry), "session-active"], env=env, capture_output=True, text=True, timeout=HANG_GUARD)
@@ -10742,6 +10770,20 @@ def test_state_dir_per_environment(root: Path) -> None:
             status(first, "0000-lead0001")
             status(second, "0000-solo0002")
             status(first, "0000-lead0001")
+        # A relative state dir is the call's: it is resolved against the call's directory, not the process's.
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            for folder, role in ((one, "lead"), (two, "solo")):
+                subprocess.run([str(root / "bin" / "session"), "activate", role], check=True, cwd=folder,
+                               env={**os.environ, **session_env("sessions"), **as_session("0000-rel00001")})
+            for folder, role in ((one, "lead"), (two, "solo")):
+                call = engine.base.Call({**os.environ, **session_env("sessions")}, Path(folder), io.StringIO(""))
+                token = engine.base._call.set(call)
+                try:
+                    found = engine.session.resolve_session("0000-rel00001")[1]["role"]
+                finally:
+                    engine.base._call.reset(token)
+                if found != role:
+                    raise ValueError(f"a relative state dir must resolve against the call's directory {folder}: read {found}, expected {role}")
         # An environment without a registered session for its actor is refused by name, not by a registry failure.
         with patch.object(subprocess, "run", no_process):
             code, _, err = engine.cli.run_cli(["status", "--line"], {**os.environ, **session_env(first), **as_session("0000-nobody01")},

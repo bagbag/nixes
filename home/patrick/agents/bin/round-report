@@ -16,6 +16,7 @@ import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # the registry module beside this file
+sys.dont_write_bytecode = True  # a bundle install keeps no .pyc of the registry module for uninstall to miss
 import session_registry  # noqa: E402
 
 

@@ -48,6 +48,7 @@ from typing import NamedTuple
 
 BIN = Path(__file__).resolve().parent  # the folder of the tools: the session registry module and bin/scratch sit beside this file
 sys.path.insert(0, str(BIN))  # through a symlink, a copied install and a SourceFileLoader load (no bin on sys.path)
+sys.dont_write_bytecode = True  # a bundle install keeps no .pyc of the registry module for uninstall to miss
 import session_registry  # noqa: E402
 
 HOLDS_LEGEND = 'holds a/b: a stops at a milestone, b counts everything downstream'

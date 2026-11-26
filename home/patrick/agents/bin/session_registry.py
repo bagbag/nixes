@@ -355,29 +355,25 @@ def activate(env, role: str, pulls: str | None = None, without: str = '', worker
     if without:
         if not preset:
             raise RegistryError(f'{role} has no preset pulls to take out of; give --pulls')
-        dropped = without.split(',')
+        dropped = _split(without)
         for pull in dropped:
             if pull not in preset:
                 raise RegistryError(f"{role}'s preset has no pull '{pull}'; it has: {' '.join(preset)}")
         pulls = ','.join(pull for pull in preset if pull not in dropped)
-    elif pulls is None:
-        try:
-            pulls = ','.join(_read(path)['pulls'])
-        except (OSError, ValueError, KeyError, TypeError):
-            pulls = ','.join(preset)
-    requested = pulls.split(',') if pulls else []
-    for pull in requested:
-        if pull not in PULL_ORDER:
-            raise RegistryError(f"unknown pull '{pull}'; choose from: {' '.join(PULL_ORDER)}")
-    selected = [pull for pull in PULL_ORDER if pull in requested]
-    if role == 'agent' and not selected:
-        raise RegistryError(f"agent needs --pulls with at least one of: {' '.join(PULL_ORDER)}")
+    if pulls is not None:
+        selected = _selected(role, pulls)
     if workers and not whole_number(workers):
         raise RegistryError(f"--workers takes a whole number, not '{workers}'")
     import time
     identity, project = _identity(env, tool), _project(env)
     with _Lock(env, LOCK_WAIT) as lock:
         lock.require()
+        if pulls is None:  # the stored pulls are read under the lock: a writer's change meanwhile stays
+            try:
+                stored = ','.join(_read(path)['pulls'])
+            except (OSError, ValueError, KeyError, TypeError):
+                stored = ','.join(preset)
+            selected = _selected(role, stored)
         cap = int(workers) if workers else None
         if cap is None:
             try:
@@ -396,6 +392,22 @@ def activate(env, role: str, pulls: str | None = None, without: str = '', worker
         prune(env)
     except OSError:
         pass  # best effort: the registration is written
+
+
+def _split(text: str) -> list[str]:
+    """A comma list as the shell's `read -a` split it: one trailing comma ends the list."""
+    return (text[:-1] if text.endswith(',') else text).split(',') if text else []
+
+
+def _selected(role: str, pulls: str) -> list[str]:
+    requested = _split(pulls)
+    for pull in requested:
+        if pull not in PULL_ORDER:
+            raise RegistryError(f"unknown pull '{pull}'; choose from: {' '.join(PULL_ORDER)}")
+    selected = [pull for pull in PULL_ORDER if pull in requested]
+    if role == 'agent' and not selected:
+        raise RegistryError(f"agent needs --pulls with at least one of: {' '.join(PULL_ORDER)}")
+    return selected
 
 
 def set_workers(env, session: str, workers: str) -> None:
@@ -563,7 +575,7 @@ def main(argv: list[str], env=None) -> int:
 
 def _parse(arguments: list[str]) -> tuple[str, str | None, str, str]:
     """(positional, pulls or None when not given, without, workers)."""
-    positional, pulls, without, workers = '', None, '', ''
+    positional = ''
     values = {'--pulls': 'pulls', '--without': 'without', '--workers': 'workers'}
     taken = {'pulls': None, 'without': '', 'workers': ''}
     index = 0
