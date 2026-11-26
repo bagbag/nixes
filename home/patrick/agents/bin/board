@@ -4067,15 +4067,21 @@ def require_open(board: Board, ids: list[str]) -> list[dict]:
 def hold_worktree(board: Board, issue: dict) -> str | None:
     """A work-held change request's worktree as the next holder finds it: uncommitted paths, commits ahead of its fork point, a git operation
     in progress. None for a hold with no worktree here (a planner's, another kind of record, a worktree already gone); a fault for a worktree
-    that is there but unreadable."""
+    that is there but unreadable (an inaccessible path included: only a checkout that is not there is absent)."""
     if not board.is_cr(issue['id']) or meta(issue).get(HOLD) != 'work':
         return None
     try:
         wt = cr_worktree(main_of(board), issue['id'])
     except BoardError:
         return None
-    if not wt.is_dir():
+    try:
+        wt.stat()
+    except FileNotFoundError:
         return None
+    except OSError as error:
+        raise fault(f"{issue['id']}: worktree {wt} cannot be accessed: {error.strerror or error}")
+    if not wt.is_dir():
+        raise fault(f"{issue['id']}: worktree {wt} is not a directory; restore or remove it")
     # A present directory git cannot read as this worktree (restored files, a broken pointer) must not pass for one: git would walk up to the
     # parent checkout and report its state as the CR's. The caller's transfer is refused, naming the path.
     top = git(wt, 'rev-parse', '--show-toplevel', check=False)
@@ -4107,17 +4113,18 @@ def hold_state(board: Board, issue: dict) -> str:
 
 
 def transfer_evidence(board: Board, issue: dict, verb: str, actor: str, agreed: str | None) -> str | None:
-    """Read only, for one id of take or unclaim (nixes-lleg9; model.md Holding): the move's own check (its row and authority) under what
-    `--agreed` admits (a gone holder), then the holds this session cannot judge, both asking for `--agreed`: a shared board's hold by a session outside this machine's
-    registry (only its person frees it, beads-setup.md Shared boards) and another session's live hold, refused with its evidence. Returns the
-    evidence of another session's hold that changes hands, read once (unreadable evidence refuses, whatever the agreement); None for one's own."""
-    move(issue, verb, board=board, actor=actor, agreed=frozenset({'gone'}), write=False)  # a caller --agreed would not admit meets the table's own refusal, before any evidence
+    """Read only, for one id of take or unclaim (nixes-lleg9; model.md Holding): the holds this session cannot judge, both asking for
+    `--agreed`: a shared board's hold by a session outside this machine's registry (only its person frees it, beads-setup.md Shared boards;
+    the caller's own hold included) and another session's live hold, refused with its evidence. Returns the evidence of another session's
+    hold that changes hands, read once (unreadable evidence refuses, whatever the agreement); None for one's own."""
     holder = issue.get('assignee') or ''
-    if not holder or session_actor(holder) == session_actor(actor):
+    if not holder:
         return None
     if not agreed and elsewhere_hold(board, holder):
         raise refuse('assignee.stale-evidence', f"{issue['id']}: held elsewhere by {holder}, updated {age(board.last_activity(issue))} ago: ask its person; "
                      f'with their agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
+    if session_actor(holder) == session_actor(actor):
+        return None
     state = hold_state(board, issue)
     if not agreed and not holder_gone(board, board.registry(), holder):
         raise refuse('assignee.stale-evidence', f"{issue['id']}: held by {holder}, a live session: {state}. Leave it, ask its holder, "
@@ -4125,14 +4132,23 @@ def transfer_evidence(board: Board, issue: dict, verb: str, actor: str, agreed: 
     return f"{issue['id']}: {holder}'s hold: {state}"
 
 
-def transfer_plan(board: Board, ids: list[str], verb: str, actor: str, agreed: str | None, rules) -> list[tuple[dict, str | None]]:
-    """take's and unclaim's preflight, read only and every id before the first write (all or none, as close): `rules(issue)` raises the verb's
-    own refusals or returns False for a no-op it printed, then transfer_evidence. Any refusal: every one reported together, nothing written."""
+def transfer_plan(board: Board, ids: list[str], verb: str, actor: str, agreed: str | None, noop, rules, skip=None) -> list[tuple[dict, str | None]]:
+    """take's and unclaim's preflight, read only and every id (once, in input order) before the first write (all or none, as close), in the
+    approved order (nixes-ghndx): `noop(issue)` prints and returns True for an id with nothing to do; the move's own check (its row and
+    authority) under what `--agreed` admits (a gone holder), so a caller `--agreed` would not admit meets the table's refusal before any
+    other; `rules(issue)` raises the verb's own refusals; `skip(issue, planned)` is take's worker cap (True: the id is passed over, the others
+    proceed); then the evidence. Any refusal: every one reported together, nothing written."""
+    ids = list(dict.fromkeys(ids))
     planned, refusals = [], []
     for issue in require_open(board, ids):
         try:
-            if rules(issue):
-                planned.append((issue, transfer_evidence(board, issue, verb, actor, agreed)))
+            if noop(issue):
+                continue
+            move(issue, verb, board=board, actor=actor, agreed=frozenset({'gone'}), write=False)
+            rules(issue)
+            if skip and skip(issue, [planned_issue for planned_issue, _ in planned]):
+                continue
+            planned.append((issue, transfer_evidence(board, issue, verb, actor, agreed)))
         except BoardError as error:
             refusals.append(error)
     if refusals:
@@ -4147,36 +4163,41 @@ def take_text(actor: str, previous: str, agreed: str | None) -> str:
 def take(board: Board, args) -> int:
     actor = caller()
     entry = own_entry(board, actor)
-    taken, failed = [], False
+    failed, overs = False, {}
     for issue in require_open(board, args.ids):  # the comments' size before the first write
         refuse_long_comment(take_text(actor, issue.get('assignee') or 'nobody', args.agreed))
 
-    def rules(issue: dict) -> bool:
-        if refusal := item_hold_refusal(board, issue) or foreign_claim(board, issue['id']) \
-                or board.is_cr(issue['id']) and self_review_refusal(issue, actor):
-            raise refusal
+    def noop(issue: dict) -> bool:
         if issue.get('assignee') == actor:
             print(f"{issue['id']}: already held by {actor}")
-            return False
-        return True
+            return True
+        return False
 
-    agreement = frozenset({'gone'}) if args.agreed else frozenset()
-    for issue, evidence in transfer_plan(board, args.ids, 'take', actor, args.agreed, rules):
-        previous = issue.get('assignee') or 'nobody'
+    def rules(issue: dict) -> None:
+        if refusal := foreign_claim(board, issue['id']) or board.is_cr(issue['id']) and self_review_refusal(issue, actor):
+            raise refusal
+
+    def skip(issue: dict, planned: list[dict]) -> bool:
+        nonlocal failed
         # A work item held counts against the worker cap however the hold arrives; past it, this id is skipped and the others proceed.
-        over = cap_reached(board, entry, actor, taken) if is_work_hold(issue) else None
+        over = cap_reached(board, entry, actor, planned) if is_work_hold(issue) else None
         if over and args.force is None:
             failed = True
             print(cap_refusal(issue['id'], over, 'take', 'not taken'), file=sys.stderr)
-            continue
-        if evidence:
-            print(evidence)
+            return True
+        overs[issue['id']] = over
+        return False
+
+    agreement = frozenset({'gone'}) if args.agreed else frozenset()
+    for issue, evidence in transfer_plan(board, args.ids, 'take', actor, args.agreed, noop, rules, skip):
+        previous = issue.get('assignee') or 'nobody'
         move(issue, 'take', board=board, actor=actor, agreed=agreement,
              fields={'reviewing_tip': None} if board.is_cr(issue['id']) and issue['status'] == 'in_review' else None)  # the new holder has seen nothing yet
         comment(issue['id'], take_text(actor, previous, args.agreed))
-        taken.append(issue)
+        if evidence:
+            print(evidence)
         print(f"took {issue['id']} from {previous}")
-        mark_forced(issue, actor, args.force if over else None)
+        mark_forced(issue, actor, args.force if overs[issue['id']] else None)
     return 1 if failed else 0
 
 
@@ -4196,24 +4217,26 @@ def unclaim(board: Board, args) -> int:
         if args.deep_review and not (board.is_cr(issue['id']) and holds_cr(issue, actor)):
             raise refuse('meta.deep-review', f"{issue['id']}: --deep-review escalates a change request you hold for review; held by {issue.get('assignee') or 'nobody'}")
 
-    def rules(issue: dict) -> bool:
+    def noop(issue: dict) -> bool:
         if not issue.get('assignee'):
             print(f"{issue['id']}: not held")
-            return False
-        if refusal := item_hold_refusal(board, issue) or resume_refusal(issue, actor, args.resume):
+            return True
+        return False
+
+    def rules(issue: dict) -> None:
+        if refusal := resume_refusal(issue, actor, args.resume):
             raise refusal
-        return True
 
     agreement = frozenset({'gone'}) if args.agreed else frozenset()
-    for issue, evidence in transfer_plan(board, args.ids, 'unclaim', actor, args.agreed, rules):
+    for issue, evidence in transfer_plan(board, args.ids, 'unclaim', actor, args.agreed, noop, rules):
         holder = issue.get('assignee')
         reason = unclaim_text(actor, issue, args.agreed)
-        if evidence:
-            print(evidence)
         if args.deep_review:  # meta.deep-review: set under the hold, before it is released (nixes-df7kf)
             put_meta(issue, **{DEEP_REVIEW: args.deep_review})
         move(issue, 'unclaim', board=board, actor=actor, agreed=agreement, fields={RESUME_NOTE: args.resume} if args.resume else None)  # the status stays for the next claimer; a change request keeps its worktree and branch
         comment(issue['id'], reason)
+        if evidence:
+            print(evidence)
         if board.is_cr(issue['id']) and issue['status'] == 'open':
             try:
                 wt = cr_worktree(main_root(), issue['id'])

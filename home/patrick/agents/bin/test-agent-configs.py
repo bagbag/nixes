@@ -3553,6 +3553,16 @@ def test_board(root: Path, board_env, part: str) -> None:
                 code, _, errors = invoke(["take", ids["Held task"], ready], fake, "solo0001")
                 if code != 1 or len(fake.writes()) != 2 or "not taken" not in errors:
                     raise ValueError(f"board take did not count its own takeovers: {code} {fake.writes()} {errors}")
+
+                # The cap skips an id before its evidence is read: unreadable evidence of the capped id does not refuse the others.
+                def unreadable(*_args):
+                    raise board.fault("evidence cannot be read")
+
+                fake = Fake(as_tasks(**{"Ready task": {"assignee": "solo0001", "status": "open"}, "Held task": {"assignee": "aaaa1111"}}))
+                with patch.object(board, "hold_state", unreadable):
+                    code, _, errors = invoke(["take", ids["Held task"], ids["Released ruling"], "--agreed", "the user said so"], fake, "solo0001")
+                if code != 1 or "not taken" not in errors or not any(w[:2] == ["update", ids["Released ruling"]] for w in fake.writes()):
+                    raise ValueError(f"board take of a capped id must skip it before reading its evidence and take the rest: {code} {errors!r} {fake.writes()}")
                 set_workers("0000-solo0001", 3)
                 # Pulls (r13-q61): a lead's registered pulls come on top of its preset, for claiming and for handles.
                 subprocess.run(["bash", str(registry), "activate", "lead", "--pulls", "implement"], check=True,
@@ -5189,7 +5199,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 for verb in ("take", "unclaim", "claim"):
                     fake = Fake(variant(**{"Handed task": {"assignee": "aaaa1111/build-12345678"}}))
                     code, _, errors = invoke([verb, ids["Handed task"]], fake, "aaaa1111")
-                    if code != 1 or fake.writes() or "an item has no holder of its own" not in errors:
+                    if code != 1 or fake.writes() or ("an item has no holder of its own" if verb == "claim" else "does not apply to a item") not in errors:
                         raise ValueError(f"board {verb} of an item must refuse, its change request holds it: {code} {errors!r} {fake.writes()}")
 
                 # Freeing another session's hold follows Authority: the user, or a deciding session once the holder is gone (or the user agrees).
@@ -5281,6 +5291,30 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, _, errors = invoke([verb, *batch], fake, who)
                         if code != 1 or fake.writes() or ids["Held task"] not in errors:
                             raise ValueError(f"board {verb} {batch} by {who}: a refusal on one id must write nothing for any: {code} {errors!r} {fake.writes()}")
+                # A repeated id is planned once: one release, one comment.
+                released = ids["Released ruling"]
+                fake = Fake(variant(**{"Released ruling": {"assignee": "cccc3333"}}))
+                code, _, errors = invoke(["unclaim", released, released], fake, "cccc3333")
+                if code != 0 or [w[0] for w in fake.writes()] != ["update", "comments"]:
+                    raise ValueError(f"board unclaim of a repeated id must release once: {code} {errors!r} {fake.writes()}")
+                # The same session's own hold on a shared board whose registry does not know it still needs the person's agreement.
+                stub = types.SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: None)
+                for argv, writes in (([], False), (["--agreed", "anna: yes"], True)):
+                    fake = Fake(variant(**{"Released ruling": {"assignee": "cccc3333"}}))
+                    with patch.object(board, "find_shared", lambda directory=None: stub):
+                        code, _, errors = invoke(["unclaim", released, *argv], fake, "cccc3333")
+                    if bool(fake.writes()) != writes or (code == 0) != writes or (not writes and "--agreed" not in errors):
+                        raise ValueError(f"board unclaim of one's own hold on a shared board, agreement {argv}: {code} {errors!r} {fake.writes()}")
+                # Authority comes before the verb's own hold rules: the table's refusal, not advice that would still leave the caller without authority.
+                fake = Fake(fixture)
+                code, _, errors = invoke(["unclaim", ids["Held task"], "--resume", "x"], fake, "cccc3333")
+                if code != 1 or fake.writes() or "--resume hands back" in errors:
+                    raise ValueError(f"board unclaim by a session without authority must meet the table's refusal before the verb's rules: {code} {errors!r} {fake.writes()}")
+                # The transfer's evidence prints after the move and its comment: a lost compare-and-set shows none.
+                lost = Fake(fixture, refuse={ids["Held task"]})
+                code, output, errors = invoke(["unclaim", ids["Held task"], "--agreed", "the user said so"], lost, "lead0001")
+                if code == 0 or "'s hold:" in output:
+                    raise ValueError(f"board unclaim printed a hold's evidence for a transfer that failed: {code} {output!r} {errors!r}")
 
                 # Own work in progress (a worker's included) hands back blocked (board wait) or with its next action (--resume),
                 # never plainly; --resume is for that hand-back only. board claim shows the latest next action.
@@ -6985,10 +7019,23 @@ def test_board(root: Path, board_env, part: str) -> None:
                             code, _, errors = invoke(argv, fake, "lead0001")
                             if code != 1 or fake.writes() or str(wt_restored) not in errors or "not a git worktree root" not in errors:
                                 raise ValueError(f"{argv} must refuse a hold whose worktree directory is no worktree, naming it and writing nothing: {code} {errors} {fake.writes()}")
+                        # A worktree path git cannot reach is no absent checkout: the transfer is refused, naming it.
+                        os.chmod(Path(repo_root, ".worktrees"), 0)
+                        try:
+                            for argv in (["take", "a1", "--agreed", "the user said so"], ["unclaim", "a1", "--agreed", "the user said so"]):
+                                fake = Fake(held_live)
+                                try:
+                                    code, _, errors = invoke(argv, fake, "lead0001")
+                                except Exception as error:  # noqa: BLE001 - an unhandled error is the failure under test
+                                    code, errors = -1, repr(error)
+                                if code != 1 or fake.writes() or str(wt) not in errors or "cannot be accessed" not in errors:
+                                    raise ValueError(f"{argv} must refuse a hold whose worktree path cannot be accessed, writing nothing: {code} {errors} {fake.writes()}")
+                        finally:
+                            os.chmod(Path(repo_root, ".worktrees"), 0o755)
                         # Independence: the session that handed a CR over cannot take its review; another session can.
                         fake = Fake(issues)
                         code, _, errors = invoke(["take", "a1"], fake, "cccc3333")
-                        if code != 1 or "your own hand-over" not in errors or fake.writes():
+                        if code != 1 or "handed it over" not in errors or fake.writes():
                             raise ValueError(f"take of the author's own review must be refused: {code} {errors} {fake.writes()}")
                         # Every claim path refuses the author's own review: bare, by id and take; a hand-over with no recorded author fails closed.
                         for argv in (["claim"], ["claim", "a1"]):
@@ -7000,7 +7047,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         for argv in (["claim", "a1"], ["take", "a1"]):
                             fake = Fake(unrecorded)
                             code, _, errors = invoke(argv, fake, "solo0001")
-                            if code != 1 or fake.writes() or "no author is recorded" not in errors:
+                            if code != 1 or fake.writes() or ("no author is recorded" if argv[0] == "claim" else "handed it over") not in errors:
                                 raise ValueError(f"{argv} must fail closed on a review whose author is not recorded: {code} {errors} {fake.writes()}")
                         fake = Fake(issues)
                         if invoke(["take", "a1"], fake, "solo0001")[0] != 0 or not fake.writes():
@@ -7016,7 +7063,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             raise ValueError(f"the user's word must let the author's session claim its review, commented: {code} {output} {errors} {fake.writes()}")
                         fake = Fake(issues)
                         code, _, errors = invoke(["take", "a1", "--agreed", "the holder is gone"], fake, "cccc3333")
-                        if code != 1 or "your own hand-over" not in errors or fake.writes():
+                        if code != 1 or "handed it over" not in errors or fake.writes():
                             raise ValueError(f"take --agreed (the holder is gone) must not lift the self-review refusal: {code} {errors} {fake.writes()}")
                         code, _, errors = invoke(["claim", "--agreed", "x"], Fake(issues), "cccc3333")
                         if code == 0 or "--agreed names" not in errors:
@@ -15979,10 +16026,9 @@ def test_board_rules(root: Path) -> None:
                                                                issues=land_world, actor=lead)})
     add("meta.review-open", {("review open", "any"): refused(["review", "open", "r-cr"], "lead or solo", actor=agent)})
     add("meta.edits", {("cr edits", "any"): refused(["cr", "edits", "r-cr", "--tip", "HEAD"], "waiting for its Accept", actor=lead)})
-    add("queue.claim", {("take", "any"): refused(["take", "r-theld"], "queue", shared=stub, issues=world(**queued(r_theld="ben")), actor=agent),
+    add("queue.claim", {("take", "any"): refused(["take", "r-theld"], "queue", shared=stub, issues=world(r_theld={"assignee": None, "labels": ["queue:ben"]}), actor=lead),
                         ("return", "ruling"): refused(["return", "r-ir", "x", "--ruling", "r-rule"], "queue", shared=stub,
                                                       issues=W(r_rule={"assignee": planner}, r_ir={"labels": ["queue:ben"]}), actor=planner)})
-    add("assignee.work-needs-cr", {("take", "any"): refused(["take", "r-item"], "no holder of its own", actor=agent)})
     add("raw.door", {("bd", "any"): None})
     add("actor.none", {})
     # The bookkeeping and plumbing cells: their owners write keys or config no other function writes (the board group's allowlist pins key ->
