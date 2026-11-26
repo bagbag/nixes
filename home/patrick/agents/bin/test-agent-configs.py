@@ -5035,6 +5035,24 @@ def test_board(root: Path, board_env, part: str) -> None:
                 if len(follow) > board.READ_BUDGET or "more rows" in follow or int(page.group(2)) != len(shown) \
                         or len(rest) != int(page.group(1)) or not follow.startswith("implement: ") or rest[0] in shown:
                     raise ValueError(f"board queue --offset must print the next rows under their section heading:\n{follow[:400]}")
+                # Stale holds are rows: a cut inside their section names an offset that moves on, and following it reaches every later hold.
+                held_task = next(i for i in fixture if i["title"] == "Held task")
+                stale = fixture + [{**held_task, "id": f"fx-stale{n:03}", "assignee": f"{n + 1:08x}"} for n in range(500)]
+                for view in (["queue"], ["health"]):
+                    seen, offset, pages = [], None, 0
+                    while pages < 30:
+                        argv = [*view, "--offset", str(offset)] if offset is not None else view
+                        text = invoke(argv, Fake(stale), now="2026-10-30T15:30:00+00:00")[1]
+                        seen += [r.split()[0] for r in text.splitlines() if r.startswith("  fx-stale")]
+                        pages += 1
+                        more = re.search(r"more rows: agents board \S+ .*--offset (\d+)\n$", text)
+                        if not more:
+                            break
+                        if int(more.group(1)) == offset:
+                            raise ValueError(f"board {view[0]} --offset must advance through the stale holds: {more.group(0)}")
+                        offset = int(more.group(1))
+                    if pages < 2 or sorted(seen) != sorted({f"fx-stale{n:03}" for n in range(500)}):
+                        raise ValueError(f"board {view[0]} must page every stale hold exactly once: {pages} pages, {len(seen)} rows, {len(set(seen))} distinct")
                 if "... 194 more" not in invoke(["health", "--items", "ready", "--limit", "10"], Fake(many))[1]:
                     raise ValueError("board health --items must respect --limit")
                 for argv, hint in ((["queue", "review"], "board health --items review"), (["queue", "accept"], "board health --items accept"), (["queue", "nonsense"], None)):
@@ -6922,6 +6940,25 @@ def test_board(root: Path, board_env, part: str) -> None:
                         (wt / "unsaved.txt").unlink()
                         if code != 1 or fake.writes() or "1 uncommitted, 1 commits ahead of base" not in errors or "--agreed" not in errors:
                             raise ValueError(f"take of a live work hold must be refused with the worktree state, writing nothing: {code} {errors} {fake.writes()}")
+                        # The same hold agreed to: the transfer prints the dirty/ahead state and the last comment as it happens, for take and unclaim.
+                        (wt / "unsaved.txt").write_text("not committed\n", encoding="utf-8")
+                        for verb in ("take", "unclaim"):
+                            fake = Fake(held_live)
+                            code, output, errors = invoke([verb, "a1", "--agreed", "the user said so"], fake, "lead0001")
+                            if code != 0 or not fake.writes() or "1 uncommitted, 1 commits ahead of base" not in output or "no comment" not in output:
+                                raise ValueError(f"{verb} --agreed of a live work hold must print the worktree state and the last comment: {code} {output} {errors}")
+                        (wt / "unsaved.txt").unlink()
+                        # A directory restored over a removed worktree is no worktree: git would walk up to the parent checkout and report its state as the CR's.
+                        _, _, wt_restored = make_cr("a1r", "a1r.txt", "x\n")
+                        git("worktree", "remove", "--force", str(wt_restored))
+                        wt_restored.mkdir()
+                        (wt_restored / "saved.txt").write_text("saved\n", encoding="utf-8")
+                        restored = [{**issues[0], "id": "a1r", "status": "open", "assignee": "aaaa1111", "metadata": {**issues[0]["metadata"], "hold": "work"}}]
+                        for argv in (["take", "a1r"], ["take", "a1r", "--agreed", "the user said so"], ["unclaim", "a1r", "--agreed", "the user said so"]):
+                            fake = Fake(restored)
+                            code, _, errors = invoke(argv, fake, "lead0001")
+                            if code != 1 or fake.writes() or str(wt_restored) not in errors or "not a git worktree root" not in errors:
+                                raise ValueError(f"{argv} must refuse a hold whose worktree directory is no worktree, naming it and writing nothing: {code} {errors} {fake.writes()}")
                         # Independence: the session that handed a CR over cannot take its review; another session can.
                         fake = Fake(issues)
                         code, _, errors = invoke(["take", "a1"], fake, "cccc3333")
@@ -7933,6 +7970,20 @@ def test_board_liveness(board_env) -> None:
             if own_start and handling != sum(1 for e in states.values() if e["state"] != "gone" and "question" in e["handles"]):
                 raise ValueError(f"position must not count gone sessions as handling a kind: {handling} of {states}")
 
+        # queue and health print the stale holds section, indented rows a budgeted view pages: a GONE hold needs no agreement, an idle one asks for
+        # --agreed, and so does a GONE one a shared board's registry does not know (a pruned session). The read needs no write authority.
+        pruned = {**held_task, "id": "fx-pruned", "assignee": "dead0001"}
+        stub = types.SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: None)
+        for view in (["queue"], ["health"]):
+            for shared_board in (False, True):
+                with patch.object(board, "find_shared", lambda directory=None: stub if shared_board else None), patch.object(board.Board, "ended", lambda self: {"dead0001"}):
+                    code, text, errors = invoke(view, Fake([*crowd, pruned]))
+                rows = text.split("\nstale holds:\n", 1)[1].split("\n\n")[0].splitlines() if "\nstale holds:\n" in text else []
+                found = {r.split()[0]: r for r in rows if r.startswith("  ")}
+                if code or "fx-quiet" not in found or " idle " not in found["fx-quiet"] or not found["fx-quiet"].endswith(" --agreed") \
+                        or "fx-pruned" not in found or found["fx-pruned"].endswith(" --agreed") != shared_board \
+                        or own_start and (found["fx-gone"].endswith(" --agreed") or " gone " not in found["fx-gone"]):
+                    raise ValueError(f"{view} (shared {shared_board}) must list the stale holds as rows with their agreement: {code} {errors}\n{text}")
         # item -> (mark at 15:30, IDLE at 17:30)
         expected = {"fx-gone": ("GONE", False), "fx-stale": ("GONE", False), "fx-ended": ("", True),
                     "fx-live": ("", True), "fx-idle": ("", True), "fx-running": ("", True), "fx-quiet": ("IDLE", True),

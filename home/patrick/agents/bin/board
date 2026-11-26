@@ -2501,24 +2501,30 @@ def hold_marks_of(board: Board, held: list[dict], known: dict[str, dict], now: d
         gone = holder_gone(board, known, issue['assignee'])
         idle = not gone and (activity is None or (now - activity).total_seconds() > IDLE_HOURS * 3600)
         # This machine can't know another machine's session: no idleness to claim, nothing to offer.
-        elsewhere = shared is not None and entry is None and bool(ACTOR.fullmatch(issue['assignee']))
-        holds.append((issue, entry, updated, recorded, 'gone' if gone else 'elsewhere' if elsewhere else 'idle' if idle else None))
+        holds.append((issue, entry, updated, recorded, 'gone' if gone else 'elsewhere' if elsewhere_hold(issue['assignee'], known) else 'idle' if idle else None))
     return holds
 
 
+def elsewhere_hold(holder: str, known: dict[str, dict]) -> bool:
+    """A shared board's hold by a session this machine's registry does not know: only its person frees it (beads-setup.md Shared boards)."""
+    return shared is not None and bool(ACTOR.fullmatch(holder)) and session_actor(holder) not in known
+
+
 def stale_hold_lines(board: Board, root: str | None) -> list[str]:
-    """One line per idle or gone hold of another session (nixes-lleg9): the lead assesses it (plan.md Position), then frees or takes it. An
-    idle hold needs the user's `--agreed`; a deciding session takes a gone one."""
-    me = acting()
+    """A heading and one row per idle or gone hold of another session (nixes-lleg9): the lead assesses it (plan.md Position), then frees or
+    takes it. An idle hold needs the user's `--agreed`, and so does a gone one a shared board's registry does not know (elsewhere_hold); a
+    deciding session takes any other gone one. Rows are indented so a budgeted view pages them."""
+    me = derived_actor()  # a read-only view: no write authority to check
     held = sorted((issue for issue in board.listed(root) if held_by_a_session(issue) and (me is None or session_actor(issue['assignee']) != session_actor(me))),
                   key=lambda issue: (issue['assignee'], by_priority(issue)))
     if not held:
         return []
     board.hydrate([issue['id'] for issue in held])
     known = board.registry()
-    return [f"stale holds: {issue['id']} {mark} {age(recorded or updated)} ({holder_label(issue['assignee'], known)}): assess, then take/unclaim"
-            + (' --agreed' if mark == 'idle' else '')
+    rows = [f"  {issue['id']} {mark} {age(recorded or updated)} ({holder_label(issue['assignee'], known)}): assess, then take/unclaim"
+            + (' --agreed' if mark == 'idle' or elsewhere_hold(issue['assignee'], known) else '')
             for issue, _, updated, recorded, mark in hold_marks_of(board, held, known, utcnow()) if mark in ('idle', 'gone')]
+    return ['stale holds:', *rows] if rows else []
 
 
 def position_data(board: Board, args) -> dict:
@@ -3912,7 +3918,7 @@ def claim(board: Board, args) -> int:
                 try:
                     move(issue, 'claim', board=board, actor=actor, write=False)  # every claim row needs it unheld: status.row refuses it
                 except BoardError as refusal:
-                    elsewhere = shared is not None and ACTOR.fullmatch(holder) and session_actor(holder) not in board.registry()
+                    elsewhere = elsewhere_hold(holder, board.registry())
                     print(combined([refusal], f'{item_id}: held elsewhere by {holder}, updated {age(board.last_activity(issue))} ago' if elsewhere else
                                    f'{item_id}: held by {holder}; once its session is gone, a deciding session takes it with agents board take {item_id}; '
                                    'otherwise only the user frees it with agents board unclaim'), file=sys.stderr)
@@ -4056,16 +4062,27 @@ def require_open(board: Board, ids: list[str]) -> list[dict]:
 
 def hold_worktree(board: Board, issue: dict) -> str | None:
     """A work-held change request's worktree as the next holder finds it: uncommitted paths, commits ahead of its fork point, a git operation
-    in progress. None for a hold with no worktree here (a planner's, another kind of record, a worktree already gone)."""
+    in progress. None for a hold with no worktree here (a planner's, another kind of record, a worktree already gone); a fault for a worktree
+    that is there but unreadable."""
     if not board.is_cr(issue['id']) or meta(issue).get(HOLD) != 'work':
         return None
     try:
         wt = cr_worktree(main_of(board), issue['id'])
-        if not wt.is_dir():
-            return None
-        dirty = sum(1 for row in git_text(wt, 'status', '--porcelain', '--untracked-files=normal').splitlines() if row.strip())
     except BoardError:
         return None
+    if not wt.is_dir():
+        return None
+    # A present directory git cannot read as this worktree (restored files, a broken pointer) must not pass for one: git would walk up to the
+    # parent checkout and report its state as the CR's. The caller's transfer is refused, naming the path.
+    top = git(wt, 'rev-parse', '--show-toplevel', check=False)
+    if top.returncode != 0:
+        raise fault(f"{issue['id']}: worktree {wt} cannot be read: {top.stderr.decode('utf-8', 'replace').strip() or 'git exit ' + str(top.returncode)}")
+    if Path(top.stdout.decode('utf-8', 'surrogateescape').strip()).resolve() != wt.resolve():
+        raise fault(f"{issue['id']}: worktree {wt} is not a git worktree root (git resolved {top.stdout.decode().strip()}); restore or remove it")
+    status = git(wt, 'status', '--porcelain', '--untracked-files=normal', check=False)
+    if status.returncode != 0:
+        raise fault(f"{issue['id']}: worktree {wt} cannot be read: {status.stderr.decode('utf-8', 'replace').strip() or 'git exit ' + str(status.returncode)}")
+    dirty = sum(1 for row in status.stdout.decode('utf-8', 'surrogateescape').splitlines() if row.strip())
     fork = meta(issue).get('base_sha')
     counted = git(wt, 'rev-list', '--count', f'{fork}..HEAD', check=False) if fork else None
     ahead = f", {counted.stdout.decode().strip()} commits ahead of base" if counted is not None and counted.returncode == 0 else ''
@@ -4088,14 +4105,18 @@ def elsewhere_refusal(board: Board, issue: dict, verb: str, agreed: str | None) 
     holder = issue.get('assignee') or ''
     if agreed or not holder:
         return None
-    if shared is not None and ACTOR.fullmatch(holder) and session_actor(holder) not in board.registry():
+    if elsewhere_hold(holder, board.registry()):
         return refuse('assignee.stale-evidence', f"{issue['id']}: held elsewhere by {holder}, updated {age(board.last_activity(issue))} ago: ask its person; "
                       f'with their agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
     actor = acting()
     if actor is None or session_actor(holder) == session_actor(actor) or table_refusal(board, issue, verb) is None \
             or table_refusal(board, issue, verb, frozenset({'gone'})) is not None:  # no refusal here for a caller `--agreed` would not admit: the table's own says who may
         return None
-    return refuse('assignee.stale-evidence', f"{issue['id']}: held by {holder}, a live session: {hold_state(board, issue)}. Leave it, ask its holder, "
+    try:
+        state = hold_state(board, issue)
+    except BoardError as error:  # unreadable evidence: the transfer waits for it, whatever the agreement
+        return error
+    return refuse('assignee.stale-evidence', f"{issue['id']}: held by {holder}, a live session: {state}. Leave it, ask its holder, "
                   f'or with the user\'s agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
 
 
@@ -4173,7 +4194,12 @@ def unclaim(board: Board, args) -> int:
             failed = True
             continue
         reason = unclaim_text(actor, issue, args.agreed)
-        show_hold_state(board, issue, actor)
+        try:
+            show_hold_state(board, issue, actor)
+        except BoardError as error:  # unreadable worktree evidence: this release waits for it
+            print(error, file=sys.stderr)
+            failed = True
+            continue
         if args.deep_review:  # meta.deep-review: set under the hold, before it is released (nixes-df7kf)
             put_meta(issue, **{DEEP_REVIEW: args.deep_review})
         move(issue, 'unclaim', board=board, actor=actor, agreed=frozenset({'gone'}) if args.agreed else frozenset(), fields={RESUME_NOTE: args.resume} if args.resume else None)  # the status stays for the next claimer; a change request keeps its worktree and branch
