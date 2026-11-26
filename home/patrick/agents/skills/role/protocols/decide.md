@@ -81,7 +81,7 @@ Never decide these alone.
 **Entry:** open questions, a pasted list or consumer report, the user asks
 for open items, a new request's decisions, or an asking skill's interview
 (define-goal, question-me), or an artifact under the user's judgment
-(`--subject`; a design CR: accept.md step 3). A go-ahead on a proposal
+(`--subject`; a design CR: the cr-review skill). A go-ahead on a proposal
 stays in chat; Accept and Release keep their own asks otherwise.
 
 Run the round through `protocol` (`agents protocol`; in Claude the

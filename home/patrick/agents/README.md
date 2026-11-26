@@ -140,7 +140,9 @@ Workflow owners:
   [question-me](skills/question-me/SKILL.md),
   [release-round](skills/release-round/SKILL.md),
   [start-round](skills/start-round/SKILL.md),
-  [round-intake](skills/round-intake/SKILL.md) (a list you hand over) and
+  [round-intake](skills/round-intake/SKILL.md) (a list you hand over),
+  [cr-review](skills/cr-review/SKILL.md) (the deciding session reviews a change
+  request and walks you through it, owner of the walkthrough) and
   [explain](skills/explain/SKILL.md) are user-invoked only. Their
   argument names the focus and follow-ups.
 - [Retro](skills/retro/SKILL.md): rule proposals and regression cases.

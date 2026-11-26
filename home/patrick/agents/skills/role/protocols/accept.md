@@ -1,6 +1,6 @@
 # Accept protocol
 
-Entry: [decide.md](decide.md#accept) Accept. Read `$HOME/.agents/skills/shared/change-requests.md` for Git authorization and the CR model.
+Entry: [decide.md](decide.md#accept) Accept, or the cr-review skill's Decide for a `passed` CR. Read `$HOME/.agents/skills/shared/change-requests.md` for Git authorization and the CR model.
 
 1. **Claim** a CR or milestone: `agents board claim <id>`.
    Output: `claimed <cr> (look <look>, view <view>); author
@@ -12,17 +12,10 @@ Entry: [decide.md](decide.md#accept) Accept. Read `$HOME/.agents/skills/shared/c
    user's edit commit follows change-requests.md Rebase.
    Note the tip and base the walkthrough starts on.
    Output: one line per gate: command, result; check state and tip.
-3. **Walk through** with the user under
-   [Asking the user](../../shared/asking.md#asking-the-user), by the CR's
-   `view`: `code`, the row's delta since the user's last look and its incoming
-   commits. For `result`, show the outcome. A design CR: walk the doc diff, and for a ruling
-   it opens, a [Round](decide.md#round) (`start round --discussion --subject <cr>`);
-   its pre-pass report is the walkthrough (verdict and findings first, then the
-   design). If the refresh changed
-   the CR meanwhile, show the range-diff before continuing. Open with the
-   defaults its hand-over lists; the user keeps or changes each. After each
-   answer, re-check the walkthrough's open verdicts under
-   [Changed premises](../../shared/decision-protocol.md#changed-premises).
+3. **Walk through** the CR under the
+   [cr-review skill](../../cr-review/SKILL.md)
+   (`$HOME/.agents/skills/cr-review/SKILL.md`), its steps 1 to 4 on the tip and base
+   of step 2 (the claim and the evidence are steps 1 and 2 here).
    Output: the walkthrough; for a design, the round's answers.
 4. **Land or return.**
    - **Accept:** `agents board cr land <cr> --tip <tip> --base <base>` with the pair

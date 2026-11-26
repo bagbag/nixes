@@ -25,7 +25,7 @@ approval. Give each step's output compactly.
    when all options feel wrong.
    Output: each invocation and what it changed; what stays unsure, as
    questions.
-3. **Walk through.** Outside a round (retro, role, Accept): in chat, readable
+3. **Walk through.** Outside a round (retro, role, cr-review): in chat, readable
    without arc context: items and ids in brackets, the answered question (and
    the posed one if different), one line per decision-protocol step and every
    choice. Define each term, tool feature
