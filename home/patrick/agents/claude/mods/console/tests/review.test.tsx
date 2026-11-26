@@ -317,7 +317,7 @@ describe('Open', () => {
     await ui.unmount()
   })
 
-  test('Walk through sends only a prompt for result and code rows; code also keeps Open', async ($, on) => {
+  test('Walk through runs /cr-review for result and code rows; code also keeps Open', async ($, on) => {
     const r = repo()
     const result = cr({ id: 'p-res', title: 'Remove X', view: 'result' })
     const code = cr({ id: 'p-code', title: 'Fix Z' })
@@ -329,10 +329,8 @@ describe('Open', () => {
     }
     expect(await ui.find({ key: 'cr-open-p-res' })).toBeUndefined()
     expect((await ui.find({ key: 'cr-open-p-code' }))?.text).toBe('Open')
-    expect(w.prompts).toEqual([
-      "Walk me through p-res's result (Remove X).",
-      "Walk me through p-code's change (Fix Z).",
-    ])
+    expect(w.prompts).toEqual([])
+    expect(w.commands).toEqual([{ command: 'cr-review', args: 'p-res' }, { command: 'cr-review', args: 'p-code' }])
     expect(boardCalls(w, 'review')).toEqual([])
     expect(r.opened).toEqual([])
     await ui.unmount()

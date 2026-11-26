@@ -11,7 +11,7 @@ import {
   setRound, setRoundError, stepPressing, takeContinueAsked, takeRefreshAgain, updateOpened, updateQueued,
 } from './state'
 import {
-  CONTINUE_NO_ROUND, keepStartText, startAbandonedText, continueInHandText, continueText, declineFailedNote, acceptText, canAcceptCr, itemSlot, missingReportText, openDialogText, questionListLine, questionListText, PROTOCOL_ARGS_DESCRIPTION, PROTOCOL_STDIN_DESCRIPTION, PROTOCOL_TOOL_DESCRIPTION, refreshText, requestReviewText, returnText, updateText, STALE_DROP, stuckPassText, walkText,
+  CONTINUE_NO_ROUND, keepStartText, startAbandonedText, continueInHandText, continueText, declineFailedNote, acceptText, canAcceptCr, itemSlot, missingReportText, openDialogText, questionListLine, questionListText, PROTOCOL_ARGS_DESCRIPTION, PROTOCOL_STDIN_DESCRIPTION, PROTOCOL_TOOL_DESCRIPTION, refreshText, requestReviewText, returnText, updateText, STALE_DROP, stuckPassText,
 } from './words'
 
 type $ = EngineInterface
@@ -979,7 +979,7 @@ async function openReview($: $, id: string, what: string, step: Step): Promise<s
 }
 
 export async function pressWalkCr($: $, cr: ConsoleCr): Promise<void> {
-  await crPress($, { key: crPressKey('walk', cr.id), id: cr.id, verb: 'Walk through' }, () => sendRequest($, walkText(cr)))
+  await crPress($, { key: crPressKey('walk', cr.id), id: cr.id, verb: 'Walk through' }, async () => { await pressRun($, 'cr-review', cr.id); return null })
 }
 
 /** Open the code change in its review worktree. */

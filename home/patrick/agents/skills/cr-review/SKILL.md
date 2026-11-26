@@ -61,6 +61,15 @@ review folder is User review (accept.md).
    (`--subject <cr>`). A `passed` CR continues in
    `$HOME/.agents/skills/role/protocols/accept.md`: its steps 1, 2 and 4 claim
    the CR, check the tip and base, and land (Accept), return it with the
-   findings and follow-up items, or reject it. Any other status ends here with
-   the recommendation and the status.
-   Output: the accept protocol's, or the status.
+   findings and follow-up items, or reject it. On any other status, route each
+   confirmed finding by kind and end with the recommendation and the status:
+   - a defect in scope: an open item in the CR, filed by you whether a worker
+     holds the CR or not;
+   - a user decision: a question round on the CR;
+   - out-of-scope work: a new board item.
+
+   A small finding (you can write its exact result) on a `passed` or unheld CR
+   you fix yourself: claim it, commit on `cr/<id>`, gate by stakes; the user
+   sees the fix in the delta before Accept. On a CR a worker holds, file an
+   item instead.
+   Output: the accept protocol's, or the status and the routed findings.

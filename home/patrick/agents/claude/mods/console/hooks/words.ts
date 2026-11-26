@@ -477,8 +477,6 @@ export function acceptText(cr: ConsoleCr, tip: string | null, baseTip: string | 
 export const returnText = (cr: ConsoleCr, edits: ReviewEditsRef | null = null): string =>
   edits === null ? `Return ${cr.id} (${cr.title}): ` : `Return ${cr.id} (${cr.title}) with my edits from the review folder ${edits.tree}, which you commit without a check (\`${editsLine(cr, edits)} --commit -m "<msg>" --no-gate "returned"\`): `
 
-export const walkText = (cr: ConsoleCr): string =>
-  `Walk me through ${cr.id}'s ${cr.view === 'result' ? 'result' : 'change'} (${cr.title}).`
 export const refreshText = (cr: ConsoleCr): string => `Refresh ${cr.id} under the review protocol's Refresh.`
 /** The deciding session's Update: it dispatches the refresh the board names, which then holds the row. */
 export const updateText = (cr: ConsoleCr): string => `Update ${cr.id} (${cr.title}): its ${cr.problems.filter(one => one.next.action === 'refresh').map(one => one.text).join(' and ')}; dispatch its refresh (\`${cr.problems.find(one => one.next.action === 'refresh')?.next.command ?? `agents board cr refresh ${cr.id}`}\`) under the review protocol's Refresh.`
