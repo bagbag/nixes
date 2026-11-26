@@ -313,24 +313,19 @@ CHECK_UNITS, RUN_UNITS = 2, 1
 BD_SLOTS = os.cpu_count() or 1  # concurrent bd calls, machine-wide
 
 
-def locked(path: str) -> bool:
-    """Whether some process holds the flock of `path` now."""
-    with open(path) as probe:
-        try:
-            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return True
-    return False
+def limits_folder() -> Path:
+    state = os.environ.get('XDG_STATE_HOME', '')
+    return Path(state if state.startswith('/') else Path.home() / '.local' / 'state') / 'agents' / 'limits'  # the XDG spec: a relative value is ignored (as bin/scratch), so every checkout shares one pool
 
 
 @contextlib.contextmanager
-def slot(name: str, count: int, label: str | None = None, weight: int = 1) -> Iterator[None]:
-    """`weight` of `count` machine-wide units: flocks on files under the agents state dir, which the kernel frees when their holder dies.
-    One claimant at a time takes units: the gate file's holder keeps the units it has found free while it waits for the rest, and a later claimant
-    waits for the gate, so a waiting full check is not passed by a stream of small runs.
-    A waiter with a label says once who holds the units now (each holder writes its label and pid into its files; a file nobody has locked is no holder)."""
-    state = os.environ.get('XDG_STATE_HOME', '')
-    folder = Path(state if state.startswith('/') else Path.home() / '.local' / 'state') / 'agents' / 'limits'  # the XDG spec: a relative value is ignored (as bin/scratch), so every checkout shares one pool
+def slot(name: str, count: int, label: str | None = None, weight: int = 1) -> Iterator[list]:
+    """`weight` of `count` machine-wide units, yielding their open files: flocks on files under the agents state dir, which the kernel frees when
+    the last process holding them is gone. One claimant at a time takes units: the gate file's holder keeps the units it has found free while it
+    waits for the rest, and a later claimant waits for the gate, so a waiting full check is not passed by a stream of small runs.
+    A waiter with a label says once, from the gate, who holds the units it could not take (each holder writes its label and pid into its files
+    before it leaves the gate)."""
+    folder = limits_folder()
     folder.mkdir(parents=True, exist_ok=True)
     files = [(folder / f'{name}.{i}').open('a+') for i in range(count)]
     gate = (folder / f'{name}.gate').open('a+')
@@ -343,31 +338,33 @@ def slot(name: str, count: int, label: str | None = None, weight: int = 1) -> It
             except OSError:
                 pass
             else:
+                busy = []
                 for file in files:
                     if len(taken) == weight:
                         break
                     if file not in taken:
                         try:
                             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except OSError:
+                        except BlockingIOError:
+                            busy.append(file)
                             continue
                         taken.append(file)
                 if len(taken) == weight:
+                    if label:
+                        for file in taken:
+                            file.seek(0)
+                            file.truncate()
+                            file.write(f'{label} (pid {os.getpid()})')
+                            file.flush()
                     fcntl.flock(gate, fcntl.LOCK_UN)
                     break
-            if label and not told:
-                held = list(dict.fromkeys(text for file in files if file not in taken and locked(file.name) and (text := Path(file.name).read_text(encoding='utf-8').strip())))
-                print(f"board: waiting for {weight} of {count} {name} units; held by {', '.join(held) or 'unknown'}", file=sys.stderr)
-                told = True
+                if label and not told:
+                    held = list(dict.fromkeys(text for file in busy if (text := Path(file.name).read_text(encoding='utf-8').strip())))
+                    print(f"board: waiting for {weight} of {count} {name} units; held by {', '.join(held) or 'unknown'}", file=sys.stderr)
+                    told = True
             time.sleep(0.05)
-        if label:
-            for file in taken:
-                file.seek(0)
-                file.truncate()
-                file.write(f'{label} (pid {os.getpid()})')
-                file.flush()
         try:
-            yield
+            yield taken
         finally:
             if label:
                 for file in taken:
@@ -377,37 +374,85 @@ def slot(name: str, count: int, label: str | None = None, weight: int = 1) -> It
             file.close()
 
 
-POOL_LEASE = 'BOARD_POOL_LEASE'  # set in the environment of a workload that runs under pool units: what it starts takes none again
+POOL_LEASE = 'BOARD_POOL_LEASE'  # a workload's environment: the numbers of the test pool's unit fds it was given open (run_pooled)
+
+
+def leased() -> list[int]:
+    """The unit fds this process holds as a workload of the test pool: every fd POOL_LEASE names is open here on one of this pool's unit files,
+    so the reservation is alive; else none (no lease, another pool, an fd closed or reused)."""
+    folder = limits_folder()
+    try:
+        fds = [int(number) for number in os.environ.get(POOL_LEASE, '').split(',')]
+        held = [(stat.st_dev, stat.st_ino) for stat in map(os.fstat, fds)]
+        units = {(stat.st_dev, stat.st_ino) for stat in (os.stat(folder / f'test.{i}') for i in range(POOL_UNITS) if (folder / f'test.{i}').exists())}
+    except (ValueError, OSError):
+        return []
+    return fds if all(unit in units for unit in held) else []
 
 
 @contextlib.contextmanager
-def test_pool(label: str | None, weight: int) -> Iterator[None]:
-    """`weight` units of the test pool, unless this process runs inside a workload that holds some already (POOL_LEASE)."""
-    if os.environ.get(POOL_LEASE):
-        yield
+def test_pool(label: str | None, weight: int) -> Iterator[list[int]]:
+    """`weight` units of the test pool, yielding their fds for run_pooled; inside a workload that holds units of this pool already (leased),
+    none again: it yields those."""
+    lease = leased()
+    if lease:
+        yield lease
     else:
-        with slot('test', POOL_UNITS, label, weight):
-            yield
+        with slot('test', POOL_UNITS, label, weight) as taken:
+            yield [file.fileno() for file in taken]
 
 
-def run_pooled(argv: list[str], **options) -> subprocess.CompletedProcess:
-    """`argv` niced as a workload of the pool, in its own process group, its environment carrying POOL_LEASE. INT, TERM and HUP to board go to
-    that group, and board waits for it, so a stopped board holds its units until its workload is gone. After SIGKILL of board the workload runs on
-    while its units are free: the pool is optimistic then."""
-    process = subprocess.Popen(['nice', '-n', '10', *argv], start_new_session=True, env={**os.environ, POOL_LEASE: '1'}, **options)
+STOP_GRACE = 5  # seconds a stopped workload's process group has to exit before SIGKILL
 
-    def forward(number, _frame):
+
+def run_pooled(argv: list[str], lease: list[int], **options) -> subprocess.CompletedProcess:
+    """`argv` niced as a workload of the test pool, in its own process group. It is given the unit fds `lease` names, open (and their numbers in
+    POOL_LEASE), so the units stay taken as long as any process holding them lives, after board's death too.
+    A stop is a stop: INT, TERM or HUP to board goes to the group, which gets STOP_GRACE seconds before SIGKILL, and board then exits 128 + n,
+    whatever the workload returned (no check verdict, no hand-over)."""
+    stopped: list[int] = []
+    deadline: list[float] = []
+    process: subprocess.Popen | None = None
+    killer: list[threading.Timer] = []  # the SIGKILL at the end of the grace, armed by the first stop
+
+    def kill(number: int) -> None:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, number)
 
-    # only a main thread takes signals (board is one; the tests call it from threads)
-    previous = {number: signal.signal(number, forward) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)} \
+    def halt(number: int) -> None:
+        kill(number)
+        if not killer:  # from outside communicate(), which captured pipes a survivor keeps open would hold until it ends
+            killer.append(threading.Timer(STOP_GRACE, kill, (signal.SIGKILL,)))
+            killer[0].start()
+            deadline.append(time.monotonic() + STOP_GRACE)
+
+    def stop(number, _frame):
+        stopped.append(number)
+        if process is not None:
+            halt(number)
+
+    # before the child exists, so no stop is missed; only a main thread takes signals (board is one; the tests call it from threads)
+    previous = {number: signal.signal(number, stop) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)} \
         if threading.current_thread() is threading.main_thread() else {}
     try:
+        process = subprocess.Popen(['nice', '-n', '10', *argv], start_new_session=True, pass_fds=lease,
+                                   env={**os.environ, POOL_LEASE: ','.join(map(str, lease))}, **options)
+        if stopped:  # a stop that came while the child was being started
+            halt(stopped[0])
         out, err = process.communicate()
+        if stopped:
+            with contextlib.suppress(ProcessLookupError):
+                while time.monotonic() < deadline[0]:  # the leader is gone; the rest of its group shares its grace
+                    os.killpg(process.pid, 0)
+                    time.sleep(0.05)
+                os.killpg(process.pid, signal.SIGKILL)
     finally:
+        for timer in killer:
+            timer.cancel()
         for number, handler in previous.items():
             signal.signal(number, handler)
+    if stopped:
+        raise SystemExit(128 + stopped[0])
     return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
@@ -416,8 +461,8 @@ def slot_command(args) -> int:
     argv = args.argv[1:] if args.argv[:1] == ['--'] else args.argv
     if not argv:
         raise fault('slot: no command; agents board slot -- <command> [args...]')
-    with test_pool(f'{Path.cwd().name}: {argv[0]}', RUN_UNITS):
-        code = run_pooled(argv).returncode
+    with test_pool(f'{Path.cwd().name}: {argv[0]}', RUN_UNITS) as lease:
+        code = run_pooled(argv, lease).returncode
     return code if code >= 0 else 128 - code
 
 
@@ -4677,9 +4722,9 @@ def run_shell(cwd: Path, command: str) -> tuple[int, str]:
     return code, tail(out)
 
 
-def run_check(cwd: Path, command: str) -> tuple[int, str, str]:
-    """The project check's exit status, its stdout (where the failure lines go, q241) and stdout plus stderr for display."""
-    result = run_pooled(['/bin/sh', '-c', command], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+def run_check(cwd: Path, command: str, lease: list[int]) -> tuple[int, str, str]:
+    """The project check's exit status, its stdout (where the failure lines go, q241) and stdout plus stderr for display; `lease`: run_pooled."""
+    result = run_pooled(['/bin/sh', '-c', command], lease, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     return result.returncode, result.stdout, result.stdout + result.stderr
 
 
@@ -4693,7 +4738,7 @@ def failure_counts(stdout: str) -> dict[tuple[str, str], int]:
     return found
 
 
-def base_failures(board: Board, cr: dict, main: Path, base_tip: str) -> dict[tuple[str, str], int]:
+def base_failures(board: Board, cr: dict, main: Path, base_tip: str, lease: list[int]) -> dict[tuple[str, str], int]:
     """The failures at the base commit, cached per project in the repository's common git dir, keyed by the base commit and the
     setup and check settings (q241); a green project has none. A lock makes concurrent hand-overs onto one base run it once: the
     second waits, then reads the first's result. Setup and checks run in a detached worktree of the base."""
@@ -4725,7 +4770,7 @@ def base_failures(board: Board, cr: dict, main: Path, base_tip: str) -> dict[tup
             code, out = run_shell(path, setup)
             if code:
                 raise fault(f'{cr["id"]}: setup failed at the base commit {base_tip[:12]}, so its failures are unknown:\n{out}')
-            base_code, stdout, full = run_check(path, checks)
+            base_code, stdout, full = run_check(path, checks, lease)
             if base_code not in (0, 1) or (base_code == 1 and not failure_counts(stdout)):
                 raise fault(f'{cr["id"]}: the check is broken at the base commit {base_tip[:12]} (exit {base_code}), so its failures are unknown:\n{tail(full)}')
         finally:
@@ -4741,8 +4786,8 @@ def check_verdict(board: Board, cr: dict, main: Path, wt: Path, base_tip: str) -
     """Runs the project check at the tip; passes when no (file, code) failure count rises from the base to the tip (q241).
     The tip check and its base check run as one under CHECK_UNITS of the machine-wide test pool (the base check takes no units of its own,
     so checks cannot deadlock each other)."""
-    with test_pool(cr['id'], CHECK_UNITS):
-        code, stdout, full = run_check(wt, board_setting(board, 'checks'))
+    with test_pool(cr['id'], CHECK_UNITS) as lease:
+        code, stdout, full = run_check(wt, board_setting(board, 'checks'), lease)
         at_tip = failure_counts(stdout)
         # Exit status contract: 0 = ran, the `file code` lines on stdout are the failures; 1 = ran with failures, at least one such
         # line; anything else, or 1 with no line, is a broken check and fails closed.
@@ -4750,7 +4795,7 @@ def check_verdict(board: Board, cr: dict, main: Path, wt: Path, base_tip: str) -
             return False, f'check broken (exit {code}' + (', no failure line on stdout' if code == 1 else '') + f'):\n{tail(full)}', None
         if not at_tip:
             return True, '', None  # no comparison ran
-        base = base_failures(board, cr, main, base_tip)
+        base = base_failures(board, cr, main, base_tip, lease)
         rises = [(f, c) for (f, c), n in sorted(at_tip.items()) if n > base.get((f, c), 0)]
         text = '\n'.join(f'{f} {c}: {base.get((f, c), 0)} -> {at_tip[(f, c)]}' for f, c in rises)
         return not rises, ('new failures:\n' + text) if rises else '', \

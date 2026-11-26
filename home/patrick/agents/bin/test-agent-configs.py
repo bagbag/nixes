@@ -6359,7 +6359,7 @@ def test_board(root: Path, board_env, part: str) -> None:
 
                             def ask():
                                 try:
-                                    results.append(board.base_failures(board_obj, dummy, Path(repo_root), base_tip_now))
+                                    results.append(board.base_failures(board_obj, dummy, Path(repo_root), base_tip_now, []))
                                 except Exception as error:  # a racing hand-over that collides must fail the test, not vanish
                                     errors_seen.append(error)
 
@@ -6370,7 +6370,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                                 raise ValueError(f"concurrent hand-overs onto one base must all get the result: {errors_seen}")
                             first = results[0]
                             board_obj.settings["checks"] = checks_cmd + "; true"
-                            board.base_failures(board_obj, dummy, Path(repo_root), base_tip_now)
+                            board.base_failures(board_obj, dummy, Path(repo_root), base_tip_now, [])
                         if counter.read_text().count("run") != 2 or first != {("a.ts", "E1"): 1, ("b.ts", "E2"): 1} or any(r != first for r in results):
                             raise ValueError(f"the base run must happen once per (base commit, settings) however many hand-overs ask: {counter.read_text()!r} {results}")
                         # Machine-wide limits (nixes-ol927): a slot is an flock a dying holder frees, a waiter names the holders once, and a
@@ -6426,9 +6426,9 @@ def test_board(root: Path, board_env, part: str) -> None:
                             held_during = []
                             real_run_check = board.run_check
 
-                            def watched(cwd, command):
-                                held_during.append(sum(board.locked(str(limits / f"test.{i}")) for i in range(board.POOL_UNITS)))
-                                return real_run_check(cwd, command)
+                            def watched(cwd, command, *lease):
+                                held_during.append(sum(flock_held(limits / f"test.{i}") for i in range(board.POOL_UNITS)))
+                                return real_run_check(cwd, command, *lease)
 
                             os.environ.pop(board.POOL_LEASE, None)
                             with patch.object(board, "POOL_UNITS", board.CHECK_UNITS), patch.object(board, "run_check", watched):
@@ -6436,9 +6436,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                             if held_during != [board.CHECK_UNITS] * 2:
                                 raise ValueError(f"the tip check and the base check must run under CHECK_UNITS of the pool: {held_during}")
                             held_during.clear()
-                            with patch.dict(os.environ, {board.POOL_LEASE: "1"}), board.slot("test", board.POOL_UNITS, "outer", board.POOL_UNITS), \
+                            import fcntl
+                            units = [(limits / f"test.{i}").open("a+") for i in range(board.POOL_UNITS)]  # the outer workload's units, its lease naming two
+                            [fcntl.flock(unit, fcntl.LOCK_EX) for unit in units]
+                            with patch.dict(os.environ, {board.POOL_LEASE: ",".join(str(unit.fileno()) for unit in units[:board.CHECK_UNITS])}), \
                                     patch.object(board, "run_check", watched):
                                 board.check_verdict(board_obj, dummy, Path(repo_root), Path(repo_root), base_tip_now)
+                            [unit.close() for unit in units]
                             if held_during != [board.POOL_UNITS]:  # the base result is cached by now
                                 raise ValueError(f"a check under a held lease must take no units of its own: {held_during}")
                             board_obj.settings["checks"] = base_open
@@ -7343,15 +7347,15 @@ def test_board(root: Path, board_env, part: str) -> None:
                         probe.settings.update({"setup": "true", "checks": "echo 'z.ts Z1'; exit 1"})
                         dummy = {"id": "heal", "metadata": {}}
                         with patch.object(board, "project_settings", lambda: {name: (lambda key: probe.settings.get(key.rsplit(".", 1)[1], ""))(key) for name, key in board.SETTINGS.items()}):
-                            first = board.base_failures(probe, dummy, Path(repo_root), tip_now)
+                            first = board.base_failures(probe, dummy, Path(repo_root), tip_now, [])
                             victim = next(f for f in cache_dir.iterdir() if not f.name.endswith((".lock", ".tmp")) and f.read_text().startswith("z.ts"))
                             victim.write_text("not a result row\n", encoding="utf-8")
-                            healed = board.base_failures(probe, dummy, Path(repo_root), tip_now)  # C1
+                            healed = board.base_failures(probe, dummy, Path(repo_root), tip_now, [])  # C1
                             leftover = Path(repo_root, ".worktrees") / f".base-{victim.name[:12]}"
                             victim.unlink()
                             leftover.mkdir(parents=True)
                             (leftover / "junk").write_text("x", encoding="utf-8")
-                            rebuilt = board.base_failures(probe, dummy, Path(repo_root), tip_now)  # C2
+                            rebuilt = board.base_failures(probe, dummy, Path(repo_root), tip_now, [])  # C2
                         if not (first == healed == rebuilt == {("z.ts", "Z1"): 1}) or leftover.exists():
                             raise ValueError(f"C1/C2: the cache must heal from a corrupt file and a leftover worktree: {first} {healed} {rebuilt}")
                         # C3: a symlink at the base path is dropped, never followed (its target keeps its uncommitted file); a registered
@@ -7365,11 +7369,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                         with patch.object(board, "project_settings", lambda: {name: (lambda key: probe.settings.get(key.rsplit(".", 1)[1], ""))(key) for name, key in board.SETTINGS.items()}):
                             victim.unlink()
                             leftover.symlink_to(other)
-                            linked = board.base_failures(probe, dummy, Path(repo_root), tip_now)
+                            linked = board.base_failures(probe, dummy, Path(repo_root), tip_now, [])
                             victim.unlink()
                             git("worktree", "add", "--detach", str(leftover), tip_now)
                             shutil.rmtree(leftover)
-                            taken = board.base_failures(probe, dummy, Path(repo_root), tip_now)
+                            taken = board.base_failures(probe, dummy, Path(repo_root), tip_now, [])
                         registered = git("worktree", "list", "--porcelain")
                         if (linked != {("z.ts", "Z1"): 1} or taken != linked or not (other / "uncommitted.txt").is_file()
                                 or leftover.exists() or str(gone) not in registered):
@@ -15513,6 +15517,17 @@ def test_dispatcher(root: Path) -> None:
                 raise ValueError(f"dispatcher returned {result.returncode} for {option}, expected {expected}")
 
 
+def flock_held(path: Path) -> bool:
+    """Whether some process holds the flock of the board slot file `path` now."""
+    import fcntl
+    with path.open("a+") as probe:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 BOARD_RULES_SHARDS = 4  # the registered cases run in this many parts, side by side; "rest" runs the repros and the random sequences
 BOARD_RULES_PARTS = (*(f"cases-{shard}" for shard in range(BOARD_RULES_SHARDS)), "rest")
 
@@ -15549,33 +15564,70 @@ def test_board_test_pool(root: Path, board_env) -> None:
                                ([2, 1], 2, True), ([2, 1, 1], 2, False)):
         if admitted(held, weight) != fits:
             raise ValueError(f"a pool of {board.POOL_UNITS} with holders {held}: a run of {weight} must {'start' if fits else 'wait'}")
-    # A waiting check is not passed by later runs: 4 of 5 units are held (3 and 1), the check takes the free one and holds the gate for the
-    # last, and a 1-unit claimant starts only once the gate is free; the freed unit goes to the check, so the check's units come first.
+    # A waiting check is not passed by later runs: 4 of 5 units are held (3 and 1), the check takes the free one and keeps the gate while it waits
+    # for the last, and a later 1-unit claimant is refused at that gate (seen on its flock calls) until the check is in.
     os.environ.pop(board.POOL_LEASE, None)
     limits = Path(os.environ["XDG_STATE_HOME"], "agents", "limits")
     order = []
+    at_gate, refused, passed = threading.Event(), threading.Event(), threading.Event()
+    real_flock = fcntl.flock
+
+    def spy(file, operation):
+        name, me = Path(getattr(file, "name", "")).name, threading.current_thread().name
+        try:
+            real_flock(file, operation)
+        except OSError:
+            if me == "check" and name != "test.gate":
+                at_gate.set()  # only the gate's holder tries units
+            elif me == "run" and name == "test.gate":
+                refused.set()
+            raise
+        if me == "run" and name == "test.gate" and operation & fcntl.LOCK_EX:
+            passed.set()
 
     def claim(label: str, weight: int):
         with board.slot("test", board.POOL_UNITS, None, weight):
             order.append(label)
 
-    with contextlib.ExitStack() as keep, contextlib.ExitStack() as leaving:
+    with patch.object(fcntl, "flock", spy), contextlib.ExitStack() as keep, contextlib.ExitStack() as leaving:
         keep.enter_context(board.slot("test", board.POOL_UNITS, "keep", 3))
         leaving.enter_context(board.slot("test", board.POOL_UNITS, "leaving", 1))
-        check = threading.Thread(target=claim, args=("check", 2), daemon=True)
+        check = threading.Thread(target=claim, args=("check", 2), name="check", daemon=True)
         check.start()
-        deadline = time.monotonic() + 10
-        while not board.locked(str(limits / "test.gate")) and time.monotonic() < deadline:
-            time.sleep(0.01)
-        run = threading.Thread(target=claim, args=("run", 1), daemon=True)
+        if not at_gate.wait(10):
+            raise ValueError("the check must wait at the gate for its second unit")
+        run = threading.Thread(target=claim, args=("run", 1), name="run", daemon=True)
         run.start()
-        time.sleep(0.3)  # the run polls a few times against the gate the check holds
-        if order:
-            raise ValueError(f"a run must wait behind a waiting check: {order}")
+        if not refused.wait(10) or passed.is_set() or order:
+            raise ValueError(f"a later run must be refused at the gate a waiting check keeps: passed {passed.is_set()}, {order}")
         leaving.close()
         [t.join(10) for t in (check, run)]
     if order != ["check", "run"]:
         raise ValueError(f"the waiting check must get in before the later run: {order}")
+    # A lease is proof (nixes-ol927): test_pool takes no units only for fds open here on this pool's unit files; a bare marker, another file or
+    # a closed fd goes through admission (all 5 units held, so it waits).
+    units = [(limits / f"test.{i}").open("a+") for i in range(board.POOL_UNITS)]
+    elsewhere = (limits / "elsewhere").open("a+")
+    waiters = []
+    try:
+        [fcntl.flock(file, fcntl.LOCK_EX) for file in units]
+        fds = ",".join(str(file.fileno()) for file in units[:2])
+        for value, skips in ((fds, True), ("1", False), (str(elsewhere.fileno()), False), (f"{fds},99999", False)):
+            entered = threading.Event()
+
+            def enter(entered=entered):
+                with board.test_pool(None, 1):
+                    entered.set()
+
+            with patch.dict(os.environ, {board.POOL_LEASE: value}):
+                waiter = threading.Thread(target=enter, daemon=True)
+                waiter.start()
+                if entered.wait(5 if skips else 0.5) != skips:
+                    raise ValueError(f"a lease of {value!r} must {'skip' if skips else 'go through'} admission")
+            waiters.append(waiter)
+    finally:
+        [file.close() for file in (*units, elsewhere)]
+    [waiter.join(10) for waiter in waiters]
     if (board.POOL_UNITS, board.CHECK_UNITS, board.RUN_UNITS) != (5, 2, 1):
         raise ValueError("the pool is 5 units, a check 2, a run 1")
     killer = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfiles = [open(f'{sys.argv[1]}/test.{i}', 'a+') for i in range(5)]\n"
@@ -15644,23 +15696,70 @@ def test_board_test_pool(root: Path, board_env) -> None:
         if alive or code != 143:
             raise ValueError(f"TERM to board slot must stop its command before board exits with the command's status: alive {alive}, exit {code}")
     finally:
-        stopped.kill()
-        with contextlib.suppress(Exception):
-            os.kill(int(pidfile.read_text()), 9)
+        if stopped.poll() is None:  # board still runs, so its sleeper is ours yet
+            with contextlib.suppress(Exception):
+                os.kill(int(pidfile.read_text()), 9)
+            stopped.kill()
+
+    def pool_free() -> bool:
+        """Whether all units of the pool come free within 10 s."""
+        def take():
+            with board.slot("test", board.POOL_UNITS, None, board.POOL_UNITS):
+                pass
+
+        whole = threading.Thread(target=take, daemon=True)
+        whole.start()
+        whole.join(10)
+        return not whole.is_alive()
+
+    # The units are the workload's (nixes-ol927): board passes their fds into it, so a SIGKILL of board leaves them taken while the workload runs.
+    killed = subprocess.Popen([*entry, "sh", "-c", "echo $$; exec sleep 60"], env=env, stdout=subprocess.PIPE, text=True)
+    workload = int(killed.stdout.readline())
+    try:
+        killed.kill()
+        killed.wait(10)
+        if not any(flock_held(limits / f"test.{i}") for i in range(board.POOL_UNITS)):
+            raise ValueError("a SIGKILL of board must leave its unit taken while its workload runs")
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(workload, 9)
+    # A stop is a stop: TERM to board fails the run whatever the workload returns (its trap exits 0), and what ignores TERM is killed after a grace.
+    stopping = subprocess.Popen([*entry, "sh", "-c", "trap 'exit 0' TERM; sh -c 'trap \"\" TERM; echo $$; exec sleep 30' & wait"], env=env,
+                                stdout=subprocess.PIPE, text=True)
+    ignorer = int(stopping.stdout.readline())
+    try:
+        stopping.terminate()
+        code = stopping.wait(30)
+    finally:
+        if stopping.poll() is None or stopping.returncode != 143:  # board left its workload running
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(ignorer, 9)
+            stopping.kill()
+    if code != 143:
+        raise ValueError(f"a stopped board slot must exit 143 whatever its command returns: {code}")
+    if not pool_free():
+        raise ValueError("a stopped board slot must leave no process holding its unit")
     # Waiters name only holders alive now (a dead holder's label stays in its file), and a relative XDG_STATE_HOME is ignored like bin/scratch does.
     (limits / "x.1").write_text("ghost (pid 1)")
-    told = io.StringIO()
+
+    class Told(io.StringIO):
+        written = threading.Event()
+
+        def write(self, text):
+            self.written.set()
+            return super().write(text)
+
+    told = Told()
 
     def second():
         with contextlib.redirect_stderr(told), board.slot("x", 2, "waiter", 2):
             pass
 
-    with board.slot("x", 2, "alive", 1), (limits / "x.gate").open("a+") as gate:
-        fcntl.flock(gate, fcntl.LOCK_EX)  # another claimant at the gate: the waiter takes no unit, so the ghost's file stays unlocked
+    with board.slot("x", 2, "alive", 1):
         late = threading.Thread(target=second, daemon=True)
         late.start()
-        time.sleep(0.5)
-        fcntl.flock(gate, fcntl.LOCK_UN)
+        if not told.written.wait(10):
+            raise ValueError("a waiter must say who holds the units")
     late.join(10)
     if "alive" not in told.getvalue() or "ghost" in told.getvalue():
         raise ValueError(f"a waiter must name the live holders only: {told.getvalue()!r}")
