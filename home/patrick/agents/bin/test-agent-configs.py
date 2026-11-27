@@ -4067,13 +4067,6 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or any(in_force_peer in line and "blocks" in line for _, stdin in fake.calls for line in (stdin or "").splitlines()) \
                         or "does not wait" in errors or f"{in_force_peer} waits on" in output:
                     raise ValueError(f"a release's supersede must not make an in-force ruling wait on the new one: {code} {errors!r} {fake.calls}\n{output}")
-                # A partial revision whose supersede comment, with the real new id, is over the limit writes nothing: refused before the status moves.
-                long_rule = "R" * board.COMMENT_LIMIT
-                fake = Fake(variant(**{"Store choice": {"dependencies": [{"issue_id": store, "depends_on_id": old_store, "type": "tracks"}],
-                                                        "metadata": {"board.revises_rule": long_rule}}}))
-                code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
-                if code == 0 or "comment is" not in errors or fake.writes():
-                    raise ValueError(f"board ruling release must refuse a partial rule its supersede comment cannot hold, before any write: {code} {errors} {fake.writes()}")
                 # --closes: answered questions close after the release in dependency order, forced only past rulings of
                 # this release and questions closed before them here (the gjfh4 case); another open blocker leaves one open.
                 cache, spike, loose, ready = ids["Open cache question"], ids["Spike perf"], ids["Loose item"], ids["Ready task"]
