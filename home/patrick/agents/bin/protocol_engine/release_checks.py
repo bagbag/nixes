@@ -120,6 +120,11 @@ def board_check_accept(ctx: Context, report: dict) -> str:
             statuses(ctx, [sup['old'] for sup in supersedes])
         except ProtocolError as error:
             problems.append(f'supersedes: {error}')
+    for index, sup in enumerate(supersedes if not problems else ()):  # the board's own rules (tracks.partial among them) judge each row now, not midway through the release
+        partial = ['--partial', sup['partial']] if sup.get('partial') is not None else []
+        result = ctx.board.run('ruling', 'supersede', sup['old'], '--with', sup['new'], *partial, '--dry-run')
+        if result.returncode != 0:
+            problems.append(f"supersedes[{index}]: {result.stderr.strip() or result.stdout.strip()}")
     if problems:
         fail('board check: ' + '; '.join(problems))
     r['checks'] = checks

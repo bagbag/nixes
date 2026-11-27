@@ -7773,16 +7773,17 @@ def gone_hold(board: Board, issue: dict, actor: str) -> bool:
     return bool(held) and session_actor(held) != session_actor(actor) and holder_gone(board, board.registry(), held)
 
 
-def replaceable_refusal(board: Board, old: str) -> BoardError | None:
+def replaceable_refusal(board: Board, old: str, partial: bool = False) -> BoardError | None:
     """Why `old` cannot be replaced or revised (tracks.revisable): a ruling is decided, in force, or closed planned; not an open question,
-    a closed one, or one already superseded. A closed record superseded by the replacing record itself is the caller's to skip first."""
+    a closed one, or one already superseded. A closed record superseded by the replacing record itself is the caller's to skip first.
+    `partial`: a partial revision, which a partial supersede of another rule leaves possible; partial_refusal judges it."""
     issue = board.by_id.get(old)
     if issue is None:
         return bad_input(f'{old}: unknown')
     if issue.get('issue_type') != 'decision':
         return bad_input(f'{old}: not another decision ruling')
     if issue['status'] == 'closed':
-        if superseding(board, old):
+        if superseding(board, old) and not partial:
             return refuse('tracks.revisable', f'{old}: closed and already superseded')
         if missing := missing_sections(str(issue.get('description') or '')):
             return refuse('tracks.revisable', f"{old}: closed question, not a planned ruling (missing {', '.join(missing)})")
@@ -8190,7 +8191,7 @@ def revise(board: Board, args) -> int:
     _, waits = edge_rules(board, links, 'ruling', types, parse_holds(value) if value is not None else ())
     require_holds_declared(waits, types, value)
     holds = waits['item'][0]
-    if refusal := replaceable_refusal(board, args.old) or partial_refusal(board, args.old, args.partial):
+    if refusal := replaceable_refusal(board, args.old, args.partial is not None) or partial_refusal(board, args.old, args.partial):
         raise refusal
     old = board.by_id[args.old]
     labels = args.label if args.label \
@@ -8233,8 +8234,10 @@ def release_plan(board: Board, ids: list[str], closes: list[tuple[str, list[str]
         for old in board.revises(issue['id']):
             superseded_chain(board, old, issue['id'], rule_of(issue), superseded)
     taking = []  # a gone session's hold on a record about to be superseded, taken first
-    for old, row in superseded.items():  # every record the supersedes reach: a live session's hold refuses first
-        if refusal := hold_refusal(board, board.by_id.get(old, {'id': old}), actor):
+    for old, row in superseded.items():  # every record the supersedes reach: a partial one takes a rule in force, a live session's hold refuses first
+        if row['rule'] is not None and (refusal := partial_refusal(board, old, row['rule'])):
+            problems.append((row['by'], refusal))
+        elif refusal := hold_refusal(board, board.by_id.get(old, {'id': old}), actor):
             problems.append((row['by'], refusal))
         elif gone_hold(board, board.by_id.get(old, {'id': old}), actor):
             taking.append(old)
@@ -8492,9 +8495,10 @@ def partial_text(rule: str, new: str) -> str:
 
 
 def supersede_pair(board: Board, old: str, new: str, rule: str | None, actor: str, carry: bool = False,
-                   closing: frozenset[str] = frozenset()) -> list[str]:
+                   closing: frozenset[str] = frozenset(), dry_run: bool = False) -> list[str]:
     """Supersedes old by new, wholly or (rule not None) one rule; the items that could not wait on the new record. `carry`: a
-    whole replacement takes over the revisions the old record still has pending (`closing`: see carry_revisions)."""
+    whole replacement takes over the revisions the old record still has pending (`closing`: see carry_revisions). `dry_run`:
+    the refusals before the first write (a partial one's edge rules included), nothing written."""
     # bd allows one edge per pair: drop an existing link between the two records (a revise link included) first.
     partial = [(old, new, 'supersedes')] if rule is not None else []
     if rule:
@@ -8504,9 +8508,13 @@ def supersede_pair(board: Board, old: str, new: str, rule: str | None, actor: st
         raise refusal
     if refusal := hold_refusal(board, board.by_id.get(old, {'id': old}), actor):
         raise refusal
+    removes = [(a, b, kind) for a, b, kind in board.between(old, new) if kind != 'parent-child' and (a, b, kind) not in partial]
+    if dry_run:
+        if partial:
+            edge_rules(board, partial, 'ruling', removes=removes)
+        return []
     if gone_hold(board, board.by_id.get(old, {'id': old}), actor):
         take(board, argparse.Namespace(ids=[old], force=None, agreed=None))
-    removes = [(a, b, kind) for a, b, kind in board.between(old, new) if kind != 'parent-child' and (a, b, kind) not in partial]
     carried, uncarried = carry_revisions(board, old, new, closing) if carry and rule is None else ([], [])
     if rule is not None:
         write_edges(board, 'ruling', f'board ruling supersede {old} --with {new}', partial, removes)
@@ -8539,7 +8547,10 @@ def supersede(board: Board, args) -> int:
         require_open(board, [args.new])  # a full replacement blocks items on the new record until it is planned
     elif args.new not in board.by_id:
         raise bad_input(f'unknown {args.new}')  # a closed record still supersedes one rule: the edge is the record
-    return 1 if supersede_pair(board, args.old, args.new, args.partial, actor, carry=True) else 0
+    failed = supersede_pair(board, args.old, args.new, args.partial, actor, carry=True, dry_run=args.dry_run)
+    if args.dry_run:
+        print('valid')
+    return 1 if failed else 0
 
 
 def superseding(board: Board, item_id: str) -> list[str]:
@@ -9238,7 +9249,7 @@ EXAMPLES = {
     'review': 'agents board review open <cr>',
     'ruling revise': 'agents board ruling revise <old> --title "May X replace Y?" --body-file packet.md --partial "Rule 2" --holds <id>,<id> [--dry-run]',
     'ruling release': 'agents board ruling release <id> <id> --closes <question>=<id> --closes <question>=<id>,<id> [--dry-run [--json]]',
-    'ruling supersede': 'agents board ruling supersede <old> --with <new> --partial "Rule 2"',
+    'ruling supersede': 'agents board ruling supersede <old> --with <new> --partial "Rule 2" [--dry-run]',
     'cr': 'agents board cr land <cr> --tip <sha> --base <sha>',
     'ruling': 'agents board ruling record <id> record.md',
     'bd': 'agents board bd list --status open --json  (bd runs read-only: writes have board verbs; agents board bd --raw --yes <args> when none does)',
@@ -9273,7 +9284,7 @@ def bd_word(argv: list[str]) -> str:
 
 def is_dry_run(argv: list[str]) -> bool:
     """A verb's check-only form: no write, no sync."""
-    return '--dry-run' in argv and (argv[:1] == ['create'] or argv[:2] in (['ruling', 'revise'], ['ruling', 'release']))
+    return '--dry-run' in argv and (argv[:1] == ['create'] or argv[:2] in (['ruling', 'revise'], ['ruling', 'release'], ['ruling', 'supersede']))
 
 
 def writes(argv: list[str]) -> bool:
@@ -9602,6 +9613,7 @@ def run_command(argv: list[str]) -> int:
     sub.add_argument('old', type=board_id)
     sub.add_argument('--with', dest='new', required=True, type=board_id)
     sub.add_argument('--partial', metavar='RULE', nargs='?', const='', help='one rule of the old record: add the edge only')
+    sub.add_argument('--dry-run', action='store_true', help='the refusals before the first write, nothing written')
     add('bd', 'run any bd command with your actor (agents board bd <args>)', None)
     sub = add('handover', 'comment the evidence and hand your item over for review', handover)
     sub.add_argument('id', type=board_id)

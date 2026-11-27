@@ -458,9 +458,35 @@ def t_child_ids() -> None:
         run('a', 'ruling', 'record', new, str(draft))
         run('a', 'ruling', 'release', new)
     one = run('a', 'ruling', 'supersede', planned, '--with', firsts, '--partial', 'Rule 1')
+    revised = run('a', 'ruling', 'revise', planned, '--partial', 'Rule 2', '--title', 'May rule two change?', '--body-file', str(draft), '--holds', 'none')
     two = run('a', 'ruling', 'supersede', planned, '--with', seconds, '--partial', 'Rule 2')
     check(closed == 0 and one[0] == 0 and two[0] == 0 and linked(planned, firsts, 'supersedes') and linked(planned, seconds, 'supersedes'),
           'supersede --partial: a planned ruling takes a second partial supersede of another rule', (closed, one, two))
+    whole = run('a', 'ruling', 'revise', released, '--partial', 'Rule 1', '--title', 'May a replaced rule change?', '--body-file', str(draft), '--holds', 'none')
+    check(revised[0] == 0 and whole[0] != 0 and 'rule in force' in whole[2],
+          'revise --partial: a partial supersede leaves the next rule revisable; a whole supersede does not', (revised, whole))
+
+    # A partial revision whose target left force (reopened) is refused by the release, dry run and real run alike, before any write.
+    target = decision('planned ruling reopened under a revision')
+    run('a', 'ruling', 'record', target, str(draft))
+    run('a', 'ruling', 'release', target)
+    run('a', 'close', target, '--reason', 'planned in the test items')
+    reviser = run('a', 'ruling', 'revise', target, '--partial', 'Rule 1', '--title', 'May rule one of the reopened change?', '--body-file', str(draft), '--holds', 'none')[1].strip()
+    run('a', 'claim', reviser)
+    run('a', 'ruling', 'record', reviser, str(draft))
+    reopened = run('a', 'reopen', target)[0]
+    planned_rc, plan_out, _, _ = run('a', 'ruling', 'release', reviser, '--dry-run', '--json')
+    refused = json.loads(plan_out or '{}').get('refused') or []
+    rc, out, err, _ = run('a', 'ruling', 'release', reviser)
+    check(reopened == 0 and planned_rc == 0 and any(row['id'] == reviser and 'rule in force' in row['reason'] for row in refused)
+          and rc != 0 and status_of(reviser) == 'decided' and not linked(target, reviser, 'supersedes'),
+          'release: a partial revision of a reopened ruling is refused before any write', (reopened, plan_out, rc, err, out))
+    # The protocol's board check asks the same rule through supersede --dry-run: refused, nothing written.
+    rc, out, err, _ = run('a', 'ruling', 'supersede', target, '--with', reviser, '--partial', 'Rule 1', '--dry-run')
+    check(rc != 0 and 'rule in force' in err and not linked(target, reviser, 'supersedes'),
+          'supersede --dry-run: a partial supersede of an open record is refused, nothing written', (rc, err, out))
+    rc, out, err, _ = run('a', 'ruling', 'supersede', planned, '--with', seconds, '--partial', 'Rule 3', '--dry-run')
+    check(rc == 0 and not err.strip(), 'supersede --dry-run: an eligible partial supersede passes', (rc, err, out))
 
     # Resume a release stopped after its status write and one of its supersedes.
     first, second, third = decision('first old ruling b'), decision('second old ruling b'), decision('third old ruling b')

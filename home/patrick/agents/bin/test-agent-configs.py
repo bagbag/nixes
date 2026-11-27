@@ -9622,6 +9622,12 @@ elif args[:1] == ["release"] and "--dry-run" in args:
     print(json.dumps({"release": [i for i in named if i not in [row["id"] for row in drafts]], "drafts": drafts,
                       "closes": {q: recs.split(",") for q, recs in closes if items.get(q, {}).get("status") != "closed"},
                       "skipped": [q for q, _ in closes if items.get(q, {}).get("status") == "closed"], "refused": refused}))
+elif args[:1] == ["supersede"] and "--dry-run" in args:
+    # config "supersedeRefuse": {old: reason} the board's supersede refuses (tracks.partial and the rest); nothing written
+    if reason := config.get("supersedeRefuse", {}).get(args[1]):
+        print(f"board: {reason}", file=sys.stderr)
+        sys.exit(1)
+    print("valid")
 elif args[:1] in (["release"], ["supersede"]):
     # release and supersede change statuses in the config, as the board would; "fail" ids exit 1 after the writes
     items = config.setdefault("items", {})
@@ -12919,6 +12925,16 @@ def test_protocol(root: Path, part: str) -> None:
                                    "supersedes": [{"old": "fx-typo", "new": "fx-z1"}]}, needle="unknown fx-typo", cwd=repo)
             if [c for c in calls() if engine_verb(c) in ("release", "supersede", "record")] or shown(cwd=repo)["step"] != "board-check":
                 raise ValueError("a supersede of an unknown record must be refused at Board check, before any write")
+            # A partial supersede the board refuses (here a dropped ruling: tracks.partial) is refused at Board check, by the board's own dry run.
+            patch_config(unknown=[], items={**json.loads(config.read_text())["items"], "fx-gone-rule": {"status": "closed", "issue_type": "decision"}},
+                         supersedeRefuse={"fx-gone-rule": "fx-gone-rule: closed, not a ruling in force: a partial revision supersedes a rule in force"})
+            calls()
+            refused("step", stdin={"checks": {"fx-z1": {**nones, "revises": [{"item": "fx-gone-rule", "action": "supersede rule 1"}]}},
+                                   "supersedes": [{"old": "fx-gone-rule", "new": "fx-z1", "partial": "Rule 1"}]}, needle="not a ruling in force", cwd=repo)
+            logged = calls()
+            made = [c["args"] for c in logged if engine_verb(c) in ("release", "supersede", "record", "supersede --dry-run")]
+            if made != [["ruling", "supersede", "fx-gone-rule", "--with", "fx-z1", "--partial", "Rule 1", "--dry-run"]] or shown(cwd=repo)["step"] != "board-check":
+                raise ValueError(f"a partial supersede the board refuses must be refused at Board check by its dry run, before any write: {made}")
             proto("abandon", cwd=repo)
             patch_config(unknown=[], items={**json.loads(config.read_text())["items"], "fx-z1": {"status": "closed"}})  # abandoned: settled, so no later count holds it
             # The same draft outside the round (only the reviser named): the retry finds it in the status read and finishes.
@@ -17392,7 +17408,9 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("status.release-closes", {("ruling release", "any"): refused(["ruling", "release", "r-dec", "--closes", "r-q=r-dec"], "neither releases", issues=W(("r-q", "r-t", "blocks")), actor=lead)})
     add("tracks.partial", {("ruling revise", "partial"): refused(["ruling", "revise", "r-dec", "--title", "t", "--body-file", str(body), "--holds", "none", "--partial", "Rule 2"],
                                                                  "ruling record", actor=lead),
-                           ("ruling supersede", "partial"): refused(["ruling", "supersede", "r-dec", "--with", "r-rule", "--partial", "Rule 2"], "ruling record", actor=lead)})
+                           ("ruling supersede", "partial"): refused(["ruling", "supersede", "r-dec", "--with", "r-rule", "--partial", "Rule 2"], "ruling record", actor=lead),
+                           ("ruling release", "partial"): refused(RELEASE, "rule in force", writes=[], actor=lead,
+                                                                  issues=revises(("r-dec", "r-q"), r_dec={"metadata": {"board.revises_rule": "Rule 2"}}))})
     add("status.release-holds", {("ruling record", "waits-on"): refused([*RECORD, "--unratified", "--waits-on", "r-q"], "r-q", actor=lead)})
     add("tracks.revisable", {("ruling revise", "any"): refused(["ruling", "revise", "r-q", "--title", "t", "--body-file", str(body), "--holds", "none"], "not yet a ruling", actor=lead),
                              ("ruling record", "replaces"): refused(["ruling", "record", "r-dec", str(body), "--replaces", "r-q"], "not decided or released", actor=lead)})
