@@ -4178,6 +4178,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                 code, _, errors = invoke(["ruling", "release", ids["Open cache question"]], fake, "lead0001")
                 if code != 1 or "held by aaaa1111, another live session" not in errors or fake.writes():
                     raise ValueError(f"a release must refuse superseding a record another live session holds: {code} {errors!r} {fake.writes()}")
+                # The hold check reaches the whole supersede chain: a live hold on a record only a replaced record revises refuses too.
+                chained = variant(**{"Open cache question": {"status": "decided", "dependencies": [{"issue_id": reviser, "depends_on_id": store, "type": "tracks"}]},
+                                     "Store choice": {"status": "decided", "dependencies": [{"issue_id": store, "depends_on_id": ids["Old store ruling"], "type": "tracks"}]},
+                                     "Old store ruling": {"assignee": "aaaa1111"}})
+                fake = Fake(chained)
+                code, _, errors = invoke(["ruling", "release", reviser], fake, "lead0001")
+                if code != 1 or ids["Old store ruling"] not in errors or fake.writes():
+                    raise ValueError(f"a live hold on an indirect chain record must refuse before any write: {code} {errors!r} {fake.writes()}")
                 # A closed record (planned) keeps its planner as assignee: history, not a hold, so its revision releases.
                 fake = Fake(variant(**{"Open cache question": {"status": "decided", "dependencies": [
                     {"issue_id": ids["Open cache question"], "depends_on_id": store, "type": "tracks"}]}, "Store choice": {"status": "closed", "assignee": "aaaa1111"}}))

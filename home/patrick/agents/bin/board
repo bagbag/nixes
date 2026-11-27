@@ -8235,12 +8235,15 @@ def release_plan(board: Board, ids: list[str], closes: list[tuple[str, list[str]
     for issue in rulings:  # the supersede comment of a partial revision, with the real new id, before any record comes into force (comments.size)
         if issue['id'] not in drafts and isinstance(issue.get('metadata'), dict) and (rule := issue['metadata'].get(REVISES_RULE)) and board.revises(issue['id']):
             refuse_long_comment(partial_text(rule, issue['id']))
+    for draft in drafts - superseded.keys():  # revised by a draft of the call itself: it stays decided, as its reviser does
+        reviser = next(issue['id'] for issue in rulings if draft in board.revises(issue['id']))
+        superseded[draft] = {'by': reviser, 'rule': rule_of(board.by_id[reviser])}
     kept, skipped, found = answered_refusals(board, closes, actor)
     problems += found
     for question, records in kept:
         if unknown := [record for record in records if record not in ids]:
             problems.append((question, bad_input(f"{question}: answered by {', '.join(unknown)}, which this call does not release")))
-    problems += closing_refusals(board, kept, set(ids), drafts, rulings)
+    problems += closing_refusals(board, kept, set(ids), drafts, superseded)
     carried = answer_waits(board, kept) if not problems else []
     if carried:
         try:  # the waits the answered questions hand on meet every wait rule before the first write
@@ -8253,9 +8256,6 @@ def release_plan(board: Board, ids: list[str], closes: list[tuple[str, list[str]
         lint = json.loads(bd_checked('lint', *(issue['id'] for issue in pending), '--json') or '{}')
         unlinted = [(result['id'], f"{result['id']}: missing {', '.join(result.get('missing') or [])}")
                     for result in lint.get('results') or [] if result.get('missing')]
-    for draft in drafts - superseded.keys():  # revised by a draft of the call itself: it stays decided, as its reviser does
-        reviser = next(issue['id'] for issue in rulings if draft in board.revises(issue['id']))
-        superseded[draft] = {'by': reviser, 'rule': rule_of(board.by_id[reviser])}
     return {'release': [] if problems or unlinted else [issue['id'] for issue in releasing], 'pending': [issue['id'] for issue in pending], 'in_call': drafts,
             'drafts': [{'id': old, **row} for old, row in superseded.items() if board.by_id.get(old, {}).get('status') == 'decided'],
             'closes': kept, 'skipped': skipped, 'taking': taking, 'problems': problems, 'unlinted': [text for _, text in unlinted],
@@ -8360,17 +8360,18 @@ def answered_refusals(board: Board, closes: list[tuple[str, list[str]]], actor: 
     return left, skipped, problems
 
 
-def closing_refusals(board: Board, kept: list[tuple[str, list[str]]], ids: set[str], drafts: set[str], rulings: list[dict]) -> list[tuple[str, BoardError]]:
+def closing_refusals(board: Board, kept: list[tuple[str, list[str]]], ids: set[str], drafts: set[str], superseded: dict[str, dict]) -> list[tuple[str, BoardError]]:
     """status.release-closes, for `ruling release --closes` before the first write: a question closes on a ruling that comes into force (not
-    only on drafts the call replaces, which it names the replacement of) and once every unsettled blocker is a ruling of the call or another
-    question it closes (close_answered's rule: a close that would stop midway is refused here, so the dry run says what the call does)."""
+    only on drafts the call replaces, which it names the final replacement of) and once every unsettled blocker is a ruling of the call, a record
+    the call supersedes or another question it closes (close_answered's rule: a close that would stop midway is refused here, so the dry run
+    says what the call does)."""
     problems = []
+    closing = {q for q, _ in kept}
     for question, records in kept:
         if all(record in drafts for record in records):
-            replacement = {record: next(i['id'] for i in rulings if record in board.revises(i['id'])) for record in records}
             problems.append((question, refuse('status.release-closes', f"{question}: answered only by "
-                             + ', '.join(f'{record}, a draft {by} replaces' for record, by in replacement.items()) + '; close it citing the replacement')))
-        elif others := [b for b in board.unsettled_blockers(question) if b not in ids and b not in {q for q, _ in kept}]:
+                             + ', '.join(f"{record}, a draft {superseded[record]['by']} replaces" for record in records) + '; close it citing the replacement')))
+        elif others := [b for b in board.unsettled_blockers(question) if b not in ids and b not in closing and b not in superseded]:
             problems.append((question, refuse('status.release-closes', f"{question}: blocked by {', '.join(others)}, which this call neither releases nor closes")))
     return problems
 
@@ -8525,7 +8526,7 @@ def supersede(board: Board, args) -> int:
     actor = caller()
     if args.old not in board.by_id:
         raise bad_input(f'unknown {args.old}')
-    if refusal := partial_refusal(board, args.old, args.partial):
+    if args.partial is not None and (refusal := replaceable_refusal(board, args.old) or partial_refusal(board, args.old, args.partial)):
         raise refusal
     if args.partial is None:
         require_open(board, [args.new])  # a full replacement blocks items on the new record until it is planned
