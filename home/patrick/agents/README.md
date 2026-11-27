@@ -151,8 +151,7 @@ Workflow owners:
 Component references (behavior, verbs and rulings of each tool):
 
 - [Board model](docs/board/model.md): `bin/board` and `bin/session`: authority, waits,
-  readiness, shared boards,
-  change-request review.
+  readiness, shared boards, change-request review.
 - [Scratch](docs/scratch.md): `bin/scratch`, working files outside the repositories.
 - [Protocol engine](docs/protocol-engine.md): `bin/protocol`, rounds, releases,
   `bin/round-report`.

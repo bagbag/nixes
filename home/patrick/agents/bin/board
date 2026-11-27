@@ -5046,7 +5046,7 @@ def cr_worktree_main(wt: Path) -> Path:
 
 def review_recovery(wt: Path, opened: str) -> str:
     """The way back to a readable review: the branch at the tip it was opened at. Everything the user committed after it goes too."""
-    return f'git -C {wt} reset --hard {opened} (it also drops your commits after it: re-apply them, e.g. git cherry-pick from git reflog)'
+    return f'git -C {wt} reset --hard {opened} (first commit or save any uncommitted edits: it drops them and your commits after it; re-apply the commits, e.g. git cherry-pick from git reflog)'
 
 
 def taken_in(board: Board, main: Path, branch: str, opened: str, tip: str) -> bool:
@@ -5065,7 +5065,7 @@ def taken_in(board: Board, main: Path, branch: str, opened: str, tip: str) -> bo
 
 def review_read(board: Board, item: dict) -> dict | None:
     """What the item's review holds, read live; None while it is not open. The user's edits are their commits after the opened tip plus
-    the uncommitted changes (tracked and new, not ignored): {opened, edited, files, commits, dirty, tip, why}. `edited` None:
+    the uncommitted changes (tracked files and new files that are not ignored): {opened, edited, files, commits, dirty, tip, why}. `edited` None:
     not readable, `why` says why (worktree gone or off its branch, opened tip no longer in the branch: amended or reset); `files`: every
     path that differs from the opened tip; `commits`: those after it, oldest first; `dirty`: uncommitted changes."""
     opened = opened_tip(item)
@@ -9356,7 +9356,7 @@ def run_command(argv: list[str]) -> int:
     sub = add('request-review', "send the change since its last review to agent review", request_review, group='cr')
     sub.add_argument('id', type=board_id)
     sub.add_argument('reason', nargs='?', type=nonempty, help='why the delta needs agent review (shown to the reviewer)')
-    sub = add('edits', "show the user's edits in the item's review (commits after the opened tip and uncommitted changes: tracked and new files, not ignored ones), or with --commit record them as the user's and end the review; --merged records a merge the user confirmed", cr_edits, group='cr')
+    sub = add('edits', "show the user's edits in the item's review (commits after the opened tip and uncommitted changes: tracked files and new files that are not ignored), or with --commit record them as the user's and end the review; --merged records a merge the user confirmed", cr_edits, group='cr')
     sub.add_argument('id', type=board_id)
     sub.add_argument('--tip', metavar='SHA', help='the tip the review was opened at (required without --merged): `agents board show` names it')
     sub.add_argument('--commit', action='store_true', help="record the user's commits after the opened tip as theirs and commit their uncommitted changes as one more (author the user, committer this session); the review ends; without edits it only ends the review")
@@ -9364,7 +9364,7 @@ def run_command(argv: list[str]) -> int:
     sub.add_argument('-m', '--message', type=nonempty, help='with --commit: the commit message (needed when the review holds uncommitted changes)')
     gate_options(sub, nonempty, 'with --commit: ')
     sub = add('open', "open the item for the user's review in its own worktree, on its own branch (upstream: the board's remote, push disabled), and print the folder "
-              "to open; refused while the worktree is in work, mid a rebase or has uncommitted changes (an item already open is not refused for them: they are the user's edits); an open item is held from refresh and agent steps until Accept or Return", review_open, group='review')
+              "to open; refused while the worktree is in work, mid a rebase or has uncommitted changes (an item already open is not refused for uncommitted changes, which are the user's edits; a rebase or other git operation in progress still refuses); an open item is held from refresh and agent steps until Accept or Return", review_open, group='review')
     sub.add_argument('id', type=board_id)
     sub = add('reject', 'close a change request unlanded (no item may be open: close or move them first); change requests stacked on it go back to planning', reject, group='cr')
     sub.add_argument('id', type=board_id)

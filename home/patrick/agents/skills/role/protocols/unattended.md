@@ -33,8 +33,7 @@ setup, run `/role autopilot` again.
     their dependents wait. Continue independent tracks.
 - Finished `look` `before` CRs and ready milestones wait for the user's
   Accept; autopilot never accepts or ratifies choices.
-- The moves `agents board <verb> --help` lists with who "a lead or solo session (not autopilot …)" (the board's `attended`
-  word) are the user's to make or hard to undo; so are
+- The moves the board's `attended` word refuses autopilot (each verb's `--help` names them) are the user's to make or hard to undo; so are
   landing (`cr land`, the Accept), moving an item into another person's queue, and undeferring a deferral that is the user's.
   Park each as a question or report it; do not work around the refusal.
   Autopilot's own deferrals it undefers itself.

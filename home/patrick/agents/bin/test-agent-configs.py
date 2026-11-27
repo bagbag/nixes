@@ -7795,7 +7795,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             look_recorded = any(w[:2] == ["update", "ed1a"] and f"user_seen_tip={amended_tip}" in w for w in writes)
                             only_look_write = all(w[:2] == ["update", "ed1a"] and any(arg.startswith("user_seen_tip=") for arg in w) and any(arg.startswith("user_seen_base_tip=") for arg in w) for w in writes)
                             if code != 1 or amend_tip not in errors or "no longer in cr/ed1a" not in errors or f"git -C {amend_wt} reset --hard {amend_tip}" not in errors \
-                                    or "drops your commits" not in errors or git("rev-parse", "cr/ed1a") != amended_tip or at_main() != main_before_amend \
+                                    or "uncommitted edits" not in errors or git("rev-parse", "cr/ed1a") != amended_tip or at_main() != main_before_amend \
                                     or (verb[1] == "land" and (not look_recorded or not only_look_write)) or (verb[1] != "land" and writes):
                                 raise ValueError(f"{verb[:2]} must refuse an amended review without moving branch or coverage, recording only a validated land look: {code} {output} {errors} {writes}")
                         _, shown_amend, _ = invoke(["show", "ed1a"], Fake(amend_world), "lead0001")
