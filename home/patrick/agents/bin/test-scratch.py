@@ -33,6 +33,8 @@ SESSION = HERE / 'session'
 SESSION_ID = 'sess-0001-abcd1234'
 ACTOR = 'abcd1234'
 DAY = 86400
+# A wait ends on its condition; this deadline only ends a hang, so it is sized for a loaded machine (full checks run suites in parallel).
+HANG_GUARD = 120
 
 FAKE_BOARD = '''#!{python}
 import json, os, sys
@@ -114,7 +116,7 @@ class Env:
 
     def scratch(self, *args: str, cwd: str, session: bool = True, **extra) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, '-B', SCRATCH, *args], cwd=cwd, env=self.environ(session, **extra),
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=HANG_GUARD)
 
     def repo(self, *parts: str, board: bool = False, git: bool = True) -> str:
         path = os.path.join(self.work, *parts)
@@ -472,9 +474,7 @@ def purge_after_seven_days(e: Env):
     entry = e.scratch('trash', f'{mine}/old2', cwd=repo).stdout.strip()
     entry = age_entry(entry, 8)
     e.scratch('restore', cwd=repo)
-    deadline = time.time() + 10
-    while os.path.exists(trash) and os.listdir(trash) and time.time() < deadline:
-        time.sleep(0.1)
+    wait_for(lambda: not (os.path.exists(trash) and os.listdir(trash)))
     check(not os.listdir(trash), f'the background delete did not finish: {os.listdir(trash)}')
     wait_idle(e, repo)
 
@@ -778,10 +778,14 @@ def held(lock: str) -> bool:
         os.close(fd)
 
 
-def wait_idle(e: Env, repo: str) -> None:
-    deadline = time.time() + 15
-    while held(scan_lock(e, repo)) and time.time() < deadline:
+def wait_for(done) -> None:
+    deadline = time.time() + HANG_GUARD
+    while not done() and time.time() < deadline:
         time.sleep(0.1)
+
+
+def wait_idle(e: Env, repo: str) -> None:
+    wait_for(lambda: not held(scan_lock(e, repo)))
 
 
 def cache_path(e: Env, repo: str) -> str:
@@ -837,14 +841,12 @@ def dir_starts_the_hourly_scan(e: Env):
     e.make(mine, 'old/f.txt', days=15)
     e.background = True
     e.scratch('dir', cwd=repo)
-    deadline = time.time() + 15
-    while os.path.exists(f'{mine}/old') and time.time() < deadline:
-        time.sleep(0.1)
+    wait_for(lambda: not os.path.exists(f'{mine}/old'))
     check(not os.path.exists(f'{mine}/old'), 'dir starts a background scan that trashes the idle entry')
     wait_idle(e, repo)
     e.make(mine, 'old2/f.txt', days=15)
     e.scratch('dir', cwd=repo)
-    time.sleep(1.5)
+    time.sleep(1.5)  # absence check: gives a broken implementation time to scan again
     check(os.path.exists(f'{mine}/old2'), 'no second scan within the hour')
 
 
@@ -925,21 +927,17 @@ def scan_lock_and_hourly_rule(e: Env):
     Path(cache_path(e, repo)).write_text(json.dumps(sentinel))
     Path(marker).write_text(json.dumps({'scanned_at': time.time()}))
     e.scratch('status', '--line', cwd=repo)
-    time.sleep(1.5)
+    time.sleep(1.5)  # absence check: gives a broken implementation time to rescan
     check(json.loads(Path(cache_path(e, repo)).read_text()) == sentinel, 'a root scanned within the hour is not rescanned')
     Path(marker).write_text(json.dumps({'scanned_at': time.time() - 2 * 3600}))
     e.scratch('status', '--line', cwd=repo)
-    deadline = time.time() + 15
-    while json.loads(Path(cache_path(e, repo)).read_text()).get('total_entries') == 9 and time.time() < deadline:
-        time.sleep(0.1)
+    wait_for(lambda: json.loads(Path(cache_path(e, repo)).read_text()).get('total_entries') != 9)
     check(json.loads(Path(cache_path(e, repo)).read_text())['total_entries'] == 3, 'a stale root marker is rescanned in the background')
     wait_idle(e, repo)
     os.unlink(cache_path(e, repo))
     os.unlink(marker)
     e.scratch('status', '--line', cwd=repo)
-    deadline = time.time() + 15
-    while not os.path.exists(cache_path(e, repo)) and time.time() < deadline:
-        time.sleep(0.1)
+    wait_for(lambda: os.path.exists(cache_path(e, repo)))
     check(os.path.exists(cache_path(e, repo)), 'a missing marker is scanned in the background')
     wait_idle(e, repo)
 
@@ -1002,7 +1000,7 @@ def sweep_skips_a_locked_repository_and_concurrent_scans_corrupt_nothing(e: Env)
              'sys.exit(module.main(["sweep"]))')
     runs = [subprocess.Popen([sys.executable, '-B', '-c', sweep, SCRATCH], cwd=here, env=e.environ(), stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True) for _ in range(2)]
-    results = [r.communicate(timeout=60) + (r.returncode,) for r in runs]
+    results = [r.communicate(timeout=HANG_GUARD) + (r.returncode,) for r in runs]
     check(all(r[2] == 0 for r in results), f'two sweeps together both exit 0: {results}')
     trash = [(repo, n) for repo in os.listdir(f'{e.root}/.trash') for n in os.listdir(f'{e.root}/.trash/{repo}')]
     check(len(trash) == 62 and len(set(trash)) == 62, f'every idle entry is trashed once: {len(trash)}')
@@ -1037,7 +1035,7 @@ COMPETITOR_HELPERS = ('import fcntl, os, subprocess, sys, time\n'
                       '    return subprocess.Popen([sys.executable, "-B", "-c", COMPETITOR, sys.argv[1], marker, *args],\n'
                       '                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)\n'
                       'def reached(p, marker):\n'
-                      '    deadline = time.time() + 60\n'
+                      '    deadline = time.time() + 120\n'
                       '    while not os.path.exists(marker) and p.poll() is None and time.time() < deadline:\n'
                       '        time.sleep(0.01)\n'
                       '    assert os.path.exists(marker), "the competitor ended or timed out before reaching the trash lock"\n'
@@ -1076,7 +1074,7 @@ def paused_purge(e: Env, scenario: str) -> tuple[str, str, dict]:
              '        assert held(lock), "the purge decides under the trash lock"\n'
              '        if scenario == "purge":\n'
              '            started["purge"] = command(marks + "/purge", "list")  # a purge never waits: it ends\n'
-             '            started["purge"].wait(60)\n'
+             '            started["purge"].wait(120)\n'
              '            assert open(marks + "/purge").read() == "busy", "the competing purge found the trash lock busy"\n'
              '        else:\n'
              '            started["restore"] = command(marks + "/restore", "restore", "old")\n'
@@ -1086,12 +1084,12 @@ def paused_purge(e: Env, scenario: str) -> tuple[str, str, dict]:
              '    return held_time\n'
              'module.trashed_at = hook\n'
              'module.purge_trash()\n'
-             'print(json.dumps({k: [*p.communicate(timeout=60), p.returncode] for k, p in started.items()}))')
+             'print(json.dumps({k: [*p.communicate(timeout=120), p.returncode] for k, p in started.items()}))')
     marks = f'{e.tmp}/marks'
     os.makedirs(marks)
     out = subprocess.run([sys.executable, '-B', '-c', f'COMPETITOR = {COMPETITOR!r}\n' + drive, SCRATCH, scenario,
                           f'{mine}/again/old', lock, marks], cwd=repo, env=e.environ(), capture_output=True, text=True,
-                         timeout=120)
+                         timeout=HANG_GUARD)
     check(out.returncode == 0, f'the driven commands end cleanly: {out.stdout}{out.stderr}')
     codes = json.loads(out.stdout.splitlines()[-1]) if out.returncode == 0 else {}
     return os.path.dirname(entry), f'{mine}/again/old', codes
@@ -1140,19 +1138,19 @@ def a_restore_holds_its_trash_name_from_selection_to_wrapper_removal(e: Env):
              '        open(entry + "/trashed", "w").write(f"{time.time() - 8 * 86400}\\n")  # expired from here on\n'
              '        assert held(lock), "restore holds the trash lock"\n'
              '        purge = command(marks + "/purge", "list")  # a purge never waits: it ends\n'
-             '        outcome["purge"] = purge.communicate(timeout=60)[1], purge.returncode\n'
+             '        outcome["purge"] = purge.communicate(timeout=120)[1], purge.returncode\n'
              '        assert open(marks + "/purge").read() == "busy", "the competing purge found the trash lock busy"\n'
              '        outcome["trash"] = command(marks + "/trash", "trash", fresh)\n'
              '        reached(outcome["trash"], marks + "/trash")\n'
              'os.rename = hook\n'
              'code = module.main(["restore", os.path.basename(entry)])\n'
              'os.rename = real\n'
-             'out, err = outcome["trash"].communicate(timeout=60)\n'
+             'out, err = outcome["trash"].communicate(timeout=120)\n'
              'print(json.dumps({"restore": code, "purge": outcome["purge"], "trash": [out.strip(), err, outcome["trash"].returncode]}))')
     marks = f'{e.tmp}/marks'
     os.makedirs(marks)
     out = subprocess.run([sys.executable, '-B', '-c', f'COMPETITOR = {COMPETITOR!r}\n' + drive, SCRATCH, entry,
-                          f'{mine}/again/old', f'{e.root}/.cache/.trash.lock', marks], cwd=repo, env=e.environ(), capture_output=True, text=True, timeout=120)
+                          f'{mine}/again/old', f'{e.root}/.cache/.trash.lock', marks], cwd=repo, env=e.environ(), capture_output=True, text=True, timeout=HANG_GUARD)
     check(out.returncode == 0, f'the driven commands end cleanly: {out.stdout}{out.stderr}')
     result = json.loads(out.stdout.splitlines()[-1])  # after restore's own line
     check(result['restore'] == 0 and Path(f'{mine}/old/f.txt').read_text() == 'expired', f'restore brings the old payload back: {result}')
@@ -1468,7 +1466,7 @@ def rewrite_paths_maps_live_items_and_memories(e: Env):
         record_log = f'{e.tmp}/records.log'
         Path(record_log).write_text(f'moved {real}/.scratch/decided -> {records}\n')
         return subprocess.run([sys.executable, '-B', str(REWRITE), '--moves', log, '--moves', record_log, *args],
-                              cwd=home_repo, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+                              cwd=home_repo, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=HANG_GUARD)
 
     dry = run()
     check(dry.returncode == 0, dry.stderr)
@@ -1514,7 +1512,7 @@ def rewrite_paths_resolves_a_relative_form_of_several_checkouts_by_what_exists(e
     writes = f'{e.tmp}/amb-writes.jsonl'
     env = e.environ(False, AGENT_BOARD_COMMAND=board, FAKE_EXPORT=f'{e.tmp}/amb.jsonl', FAKE_MEMORIES=f'{e.tmp}/amb-mem.json', FAKE_WRITES=writes)
     run = lambda *a: subprocess.run([sys.executable, '-B', str(REWRITE), '--moves', log, *a], cwd=repo, env=env,
-                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=HANG_GUARD)
     dry = run()
     check(dry.returncode == 0 and f'ambiguous .scratch/role/both.md: {main_new} | {tree_new}' in dry.stdout,
           f'a relative path present in several moved checkouts is named with their targets:\n{dry.stdout}{dry.stderr}')
@@ -1541,7 +1539,7 @@ def rewrite_reports(e: Env, texts: list[str], moves: str, memory: str = '') -> d
     out = {}
     for mode, args in (('dry', []), ('apply', ['--apply'])):
         done = subprocess.run([sys.executable, '-B', str(REWRITE), '--moves', log, *args], cwd=e.work, env=env,
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=HANG_GUARD)
         check(done.returncode == 0, f'{mode}: the reports never change the exit code: {done.returncode} {done.stderr}')
         out[mode] = done.stdout
     return out
@@ -1600,7 +1598,7 @@ def move_records_takes_record_files_out_by_shape(e: Env):
 
     def run(*args):
         return subprocess.run([sys.executable, '-B', str(MOVE_RECORDS), *args], cwd=repo, env=env, capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL, timeout=60)
+                              text=True, stdin=subprocess.DEVNULL, timeout=HANG_GUARD)
 
     real = os.path.realpath(repo)
     dry = run()
@@ -1725,7 +1723,7 @@ class Convert:
     def run(self, *args: str, role: str = 'lead') -> subprocess.CompletedProcess:
         self.save()
         return subprocess.run([sys.executable, '-B', str(self.script), *args], cwd=self.repo, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              env=self.e.environ(False, FAKE_STATE=self.state_path, TEST_ROLE=role), timeout=60)
+                              env=self.e.environ(False, FAKE_STATE=self.state_path, TEST_ROLE=role), timeout=HANG_GUARD)
 
     def writes(self) -> int:
         self.load()

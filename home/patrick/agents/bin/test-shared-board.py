@@ -182,7 +182,12 @@ def sync_state(side: str) -> dict:
         return {}
 
 
-def wait_until(test, seconds: float, step: float = 0.5) -> bool:
+# A wait ends on its condition; `seconds` only ends a hang, so it is sized for a loaded machine (full checks run suites in parallel). A short
+# `seconds` is a grace before an escalation (stop_folder), not a pass condition.
+HANG_GUARD = 120
+
+
+def wait_until(test, seconds: float = HANG_GUARD, step: float = 0.5) -> bool:
     end = time.time() + seconds
     while time.time() < end:
         if test():
@@ -566,10 +571,10 @@ def t_queues() -> None:
 def close_window(side: str = 'a') -> float:
     """Ends an open send window now: stops its wait and starts the window again from this moment, with the length under test. Returns when it started."""
     unsent = ROOT / side / '.beads' / 'board-sync' / 'unsent'  # the wait marks the first unsent write: it opens the window
-    wait_until(unsent.exists, 30)
+    wait_until(unsent.exists)
     for pid in waits():
         os.kill(pid, signal.SIGKILL)
-    wait_until(lambda: not waits(), 10)
+    wait_until(lambda: not waits())
     started = time.time()
     os.utime(unsent)
     run(side, 'health')  # a command restarts a dead wait
@@ -578,7 +583,7 @@ def close_window(side: str = 'a') -> float:
 
 def t_window() -> None:
     settle('a', 'b')
-    check(wait_until(lambda: not waits(), options.seconds * 3), 'no wait left running before the burst', waits())
+    check(wait_until(lambda: not waits()), 'no wait left running before the burst', waits())
     before = commits('a')
     # A burst is judged against an open window, so it runs under one no machine load can outlast (a window of options.seconds closes before six
     # bd calls return on a loaded machine); close_window then starts the window under test.
@@ -589,7 +594,7 @@ def t_window() -> None:
     check(len(waits()) == 1, 'one wait for the board', waits())
     check(commits('a') == before, 'writes stay uncommitted during the window')
     started = close_window()
-    if not wait_until(lambda: commits('a') > before and not waits(), options.seconds * 4):
+    if not wait_until(lambda: commits('a') > before and not waits()):
         check(False, 'the wait synced and ended', commits('a'))
     elapsed = time.time() - started
     check(elapsed >= options.seconds - 1, f'sync waited for the window ({elapsed:.1f} s of {options.seconds} s)')
@@ -599,11 +604,11 @@ def t_window() -> None:
     # The product path: board create commits once per call (bd's create --graph ignores dolt.auto-commit=batch, accepted), so the count is not
     # pinned. What must hold: one wait for the burst, every item reaches the other clone, nothing is left unsent.
     settle('a', 'b')
-    check(wait_until(lambda: not waits(), options.seconds * 3), 'no wait left running before the board create burst', waits())
+    check(wait_until(lambda: not waits()), 'no wait left running before the board create burst', waits())
     made = [create('a', f'board burst {n}', kind='task', window=open_window) for n in range(5)]
     check(len(waits()) == 1, 'one wait for a burst of board create calls', waits())
     close_window()
-    check(wait_until(lambda: not waits(), options.seconds * 4), 'the wait ended after the board create burst')
+    check(wait_until(lambda: not waits()), 'the wait ended after the board create burst')
     check(not (ROOT / 'a' / '.beads' / 'board-sync' / 'unsent').exists(), 'nothing left unsent after the board create burst')
     run('b', 'bd', '--raw', '--yes', 'dolt', 'pull')
     check(all(item in items('b') for item in made), 'a board create burst reached the other clone')
@@ -612,20 +617,20 @@ def t_window() -> None:
 def t_pull() -> None:
     settle('a', 'b')
     item = create('a', 'to arrive')
-    check(wait_until(lambda: not waits(), options.seconds * 4), 'sent by the wait')
+    check(wait_until(lambda: not waits()), 'sent by the wait')
     time.sleep(options.seconds + 0.5)
     run('b', 'queue', '--queue', 'all')  # the command itself pulled before reading
     rc, out, _, _ = run('b', 'show', item)
     check(rc == 0 and 'to arrive' in out, 'pull before command: a read sees the other side after the interval', out)
     # Nothing is pulled while a write waits: the pull would commit it and undo the grouping.
     create('a', 'second arrival')
-    check(wait_until(lambda: not waits(), options.seconds * 4), 'sent by the wait')
+    check(wait_until(lambda: not waits()), 'sent by the wait')
     create('b', 'unsent here')
     before = commits('b')
     (ROOT / 'b/.beads/board-sync/pulled').unlink()  # a pull is due
     run('b', 'health')
     check(commits('b') == before, 'no pull while a write waits to be sent', commits('b') - before)
-    check(wait_until(lambda: not waits(), options.seconds * 4), 'b sent')
+    check(wait_until(lambda: not waits()), 'b sent')
     # One session pulls; others carry on.
     time.sleep(options.seconds + 0.5)
     results = []
@@ -651,13 +656,13 @@ def t_pull() -> None:
 
 def t_manual_and_dead_wait() -> None:
     settle('a', 'b')
-    check(wait_until(lambda: not waits(), options.seconds * 3), 'idle')
+    check(wait_until(lambda: not waits()), 'idle')
     item = create('a', 'manual sync')
     rc, out, err, _ = run('a', 'bd', '--raw', '--yes', 'sync')
     check(rc == 0, 'a manual sync works, also mid-window', err + out)
     run('b', 'bd', '--raw', '--yes', 'dolt', 'pull')
     check(item in items('b'), 'a manual sync sent the write')
-    check(wait_until(lambda: not waits(), options.seconds * 3), 'the wait ends with nothing left')
+    check(wait_until(lambda: not waits()), 'the wait ends with nothing left')
     # A dead wait restarts at the next command.
     item = create('a', 'orphan')
     pids = waits()
@@ -668,7 +673,7 @@ def t_manual_and_dead_wait() -> None:
     check(not waits(), 'the wait is dead')
     run('a', 'health')
     check(len(waits()) == 1, 'the next command restarts it', waits())
-    check(wait_until(lambda: not waits(), options.seconds * 3), 'the new wait finishes')
+    check(wait_until(lambda: not waits()), 'the new wait finishes')
     run('b', 'bd', '--raw', '--yes', 'dolt', 'pull')
     check(item in items('b'), 'the write went out despite the dead wait')
 
@@ -708,7 +713,7 @@ def t_soak() -> None:
     check(expected, 'parallel writers: at least one create succeeded')
     check(not errors, f'parallel writers: {count[0]} creates without an error', dict(errors))
     print(f'  note: {retries["sync"]} foreign key and {retries["concurrent"]} concurrent-write (1213) retries so far', flush=True)
-    wait_until(lambda: not waits(), options.seconds * 4)
+    wait_until(lambda: not waits())
     settle('a', 'b')
     a_items, b_items = items('a'), items('b')
     lost = [item for item, value in expected.items() if a_items.get(item, {}).get('description') != value]
@@ -726,7 +731,7 @@ def pulled_just_now(side: str) -> None:
 def conflicted() -> str:
     """Delete against edit: b's next sync stops."""
     settle('a', 'b')
-    wait_until(lambda: not waits(), options.seconds * 3)
+    wait_until(lambda: not waits())
     victim = create('a', 'victim')
     settle('a', 'b')
     run('a', 'bd', '--raw', '--yes', 'delete', victim, '--force')
@@ -743,7 +748,7 @@ def conflicted() -> str:
 
 def t_stopped() -> None:
     victim = conflicted()
-    check(wait_until(lambda: sync_state('b').get('kind') == 'conflict', options.seconds * 4), 'the wait reports the conflict', sync_state('b'))
+    check(wait_until(lambda: sync_state('b').get('kind') == 'conflict'), 'the wait reports the conflict', sync_state('b'))
     rc, out, err, _ = run('b', 'health')
     check(rc == 0 and 'merge conflict' in err and 'board bd --raw --yes conflicts resolve' in err, 'stopped sync: a read prints the problem and the fix', err)
     check(sum('merge conflict' in row for row in err.splitlines()) == 1, 'stopped sync: one line', err)
@@ -758,17 +763,17 @@ def t_stopped() -> None:
     check(rc == 0, 'stopped sync: bd conflicts resolve clears it', err + out)
     _, _, err, _ = run('b', 'health')
     check('merge conflict' not in err, 'stopped sync: the line goes with the conflict', err)
-    check(wait_until(lambda: not waits() and not sync_state('b').get('kind'), options.seconds * 4), 'stopped sync: the wait finishes the send', sync_state('b'))
+    check(wait_until(lambda: not waits() and not sync_state('b').get('kind')), 'stopped sync: the wait finishes the send', sync_state('b'))
     run('b', 'health')
     settle('a', 'b')
     check(items('a').keys() == items('b').keys(), 'after the conflict: same items')
     # An id collision.
-    wait_until(lambda: not waits(), options.seconds * 3)
+    wait_until(lambda: not waits())
     raw('a', 'create', 'same a', '-t', 'task', '--description', 'x', '--id', 'sb-collide', '--silent')
     run('a', 'bd', '--raw', '--yes', 'sync')
     pulled_just_now('b')
     raw('b', 'create', 'same b', '-t', 'task', '--description', 'x', '--id', 'sb-collide', '--silent')
-    check(wait_until(lambda: sync_state('b').get('kind') == 'conflict', options.seconds * 4), 'an id collision reports a conflict', sync_state('b'))
+    check(wait_until(lambda: sync_state('b').get('kind') == 'conflict'), 'an id collision reports a conflict', sync_state('b'))
     rc, _, err, _ = run('b', 'position')
     check('CALL DOLT_MERGE' in err and 'board bd --raw --yes rename' in err, 'the line carries the collision fix', err)
     rc, out, err, _ = run('b', 'bd', '--raw', '--yes', 'sql', "CALL DOLT_MERGE('--abort')")
@@ -783,24 +788,24 @@ def t_stopped() -> None:
     _, _, err, _ = run('b', 'health')
     check('merge conflict' not in err, 'collision fix: the line is gone', err)
     # A dead remote: quiet at first, reported when repeated.
-    wait_until(lambda: not waits(), options.seconds * 3)
+    wait_until(lambda: not waits())
     hidden = ROOT / 'remote.git.hidden'
     (ROOT / 'remote.git').rename(hidden)
     create('a', 'no remote')
-    check(wait_until(lambda: int(sync_state('a').get('failures') or 0) >= 1, options.seconds * 4), 'a failed sync is counted')
+    check(wait_until(lambda: int(sync_state('a').get('failures') or 0) >= 1), 'a failed sync is counted')
     _, _, err, _ = run('a', 'bd', 'version')
     quiet = 'sync failing' not in err or int(sync_state('a').get('failures') or 0) >= 3
     check(quiet, 'a single failed sync stays quiet', err)
-    check(wait_until(lambda: int(sync_state('a').get('failures') or 0) >= 3, 30), 'failures go on being counted', sync_state('a'))
+    check(wait_until(lambda: int(sync_state('a').get('failures') or 0) >= 3), 'failures go on being counted', sync_state('a'))
     _, _, err, _ = run('a', 'health')
     check('sync failing' in err and 'Fix:' in err, 'repeated failures print the problem and the fix', err)
     rc, _, err, _ = run('a', 'update', sorted(items('a'))[0], '--title', 'still working')
     check(rc == 0, 'work continues while sync fails', err)
     hidden.rename(ROOT / 'remote.git')
-    wait_until(lambda: not waits(), 30)
+    wait_until(lambda: not waits())
     time.sleep(options.seconds)
     run('a', 'health')
-    check(wait_until(lambda: not sync_state('a').get('kind'), options.seconds * 5 + 30), 'recovers once the remote is back', sync_state('a'))
+    check(wait_until(lambda: not sync_state('a').get('kind')), 'recovers once the remote is back', sync_state('a'))
     _, _, err, _ = run('a', 'health')
     check('sync failing' not in err, 'the failing line goes with the failure', err)
     settle('a', 'b')
@@ -954,10 +959,10 @@ def t_cr() -> None:
 def t_move() -> None:
     """board relocate (beads-setup.md#history) to a local fresh repository, a stale clone told, its rejoin, a new joiner."""
     settle('a', 'b')
-    wait_until(lambda: not waits(), options.seconds * 3)
+    wait_until(lambda: not waits())
     item = create('a', 'survives the move')
     settle('a', 'b')
-    wait_until(lambda: not waits(), options.seconds * 3)
+    wait_until(lambda: not waits())
     git('init', '-q', '--bare', 'fresh.git')
     git('push', '-q', str(ROOT / 'fresh.git'), 'main', cwd=ROOT / 'seed')
     fresh = f'git+file://{ROOT}/fresh.git'
@@ -977,7 +982,7 @@ def t_move() -> None:
     # A write between pulls lands on the old board; the stale clone learns at its next sync, and refuses writes.
     (ROOT / 'b/.beads/board-sync/pulled').touch()
     stale = create('b', 'written before b knows')
-    check(wait_until(lambda: sync_state('b').get('moved') == fresh, options.seconds * 5), 'a stale clone learns of the move at its next sync', sync_state('b'))
+    check(wait_until(lambda: sync_state('b').get('moved') == fresh), 'a stale clone learns of the move at its next sync', sync_state('b'))
     rc, _, err, _ = run('b', 'create', 'refused after the move', '-t', 'task', '--description-file', '-', '--no-commit', stdin='x')
     check(rc != 0 and f'board join {fresh}' in err, 'a moved board refuses writes, naming the join', err)
     rc, _, err, _ = run('b', 'claim', role='agent')
@@ -1157,7 +1162,7 @@ def t_rehearse() -> None:
         child = subprocess.Popen([sys.executable, '-B', '-c', hook], cwd=ROOT / side, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                  env={**base_env(side), 'TMPDIR': str(scratch)})
         _, err = child.communicate(timeout=300)
-        ended = wait_until(lambda: not in_folder(scratch), 120)
+        ended = wait_until(lambda: not in_folder(scratch))
         return ([f'exit {child.returncode}: {err[-300:]}'] if child.returncode != -signal.SIGTERM and child.returncode != 143 else []) + ([] if ended else ['its tree is still running']) + leftovers()
 
     for window in ('folder', 'setup'):
@@ -1420,7 +1425,7 @@ def stop_children() -> None:
     for child in CHILDREN:
         if child.poll() is None:
             child.send_signal(signal.SIGTERM)
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 30  # a grace before SIGKILL, not a pass condition
     for child in CHILDREN:
         try:
             child.wait(max(0.0, deadline - time.monotonic()))
@@ -1530,7 +1535,7 @@ def t_cleanup() -> None:
         check(folder.is_dir() and (folder / RUNNER_PID).read_text() == str(child.pid), f'{sig.name}: the run has its folder', folder)
         child.send_signal(sig)
         try:
-            code = child.wait(30)
+            code = child.wait(HANG_GUARD)
         except subprocess.TimeoutExpired:
             child.kill()
             code = None
@@ -1552,7 +1557,7 @@ def t_cleanup() -> None:
             victim.kill()
             victim.wait()
             left = lambda: [in_folder(path) for path in folders] + [path for path in folders if path.exists()]
-            check(wait_until(lambda: not any(left()), 60, 1), f'{name}: its commands, servers and folders are gone', left())
+            check(wait_until(lambda: not any(left()), step=1), f'{name}: its commands, servers and folders are gone', left())
         finally:
             victim.kill()
             victim.wait()
@@ -1567,14 +1572,14 @@ def t_cleanup() -> None:
         for name, folder in (('dead', dead), ('live', live), ('bare', bare), ('near', near)):
             fakes[name] = fake_server(folder)  # recorded one by one: a later spawn that fails leaves the earlier ones to the finally
         fakes['decoy'] = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)', f'{dead}/notes.log'])  # names the dead folder, runs elsewhere
-        check(wait_until(lambda: all(in_folder(folder) for folder in (dead, live, bare, near)), 30, 0.2), 'the fixture servers are up')
+        check(wait_until(lambda: all(in_folder(folder) for folder in (dead, live, bare, near)), step=0.2), 'the fixture servers are up')
         (dead / RUNNER_PID).write_text(str(reaped.pid))  # a process that has ended and been reaped; written once the processes run, so no sweep meets a half-built fixture
         (live / RUNNER_PID).write_text(str(os.getpid()))
         child = start('--idle', stdout=subprocess.PIPE)
         child.stdout.readline()
         child.send_signal(signal.SIGTERM)
-        child.wait(30)
-        check(wait_until(lambda: fakes['dead'].poll() is not None and not dead.exists(), 10), "start: a dead run's server is stopped and its folder removed")
+        child.wait(HANG_GUARD)
+        check(wait_until(lambda: fakes['dead'].poll() is not None and not dead.exists()), "start: a dead run's server is stopped and its folder removed")
         check(fakes['live'].poll() is None and live.exists(), "start: a live run's server and folder are left")
         check(fakes['bare'].poll() is None and bare.exists(), 'start: a folder without runner.pid is left')
         check(fakes['near'].poll() is None and fakes['decoy'].poll() is None, 'start: a server of a sibling folder and a process that only names the dead folder are left')

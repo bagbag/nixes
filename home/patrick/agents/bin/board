@@ -415,6 +415,8 @@ def test_pool(label: str | None, weight: int) -> Iterator[list[int]]:
 # seconds a stopped workload's process group has to exit before SIGKILL; longer than board-checks.sh's own INT grace (5 s), so its TERM
 # fallback and the suites' cleanup run first
 STOP_GRACE = 15
+# killpg on a group: ESRCH when it is gone, EPERM on macOS while its only members left are zombies (probed on Darwin 27)
+GROUP_GONE = (ProcessLookupError, PermissionError)
 
 
 def run_pooled(argv: list[str], lease: list[int], **options) -> subprocess.CompletedProcess:
@@ -428,7 +430,7 @@ def run_pooled(argv: list[str], lease: list[int], **options) -> subprocess.Compl
     killer: list[threading.Timer] = []  # the SIGKILL at the end of the grace, armed by the first stop
 
     def kill(number: int) -> None:
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(*GROUP_GONE):
             os.killpg(process.pid, number)
 
     def halt(number: int) -> None:
@@ -453,7 +455,7 @@ def run_pooled(argv: list[str], lease: list[int], **options) -> subprocess.Compl
             halt(stopped[0])
         out, err = process.communicate()
         if stopped:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(*GROUP_GONE):
                 while time.monotonic() < deadline[0]:  # the leader is gone; the rest of its group shares its grace
                     os.killpg(process.pid, 0)
                     time.sleep(0.05)
@@ -4789,6 +4791,26 @@ def base_failures(board: Board, cr: dict, main: Path, base_tip: str, lease: list
         return found
 
 
+FAILED_TEST = re.compile(r'^(?:FAILED (\S+::\S+)(?: .*)?|FAIL (\S+)|FAILED: (.+))$', re.M)  # pytest, test-scratch, test-shared-board
+KEPT_OUTPUT = re.compile(r'^board-checks: (\S+) failed \(exit \d+\); its full output: (.+)$', re.M)  # board-checks.sh, on stderr
+SHOWN_TESTS = 3
+
+
+def failed_tests(full: str, file: str) -> str:
+    """` (kept output <path>: <test>, ...)` for a failing suite `file` of board-checks.sh, which keeps each failed suite's full output and
+    names it on stderr (nixes-2aetg); empty when the project's check keeps none."""
+    kept = next((path for name, path in KEPT_OUTPUT.findall(full) if name == file), None)
+    if kept is None:
+        return ''
+    try:
+        text = Path(kept).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return f' (kept output {kept})'
+    names = [n for found in FAILED_TEST.findall(text) for part in found for n in part.split('; ') if part]
+    shown = ', '.join(names[:SHOWN_TESTS]) + (f', +{len(names) - SHOWN_TESTS} more' if len(names) > SHOWN_TESTS else '')
+    return f' (kept output {kept}' + (f': {shown})' if names else ')')
+
+
 def check_verdict(board: Board, cr: dict, main: Path, wt: Path, base_tip: str) -> tuple[bool, str, dict | None]:
     """Runs the project check at the tip; passes when no (file, code) failure count rises from the base to the tip (q241).
     The tip check and its base check run as one under CHECK_UNITS of the machine-wide test pool (the base check takes no units of its own,
@@ -4804,7 +4826,7 @@ def check_verdict(board: Board, cr: dict, main: Path, wt: Path, base_tip: str) -
             return True, '', None  # no comparison ran
         base = base_failures(board, cr, main, base_tip, lease)
         rises = [(f, c) for (f, c), n in sorted(at_tip.items()) if n > base.get((f, c), 0)]
-        text = '\n'.join(f'{f} {c}: {base.get((f, c), 0)} -> {at_tip[(f, c)]}' for f, c in rises)
+        text = '\n'.join(f'{f} {c}: {base.get((f, c), 0)} -> {at_tip[(f, c)]}{failed_tests(full, f)}' for f, c in rises)
         return not rises, ('new failures:\n' + text) if rises else '', \
             {'new': [f'{f} {c}' for f, c in rises], 'base': sum(base.values()), 'tip': sum(at_tip.values())}
 

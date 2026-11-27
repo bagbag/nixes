@@ -33,6 +33,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+# A wait ends on its condition; this deadline only ends a hang, so it is sized for a loaded machine (full checks run suites in parallel).
+HANG_GUARD = 120
 
 # User-only: Claude `disable-model-invocation: true` plus Codex's implicit-invocation policy.
 USER_ONLY_SKILLS = {"ask-advisor", "board-migrate", "question-me", "release-round", "retro", "role", "explain", "start-round", "round-intake", "cr-review"}
@@ -799,7 +801,7 @@ def test_session_registry(root: Path) -> None:
         try:
             def listing() -> subprocess.CompletedProcess:
                 return subprocess.run(["bash", str(script), "list"], text=True, capture_output=True, env={**os.environ, **env},
-                                      stdin=pipe_read, timeout=30)
+                                      stdin=pipe_read, timeout=HANG_GUARD)
 
             if listing().returncode != 0 or listing().stdout != "":
                 raise ValueError("session list of a state dir without registrations must print nothing")
@@ -6470,6 +6472,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                                     or (not passes and ("new failures" not in output or ("c.ts E3" if name == "nf-new" else "a.ts E1") not in output)) \
                                     or (compared and "check_new=" not in flat) or (not compared and "check_new" in flat and "unset" not in flat and "check_new=" in flat):
                                 raise ValueError(f"check rule {name}: {code} {errors}\n{output}\n{fake.writes()}")
+                        # A rising suite of board-checks.sh is named with its kept output and the failing tests the suite printed (nixes-a9cpj).
+                        with tempfile.TemporaryDirectory() as kept_dir:
+                            kept = Path(kept_dir, "suite.out")
+                            kept.write_text("FAILED x.py::test_a - boom\nFAILED x.py::test_b\nFAIL scan_c\nFAILED: d e; f\nFAILED groups: window\n  FAIL indented\n", encoding="utf-8")
+                            named = board.failed_tests(f"board-checks: x.py failed (exit 1); its full output: {kept}\n", "x.py")
+                            if named != f" (kept output {kept}: x.py::test_a, x.py::test_b, scan_c, +2 more)" \
+                                    or board.failed_tests("board-checks: y.py failed (exit 1); its full output: /none\n", "x.py") != "":
+                                raise ValueError(f"a failed suite must be named with its kept output and a few failing tests: {named!r}")
                         # The base run is cached per project (in the common git dir) by base commit and settings, and run once for concurrent users.
                         cache = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "board-base-checks"
                         if len([f for f in cache.iterdir() if not f.name.endswith(".lock")]) != 1:
@@ -6519,13 +6529,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                                         peak[0] = max(peak[0], live[0])
                                         if live[0] == 2:
                                             two.set()
-                                    two.wait(60)
+                                    two.wait(HANG_GUARD)
                                     with lock:
                                         live[0] -= 1
 
                             runners = [threading.Thread(target=hold) for _ in range(5)]
                             [t.start() for t in runners]
-                            [t.join(30) for t in runners]
+                            [t.join(HANG_GUARD) for t in runners]
                             if peak[0] != 2 or live[0] != 0:
                                 raise ValueError(f"a slot limit of 2 must run 5 holders two at a time and all of them: peak {peak[0]}")
                             killed = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfile = open(sys.argv[1], 'a+')\nfcntl.flock(file, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(60)",
@@ -6536,7 +6546,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             started = time.monotonic()
                             with board.slot("k", 1, "cr-x"):
                                 pass
-                            if time.monotonic() - started > 5:
+                            if time.monotonic() - started > HANG_GUARD:
                                 raise ValueError("a killed holder must free its slot")
                             seen = io.StringIO()
 
@@ -6547,13 +6557,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                             with board.slot("w", 1, "cr-holder"):
                                 late = threading.Thread(target=second)
                                 late.start()
-                                give_up = time.monotonic() + 20
+                                give_up = time.monotonic() + HANG_GUARD
                                 while "cr-holder" not in seen.getvalue() and time.monotonic() < give_up:
                                     time.sleep(0.05)
                                 time.sleep(0.3)  # a second message, if one were coming, would be out by now
                                 if "cr-holder" not in seen.getvalue() or seen.getvalue().count("waiting for 1 of 1 w units") != 1:
                                     raise ValueError(f"a waiting run must name the holders once: {seen.getvalue()!r}")
-                            late.join(10)
+                            late.join(HANG_GUARD)
                             if late.is_alive():
                                 raise ValueError("a waiter must start when the slot frees")
                             # A full check holds CHECK_UNITS while its tip check, base setup and base check run, the base ones taking none of their own; a pool of
@@ -6594,7 +6604,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                                     top[0] = max(top[0], in_bd[0])
                                     if in_bd[0] == 3:
                                         full.set()
-                                full.wait(30)
+                                full.wait(HANG_GUARD)
                                 with lock:
                                     in_bd[0] -= 1
                                 return subprocess.CompletedProcess(argv, 0, "[]", "")
@@ -6602,7 +6612,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             with patch.object(board, "BD_SLOTS", 3), patch.object(board.subprocess, "run", slow_bd):
                                 burst = [threading.Thread(target=lambda: board.bd("list", server=False)) for _ in range(7)]
                                 [t.start() for t in burst]
-                                [t.join(30) for t in burst]
+                                [t.join(HANG_GUARD) for t in burst]
                                 peak_bd = top[0]
                                 top[0] = 0
                                 single = board.bd("list", server=False)
@@ -10122,16 +10132,16 @@ def test_session_prune(root: Path) -> None:
         holder = hold(2)
         waiting = subprocess.Popen(["bash", str(registry), "set-workers", "aaaa0000-live0005", "--workers", "3"], env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        time.sleep(0.6)
+        time.sleep(0.6)  # absence check: the write must still be waiting for the lock
         held = waiting.poll() is None and json.loads(Path(state, "aaaa0000-live0005.json").read_text(encoding="utf-8")).get("worker_cap") == 2
-        waiting.communicate(timeout=20)
+        waiting.communicate(timeout=HANG_GUARD)
         holder.wait()
         if not held or waiting.returncode != 0 or json.loads(Path(state, "aaaa0000-live0005.json").read_text(encoding="utf-8")).get("worker_cap") != 3:
             raise ValueError("a registration write must wait for a live holder's lock and then go through")
         # An activity write does not wait for the lock; neither does list.
-        holder = hold(5)
-        quick = subprocess.run(["bash", str(registry), "session-active"], env=env, capture_output=True, text=True, timeout=3)
-        listing = subprocess.run(["bash", str(registry), "list"], env=env, capture_output=True, text=True, timeout=3)
+        holder = hold(60)  # held past the registry's own 10 s lock wait, so a command that waited for it fails instead of passing late
+        quick = subprocess.run(["bash", str(registry), "session-active"], env=env, capture_output=True, text=True, timeout=HANG_GUARD)
+        listing = subprocess.run(["bash", str(registry), "list"], env=env, capture_output=True, text=True, timeout=HANG_GUARD)
         holder.kill()
         holder.wait()
         if quick.returncode != 0 or listing.returncode != 0 or not listing.stdout:
@@ -10140,7 +10150,7 @@ def test_session_prune(root: Path) -> None:
         register("aaaa0000-lstd0014", old, 2_000_000_000, "Mon Jan 1 00:00:00 2018")
         Path(state).chmod(0o555)
         try:
-            readonly = subprocess.run(["bash", str(registry), "list"], env=env, capture_output=True, text=True, timeout=3)
+            readonly = subprocess.run(["bash", str(registry), "list"], env=env, capture_output=True, text=True, timeout=HANG_GUARD)
         finally:
             Path(state).chmod(0o755)
         if readonly.returncode != 0 or readonly.stderr or "lstd0014" not in readonly.stdout or not Path(state, "aaaa0000-lstd0014.json").exists() \
@@ -10157,19 +10167,19 @@ def test_session_prune(root: Path) -> None:
         try:
             started = time.time()
             refused = subprocess.run(["bash", str(registry), "set-workers", "aaaa0000-live0005", "--workers", "4"], env=env,
-                                     capture_output=True, text=True, timeout=5)
+                                     capture_output=True, text=True, timeout=HANG_GUARD)
         finally:
             Path(state).chmod(0o755)
-        if refused.returncode == 0 or time.time() - started > 3:
+        if refused.returncode == 0 or time.time() - started > 8:  # the registry waits 10 s for the lock: a spin ends after that, not before
             raise ValueError(f"a registration write in a read-only state dir must fail at once: {refused!r}")
         # The prune judges the registrations under the lock: one that registered again while the activation waited for the lock stays.
         register("aaaa0000-back0011", old, 2_000_000_000, "Mon Jan 1 00:00:00 2018")
         holder = hold(2)
         activating = subprocess.Popen(["bash", str(registry), "activate", "solo"], env={**env, "CLAUDE_CODE_SESSION_ID": "bbbb0000-actv0099"},
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        time.sleep(0.6)
+        time.sleep(0.6)  # absence check: the activation must still be waiting for the lock
         register("aaaa0000-back0011", recent, os.getpid(), live_started)  # the session registered again while the lock was held
-        activating.communicate(timeout=20)
+        activating.communicate(timeout=HANG_GUARD)
         holder.wait()
         if activating.returncode != 0 or not Path(state, "aaaa0000-back0011.json").exists() or "back0011" in run("ended").stdout.split():
             raise ValueError("a registration rewritten before the prune took the lock must stay, and its actor stay out of ended")
@@ -10183,7 +10193,7 @@ def test_session_prune(root: Path) -> None:
             racing = {**env, "PATH": f"{stubs}{os.pathsep}{env['PATH']}"}
             racers = [subprocess.Popen(["bash", str(registry), "set-workers", "aaaa0000-live0005", "--workers", str(10 + n)], env=racing,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for n in range(8)]
-            results = [racer.communicate(timeout=60) + (racer.returncode,) for racer in racers]
+            results = [racer.communicate(timeout=HANG_GUARD) + (racer.returncode,) for racer in racers]
             if any(code != 0 for _, _, code in results) or Path(state, "overlaps").exists():
                 raise ValueError(f"registration writes must take turns: {results!r} overlaps={Path(state, 'overlaps').exists()}")
     # The board: a holder without a registration whose actor is ended reads gone, before the shared board's elsewhere.
@@ -10678,7 +10688,7 @@ def test_state_dir_per_environment(root: Path) -> None:
 
             def contender() -> None:
                 try:
-                    both.wait(10)
+                    both.wait(HANG_GUARD)
                     status(third)
                 except BaseException as error:  # surfaced below: a thread's failure fails the test
                     errors.append(error)
@@ -10686,7 +10696,7 @@ def test_state_dir_per_environment(root: Path) -> None:
             with patch.object(subprocess, "run", slow_run):
                 threads = [threading.Thread(target=contender) for _ in range(2)]
                 [thread.start() for thread in threads]
-                [thread.join(60) for thread in threads]
+                [thread.join(HANG_GUARD) for thread in threads]
             if errors or any(thread.is_alive() for thread in threads) or len(asked) != 1:
                 raise ValueError(f"two threads on one cold environment must ask once and both succeed: {len(asked)} asks, {errors}")
 
@@ -15720,9 +15730,9 @@ def test_board_test_pool(root: Path, board_env) -> None:
                 holders.enter_context(board.slot("test", board.POOL_UNITS, "holder", w))
             waiter = threading.Thread(target=run, daemon=True)
             waiter.start()
-            entered = started.wait(30 if fits else 0.5)  # a run that fits is waited for, not timed; one that must wait is given a short window
+            entered = started.wait(HANG_GUARD if fits else 0.5)  # a run that fits is waited for, not timed; one that must wait is given a short window
             holders.close()
-            waiter.join(10)
+            waiter.join(HANG_GUARD)
             if waiter.is_alive():
                 raise ValueError(f"a run of {weight} unit(s) must start once the holders {held} release")
         return entered
@@ -15761,14 +15771,14 @@ def test_board_test_pool(root: Path, board_env) -> None:
         leaving.enter_context(board.slot("test", board.POOL_UNITS, "leaving", 1))
         check = threading.Thread(target=claim, args=("check", 2), name="check", daemon=True)
         check.start()
-        if not at_gate.wait(60):
+        if not at_gate.wait(HANG_GUARD):
             raise ValueError("the check must wait at the gate for its second unit")
         run = threading.Thread(target=claim, args=("run", 1), name="run", daemon=True)
         run.start()
-        if not refused.wait(60) or passed.is_set() or order:
+        if not refused.wait(HANG_GUARD) or passed.is_set() or order:
             raise ValueError(f"a later run must be refused at the gate a waiting check keeps: passed {passed.is_set()}, {order}")
         leaving.close()
-        [t.join(60) for t in (check, run)]
+        [t.join(HANG_GUARD) for t in (check, run)]
     if check.is_alive() or run.is_alive():
         raise ValueError("the check and the later run must both finish once the units free")
     if order != ["check", "run"]:
@@ -15791,12 +15801,12 @@ def test_board_test_pool(root: Path, board_env) -> None:
             with patch.dict(os.environ, {board.POOL_LEASE: value}):
                 waiter = threading.Thread(target=enter, daemon=True)
                 waiter.start()
-                if entered.wait(30 if skips else 0.5) != skips:
+                if entered.wait(HANG_GUARD if skips else 0.5) != skips:
                     raise ValueError(f"a lease of {value!r} must {'skip' if skips else 'go through'} admission")
             waiters.append(waiter)
     finally:
         [file.close() for file in (*units, elsewhere)]
-    [waiter.join(10) for waiter in waiters]
+    [waiter.join(HANG_GUARD) for waiter in waiters]
     if (board.POOL_UNITS, board.CHECK_UNITS, board.RUN_UNITS) != (5, 2, 1):
         raise ValueError("the pool is 5 units, a check 2, a run 1")
     killer = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfiles = [open(f'{sys.argv[1]}/test.{i}', 'a+') for i in range(5)]\n"
@@ -15809,7 +15819,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
         started = time.monotonic()
         with board.slot("test", board.POOL_UNITS, "after-kill", board.POOL_UNITS):
             pass
-        if time.monotonic() - started > 5:
+        if time.monotonic() - started > HANG_GUARD:
             raise ValueError("a killed holder must free its units")
     finally:
         killer.kill()
@@ -15833,7 +15843,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
         if waiting.poll() is not None:
             raise ValueError("board slot must wait while the pool is full")
         holder.kill()
-        if waiting.wait(20) != 0:
+        if waiting.wait(HANG_GUARD) != 0:
             raise ValueError("board slot must run its command once a unit frees")
     finally:
         holder.kill()
@@ -15843,7 +15853,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
                              "[fcntl.flock(f, fcntl.LOCK_EX) for f in files]\nprint('held', flush=True)\ntime.sleep(60)", str(limits)], stdout=subprocess.PIPE, text=True)
     try:
         four.stdout.readline()
-        nested = subprocess.run([*entry, *entry, "true"], env=env, timeout=20, capture_output=True)
+        nested = subprocess.run([*entry, *entry, "true"], env=env, timeout=HANG_GUARD, capture_output=True)
         if nested.returncode != 0:
             raise ValueError(f"a board slot inside a board slot must take no second unit: {nested}")
     except subprocess.TimeoutExpired:
@@ -15869,12 +15879,12 @@ def test_board_test_pool(root: Path, board_env) -> None:
     pidfile = limits.parent / "sleeper.pid"
     stopped = subprocess.Popen([*entry, "sh", "-c", f"echo $$ > {pidfile}; exec sleep 60"], env=env)
     try:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + HANG_GUARD
         while not (pidfile.is_file() and pidfile.read_text().endswith("\n")) and time.monotonic() < deadline:  # the shell creates the file before it writes the pid
             time.sleep(0.05)
         sleeper = int(pidfile.read_text())
         stopped.terminate()
-        code = stopped.wait(20)
+        code = stopped.wait(HANG_GUARD)
         try:
             os.kill(sleeper, 0)
             alive = True
@@ -15889,14 +15899,14 @@ def test_board_test_pool(root: Path, board_env) -> None:
             stopped.kill()
 
     def pool_free() -> bool:
-        """Whether all units of the pool come free within 10 s."""
+        """Whether all units of the pool come free."""
         def take():
             with board.slot("test", board.POOL_UNITS, None, board.POOL_UNITS):
                 pass
 
         whole = threading.Thread(target=take, daemon=True)
         whole.start()
-        whole.join(10)
+        whole.join(HANG_GUARD)
         return not whole.is_alive()
 
     # The units are the workload's (nixes-ol927): board passes their fds into it, so a SIGKILL of board leaves them taken while the workload runs.
@@ -15904,7 +15914,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
     workload = int(killed.stdout.readline())
     try:
         killed.kill()
-        killed.wait(10)
+        killed.wait(HANG_GUARD)
         if not any(flock_held(limits / f"test.{i}") for i in range(board.POOL_UNITS)):
             raise ValueError("a SIGKILL of board must leave its unit taken while its workload runs")
     finally:
@@ -15916,7 +15926,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
     ignorer = int(stopping.stdout.readline())
     try:
         stopping.terminate()
-        code = stopping.wait(30)
+        code = stopping.wait(HANG_GUARD)
     finally:
         if stopping.poll() is None or stopping.returncode != 143:  # board left its workload running
             with contextlib.suppress(ProcessLookupError):
@@ -15945,9 +15955,9 @@ def test_board_test_pool(root: Path, board_env) -> None:
     with board.slot("x", 2, "alive", 1):
         late = threading.Thread(target=second, daemon=True)
         late.start()
-        if not told.written.wait(10):
+        if not told.written.wait(HANG_GUARD):
             raise ValueError("a waiter must say who holds the units")
-    late.join(10)
+    late.join(HANG_GUARD)
     if "alive" not in told.getvalue() or "ghost" in told.getvalue():
         raise ValueError(f"a waiter must name the live holders only: {told.getvalue()!r}")
     home = limits.parent.parent / "home"

@@ -12,4 +12,5 @@
   they cover (see the suite's docstring).
 - The full check (`./board-checks.sh`) runs once per change request, on its final tree before Accept.
 - Work released mid-change (`agents board unclaim --resume`) runs no full check.
+- Read a failed check's kept output (the one its verdict names) before any rerun; calling a failure a flake names the failing test and why. A deadline in a test is a hang guard, never a pass condition.
 - Rerun mutants or probes only when a review asks for them.
