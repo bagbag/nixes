@@ -1015,15 +1015,19 @@ def sweep_skips_a_locked_repository_and_concurrent_scans_corrupt_nothing(e: Env)
     check(os.path.exists(f'{theirs}/recent/f.txt') and os.path.exists(f'{theirs}/fresh.txt'), 'recent entries stay')
 
 
-# A command that leaves a marker file when it reaches the trash lock's wait, so a test knows it is about to block on it.
+# A command that leaves a marker file when it reaches the trash lock's wait ("wait": it is about to block on it) or after
+# a non-waiting try ("busy" or "free").
 COMPETITOR = ('import importlib.machinery as m, importlib.util as u, sys\n'
               'spec = u.spec_from_loader("scratch", m.SourceFileLoader("scratch", sys.argv[1]))\n'
               'module = u.module_from_spec(spec); spec.loader.exec_module(module)\n'
               'marker, real = sys.argv[2], module.lock_file\n'
               'def reaching(lock, wait=False):\n'
               '    if wait:\n'
-              '        open(marker, "w").close()\n'
-              '    return real(lock, wait)\n'
+              '        open(marker, "w").write("wait")\n'
+              '    fd = real(lock, wait)\n'
+              '    if not wait and str(lock).endswith(".trash.lock"):\n'
+              '        open(marker, "w").write("busy" if fd is None else "free")\n'
+              '    return fd\n'
               'module.lock_file = reaching\n'
               'sys.exit(module.main(sys.argv[3:]))')
 
@@ -1073,6 +1077,7 @@ def paused_purge(e: Env, scenario: str) -> tuple[str, str, dict]:
              '        if scenario == "purge":\n'
              '            started["purge"] = command(marks + "/purge", "list")  # a purge never waits: it ends\n'
              '            started["purge"].wait(60)\n'
+             '            assert open(marks + "/purge").read() == "busy", "the competing purge found the trash lock busy"\n'
              '        else:\n'
              '            started["restore"] = command(marks + "/restore", "restore", "old")\n'
              '            reached(started["restore"], marks + "/restore")\n'
@@ -1136,10 +1141,9 @@ def a_restore_holds_its_trash_name_from_selection_to_wrapper_removal(e: Env):
              '        assert held(lock), "restore holds the trash lock"\n'
              '        purge = command(marks + "/purge", "list")  # a purge never waits: it ends\n'
              '        outcome["purge"] = purge.communicate(timeout=60)[1], purge.returncode\n'
+             '        assert open(marks + "/purge").read() == "busy", "the competing purge found the trash lock busy"\n'
              '        outcome["trash"] = command(marks + "/trash", "trash", fresh)\n'
              '        reached(outcome["trash"], marks + "/trash")\n'
-             '        if not held(lock):  # nothing orders the trash after this restore: it runs to its end now\n'
-             '            outcome["trash"].wait(60)\n'
              'os.rename = hook\n'
              'code = module.main(["restore", os.path.basename(entry)])\n'
              'os.rename = real\n'
