@@ -20,10 +20,10 @@ review folder is User review (accept.md).
    CR with its fields, links and items (`agents board show <cr> --full`), its
    acceptance, brief, released rulings and their owners, the author's evidence
    comments and any Return findings (`agents board show <cr> --comments
-   --full`). Take the diff by the CR's `view`: `code`, the full diff unless the
-   user already walked through an earlier tip (the empty range `review open`
-   records at Open is no look), else the row's delta since that look and its
-   incoming commits (the range-diff when a refresh changed the CR meanwhile); `result`, the outcome; a design CR, the doc diff. Widen
+   --full`). Take the diff by the CR's `view`: `code`, the full diff and the
+   incoming commits (the row's delta is no walkthrough record: `review open`
+   overwrites the recorded look with the opened tip), plus the range-diff when
+   a refresh changed the CR meanwhile; `result`, the outcome; a design CR, the doc diff. Widen
    where the change meets the rest. Check the named evidence under
    [Evidence and gates](../shared/acceptance.md#evidence-and-gates)
    (`$HOME/.agents/skills/shared/acceptance.md`); for a
@@ -74,11 +74,16 @@ review folder is User review (accept.md).
    <cr>` says; `cr edits` would record your commit as the user's):
    - Claim it (`agents board claim <cr>`; it refuses a blocked, deferred or
      other-held CR: file an item then), commit on `cr/<id>`, gate by stakes, and
-     release the hold (`agents board unclaim <cr>`) so the CR returns to its
-     queue; the user sees the fix in the delta before Accept.
-   - In Accept's walkthrough you already hold the CR: commit, and keep the hold
-     for the Accept steps.
+     run `agents board cr refresh <cr> [<gate>]` to store the check and
+     coverage for the new tip. Release an `open` CR with `agents board unclaim
+     <cr> --resume "<next>"` (plain unclaim refuses own work in progress; a
+     `passed` CR takes plain unclaim) so it returns to its queue. The user sees
+     the fix in the delta before Accept.
+   - In Accept's walkthrough you already hold the CR: commit, refresh, show the
+     new tip and base pair before Accept, and keep the hold for the Accept
+     steps.
    - On a CR a worker holds, or while the review folder is open, file an item
-     instead; the fix follows the user's Accept or Return.
+     instead; an open item blocks `cr land`, so the user's Return takes it
+     into the CR, and on an Accept it becomes a follow-up item outside the CR.
 
    Output: the accept protocol's, or the status and the routed findings.
