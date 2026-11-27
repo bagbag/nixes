@@ -15,7 +15,7 @@ from .record import refresh_board
 from .release_files import release_files_enter
 from .away import away_guard
 from .release_set import (
-    recheck_accept, recheck_text, release_args, release_label, set_record, settle_submission, start_release, stop
+    board_plan, recheck_accept, recheck_text, release_args, release_label, set_record, settle_submission, start_release, stop
 )
 from .release_checks import (
     board_check_accept, board_check_enter, board_check_text, own_rulings_accept, own_rulings_text, scoped_accept,
@@ -202,55 +202,43 @@ def owners_accept(ctx: Context, report: dict) -> str:
 
 
 def release_enter(ctx: Context) -> str | None:
-    """Runs board ruling release with the answered closes; it supersedes what the records replace through their revision links.
-    Resumable (r4-q19): statuses come first, and a release whose records are in force, questions closed and replaced records closed
-    is not run again; the board skips what a rerun finds done. Record files: their Released block is appended instead."""
+    """Runs board ruling release with the answered closes when the board's plan has writes left, then asks the board again: the release
+    is done when its dry run has nothing left to write and refuses nothing (r4-q19: a rerun after a stop finishes from the board). The
+    supersedes of each plan are kept before it runs, so the report names what the board superseded. Record files: their Released block
+    is appended instead."""
     r = ctx.round
     if ctx.board is None:
         return release_files_enter(ctx)
     found = settle_submission(ctx)  # from the current state and the board's plan: a resumed release submits what a fresh one would
-    ids, closes, fulls = found['ids'], found['closes'], list(found['replaced'])
-    named = [sup['old'] for sup in r['supersedes'] if sup['new'] in ids and sup['old'] not in fulls]  # Board check's, recorded as links
+    ids, closes = found['ids'], found['closes']
     if not ids:
         return stop(ctx, words.EMPTY_SET, [])
     if found['refused']:  # the release would refuse the whole set: nothing is written until it is settled on the board
         ctx.messages.append(words.board_refusals(found['refused']))
         return None
-    uncovered = [rid for rid in ids if rid not in r['owners']]
-    if uncovered:  # the submission grew after Owners checked it: they cover every record that releases
-        ctx.messages.append(words.owners_uncovered(uncovered))
-        return 'owners'
-    now = statuses(ctx, [*ids, *fulls, *named, *closes])
-    stray = [rid for rid in ids if now[rid] not in ('decided', 'in_force')]
-    if stray:
-        ctx.messages.append(words.stray_records(stray, now))
-        return None
-    still = [q for q in closes if now[q] != 'closed']
-    replacing = [rid for rid, by in r['drafts'].items() if by in ids] + named  # the board supersedes these at the release: a failed supersede reruns it
-    if r['retry'] or still or any(now[rid] == 'decided' for rid in ids) or any(now[rid] != 'closed' for rid in replacing):
-        argv = release_args(ids, {q: closes[q] for q in still})
+    if found['writes']:
+        r['superseded'] += [pair for write in found['writes'] if write['write'] == 'supersede'
+                            and (pair := {'old': write['id'], 'new': write['by']}) not in r['superseded']]
+        argv = release_args(ids, closes)
         result = ctx.board.run(*argv)
-        r['retry'] = result.returncode != 0
-        ctx.log('board-release', records=ids, closes=still, exit=result.returncode)
+        ctx.log('board-release', records=ids, closes=list(closes), exit=result.returncode)
         if result.returncode != 0:
             ctx.messages.append(words.board_exited(argv, result.returncode, result.stderr.strip() or result.stdout.strip()))
-    try:  # the writes above stand: a failing read leaves the step to rerun, statuses first
-        after = statuses(ctx, [*ids, *fulls, *named, *closes])
+    try:  # the writes above stand: a failing read leaves the step to rerun
+        left = board_plan(ctx, ids, closes)
+        after = statuses(ctx, [*ids, *closes, *(pair['old'] for pair in r['superseded'])])
     except ProtocolError as error:
         ctx.messages.append(words.statuses_unavailable(error))
         return None
     for rid in ids:
         if after[rid] == 'in_force':
             set_record(ctx, rid)['state'] = 'released'
-    for sup in r['supersedes']:
-        if now.get(sup['old']) != 'closed' and after.get(sup['old']) == 'closed':
-            ctx.log('superseded', old=sup['old'], new=sup['new'])
-    for rec in r['set']:
-        if rec['id'] in fulls and rec['state'] in ('set', 'revised', 'dropped') and after.get(rec['id']) == 'closed':  # a draft its reviser superseded (r9-q33), dropped or not, is replaced, not still decided
-            rec['state'] = 'replaced'
+    for pair in r['superseded']:
+        if after[pair['old']] == 'closed' and not pair.get('done'):
+            pair['done'] = True
+            ctx.log('superseded', old=pair['old'], new=pair['new'])
     r['outcome'] = {'closed': [q for q in closes if after[q] == 'closed'], 'open': [q for q in closes if after[q] != 'closed'], 'by': closes}
-    finished = not r['retry'] and all(after[rid] == 'in_force' for rid in ids) and all(after[rid] == 'closed' for rid in replacing) and not r['outcome']['open']
-    if not finished:
+    if left['writes'] or left['refused']:
         ctx.messages.append(words.RELEASE_UNFINISHED)
         return None
     ctx.log('release-done', records=ids, closed=r['outcome']['closed'])

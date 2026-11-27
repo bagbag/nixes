@@ -39,8 +39,8 @@ def release_args(ids: list[str], closes: dict[str, list[str]]) -> list[str]:
 
 
 def board_plan(ctx: Context, ids: list[str], closes: dict[str, list[str]]) -> dict:
-    """The board's answer for release_args: what it would release, supersede instead (`drafts`) and close, and what it refuses, every
-    check and no write. The board owns these rules; the engine reads them."""
+    """The board's answer for release_args: its write list in order ({write, id, by}), the questions already closed and what it refuses,
+    every check and no write. The board owns these rules; the engine reads them."""
     return ctx.board.json(*release_args(ids, closes), '--dry-run', '--json')
 
 
@@ -56,32 +56,25 @@ def closes_of(ctx: Context, ids: list[str]) -> dict[str, list[str]]:
 
 def settle_submission(ctx: Context) -> dict:
     """What the release submits, from the current state and the board's answer: the one owner Board check, Go, Owners and the
-    release command read (nixes-rrnyt, nixes-mph93). The board plans the candidates; the decided ones it supersedes instead
-    (`drafts`, r9-q33) leave the submission, and it plans the rest exactly as submitted. A record it refuses leaves for a
-    round with the board's reason, and both plans run again until nothing leaves: board ruling release refuses the whole set otherwise. Returns {ids, closes, replaced (each draft
-    superseded, with its replacement), refused (the board's refusals no record's leaving settles: a close it refuses, or the waits the
-    closes and supersedes hand on)}."""
+    release command read (nixes-rrnyt, nixes-mph93). The board plans the candidates exactly as submitted; a record it refuses leaves for
+    a round with the board's reason, and the plan runs again until nothing leaves: board ruling release refuses the whole set otherwise.
+    Returns {ids, closes, writes (the board's write list), refused (the board's refusals no record's leaving settles: a close it refuses,
+    the waits a close or supersede hands on, a record two records of the set replace)}."""
     r = ctx.round
     while True:
         ids = candidates(ctx)
-        if ctx.board is None or not [rid for rid in in_set(ctx) if rid in ids]:  # a resumed release whose records are in force: the saved drafts still count
+        closes = closes_of(ctx, ids)
+        if ctx.board is None:
             r['submitted'] = ids
-            return {'ids': ids, 'closes': closes_of(ctx, ids), 'replaced': dict(r['drafts']), 'refused': []}
-        whole = board_plan(ctx, ids, closes_of(ctx, ids))
-        drafts = {row['id']: row for row in whole['drafts']}
-        submitted = [rid for rid in ids if rid not in drafts]
-        exact = board_plan(ctx, submitted, closes_of(ctx, submitted)) if submitted != ids else whole
-        refused = {row['id']: row['reason'] for row in [*whole['refused'], *exact['refused']] if row['id']}
-        leaving = [(rid, words.board_refuses(refused[rid])) for rid in in_set(ctx) if rid in ids and rid in refused]
+            return {'ids': ids, 'closes': closes, 'writes': [], 'refused': []}
+        plan = board_plan(ctx, ids, closes)
+        refused = {row['id']: row['reason'] for row in plan['refused'] if row['id']}
+        leaving = [(rid, words.board_refuses(refused[rid])) for rid in in_set(ctx) if rid in refused]
         for rid, reason in leaving:
             drop(ctx, rid, reason)
-        if leaving:
-            continue
-        # kept past this plan (a rerun no longer sees a closed draft), but one that releases now is no draft
-        r['drafts'] = {rid: by for rid, by in r['drafts'].items() if rid not in submitted} | {rid: row['by'] for rid, row in drafts.items()}
-        r['submitted'] = submitted
-        return {'ids': submitted, 'closes': closes_of(ctx, submitted), 'replaced': dict(r['drafts']),
-                'refused': [row['reason'] for row in exact['refused'] if row['id'] not in ids]}
+        if not leaving:
+            r['submitted'] = ids
+            return {'ids': ids, 'closes': closes, 'writes': plan['writes'], 'refused': [row['reason'] for row in plan['refused']]}
 
 
 def scoped_records(ctx: Context) -> list[str]:

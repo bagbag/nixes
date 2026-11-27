@@ -345,9 +345,9 @@ def related_instructions(round_id: str) -> str:
         f"Round {round_id} · Related: each new draft's board hits need an outcome before asking:",
         '- duplicate or extend: the question takes that item over, in place (the same question answered again);',
         '- relate: link at Record;',
-        '- supersedes: a different question, or one replacing several records; each record it replaces is superseded when '
-        'its ruling comes into force (at release; an away record at Record), a released one opened as a revision; a change to '
-        'one clause is no replacement;',
+        '- supersedes: a different question, or one replacing several records; a decided record it replaces is superseded at '
+        'Record, a released one, opened as a revision, when its ruling comes into force (at release; an away record at Record); '
+        'a change to one clause is no replacement;',
         '- unrelated.',
         'Mark `supersedes` on any decided record the question replaces, a hit or '
         'not (name the id under outcomes). Inspect with `agents board show <id>`; comment on or hand off overlaps '
@@ -379,7 +379,7 @@ def dialog_text(text: str, replaced: str, number: int | None) -> str:
 def replaced_text(closes: list[str], revised: str | None, named) -> str:
     """The records a question replaces, added to the dialog's question text; `named` gives an id with its title."""
     replaced = [*map(named, closes), *([named(revised)] if revised else [])]
-    return f"It replaces {', '.join(replaced)} at release." if replaced else ''
+    return f"It replaces {', '.join(replaced)}." if replaced else ''
 
 
 def not_asked(broken: dict[str, str], overlong: list[str] | None = None) -> str:
@@ -989,15 +989,6 @@ def recheck_example(first: list[str]) -> dict:
                         'touches': 'own', 'file': '<path of the corrected record text, for own>'}}}
 
 
-def stray_records(stray: list[str], now: dict) -> str:
-    return ('Not released: ' + ', '.join(f'{rid} is {now[rid]}' for rid in stray)
-            + '; settle them on the board, then `protocol step` with {}.')
-
-
-def owners_uncovered(rids: list[str]) -> str:
-    return f"Owners did not cover {', '.join(rids)}, which now release too: report the owners again for the whole submission."
-
-
 def board_exited(argv: list[str], returncode: int, output: str) -> str:
     return f"`board {' '.join(argv)}` exited {returncode}:\n" + output
 
@@ -1060,9 +1051,7 @@ def release_closed(r: dict, board: str) -> str:
         f"Release {r['id']} closed.",
         *(f"- released {rec['id']}: {rec['title']}" + (f" (revised: {rec['change']})" if rec.get('change') else '')
           for rec in r['set'] if rec['state'] == 'released'),
-        *(f"- superseded {sup['old']} by {sup['new']}" for sup in r['supersedes']),
-        *(f"- superseded {rec['id']} by {r['drafts'][rec['id']]}" for rec in r['set']  # a draft the board's release superseded (r9-q33)
-          if rec['state'] == 'replaced' and rec['id'] in r['drafts'] and rec['id'] not in [sup['old'] for sup in r['supersedes']]),
+        *(f"- superseded {pair['old']} by {pair['new']}" for pair in r['superseded'] if pair.get('done')),  # the board's writes, not the report's rows
         *(f"- closed {q}: answered by released {', '.join((outcome.get('by') or r['closes'])[q])}" for q in outcome['closed']),
         *(f"- dropped {rec['id']} ({rec['reason']}): it stays decided and held for a round" for rec in dropped),
         *(f"- own ruling ({x['record']}): {x['ruling']}" for x in r['rulings'] or []),

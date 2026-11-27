@@ -89,7 +89,7 @@ def new_release(state: dict, **fields) -> dict:
     """A release run's state (decide.md Release), from the board (`source`) or from record files (`records`)."""
     return new_round(id=next_id(state, 'round', 'r'), protocol='release', step='recheck', scope='release', title=None, summary=None,
                      checks={}, supersedes=[], closes={}, rulings=None, stamp=None, go=None, owners={},
-                     retry=False, stopped=None, outcome=None, scoped={'done': []}, drafts={}, submitted=[], **fields)
+                     stopped=None, outcome=None, scoped={'done': []}, superseded=[], submitted=[], **fields)
 
 
 def next_id(state: dict, kind: str, prefix: str) -> str:

@@ -66,13 +66,13 @@ milestones, recorded rulings and deferrals. The board model is
   it replaces the packet and sets status `decided`; an autopilot ruling or a
   standing two-way default uses `--unratified`, which releases it and files a
   related Confirm-or-revise question. Like `ruling release`, it is refused while
-  the ruling waits on an open record not in force or a live record revises it:
+  the ruling waits on an open record not in force or a revision not yet recorded revises it:
   answer that premise first (the round engine leaves such an away answer an
   open question waiting on the premise, its proposed answer on the item, and
-  records a person's answer decided with that wait). `--replaces <old>[,<old>]` links each
-  ruling it replaces, decided, released or closed after planning; each is
-  superseded when the new ruling comes into force: at its release, or at once
-  with `--unratified`. Rerun it after a stop; `agents board ruling supersede <old>
+  records a person's answer decided with that wait). `--replaces <old>[,<old>]` takes each
+  ruling it replaces: a decided one is superseded at once; a released one or one
+  closed after planning is linked and superseded when the new ruling comes into
+  force: at its release, or at once with `--unratified`. Rerun it after a stop; `agents board ruling supersede <old>
   --with <new>` alone for hand repairs. The file holds these `##` sections, which `agents board ruling record`
   checks: `Question`, `Alternatives Considered`, `Decision`, `Rationale` (with
   provenance: user or the ruling session's role, and date) and `Rule owner`;

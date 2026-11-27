@@ -96,7 +96,7 @@ def related_text(ctx: Context) -> str:
 
 def resolve_replaced(ctx: Context, q: dict) -> None:
     """What the question's `supersedes` hits mean, read from the board: a decided (unreleased) record closes at Record
-    (`q['replaces']`); a released one is revised, replaced at its release (`q['revises']`, at most one). Refuses what
+    (`q['replaces']`, superseded at Record); a released one is revised, replaced at its release (`q['revises']`, at most one). Refuses what
     `board ruling check-replaces` refuses, before the user answers; Record repeats mutable checks against its new id."""
     hits = [h['id'] for h in q['overlaps'] if h['outcome'] == 'supersedes']
     q['replaces'], q['revises'] = [], None

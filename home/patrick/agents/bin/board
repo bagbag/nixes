@@ -944,8 +944,9 @@ def move(issue: dict, command: str, *, to: str | None = None, actor: str | None 
             raise error
         return subprocess.CompletedProcess(['move', command, issue['id']], 1, '', str(error))  # a caller that reads the result sees every refusal as a failed write
 
-    if not refusal and not write and row.to == 'closed' and not force and board is not None:
-        # bd's own close validation, seen before any write of the call: open blockers and open children outside it refuse the close.
+    if not refusal and row.to == 'closed' and not force and board is not None:
+        # bd's close rule, held by the board too (status.row) so a check-only call and a staged plan see it: a blocker or child not closed (one in
+        # force included) outside the call refuses the close. bd stays the backstop; a forced close passes both.
         held_up = [b for b in board.open_blockers(issue['id']) if b not in together] + \
                   [c for c in board.children.get(issue['id'], []) if board.is_open(c) and c not in together]
         if held_up:
@@ -1879,7 +1880,7 @@ class Board:
 
     def release_holds(self, item_id: str) -> list[str]:
         """What holds a decided record's release (`board ruling release` and health's `blockedBy`): its unsettled blockers, and
-        a live record revising it, which supersedes it when released with it and leaves it nothing to release alone (r9-q33)."""
+        a live record revising it (a revision not yet recorded), which supersedes it when recorded and leaves it nothing to release."""
         return [*self.unsettled_blockers(item_id), *(r for r in self.revised_by(item_id) if self.is_open(r))]
 
     def kind(self, issue: dict) -> str | None:
@@ -7690,16 +7691,14 @@ def record(board: Board, args) -> int:
         if issue['status'] == 'in_force':
             raise combined([error], f'{error}; an in-force record changes through agents board ruling revise') from None
         raise
-    ruled = post_state(board, {args.id: {'status': status}})
     closes, skipped, refused = answered_refusals(board, [(question, [args.id]) for question in dict.fromkeys(args.answers)], actor)
     for question in skipped:
         print(f'{question}: already closed')
     problems = [error for _, error in refused]
     if problems:
         raise combined(problems, 'record refused:\n  ' + '\n  '.join(map(str, problems)))
-    carried = answer_waits(board, closes)  # the premises and the carried waits meet the wait rules together: one graph, so a cycle between them shows
-    gives_way = [edge for _, target, _ in premises for edge in board.between(args.id, target) if edge[2] == 'relates-to'] + [e for _, edges in carried for e in edges]
-    edge_rules(ruled, [*premises, *(wait for wait, _ in carried)], 'wait', removes=gives_way, actor=actor)
+    gives_way = [edge for _, target, _ in premises for edge in board.between(args.id, target) if edge[2] == 'relates-to']
+    edge_rules(post_state(board, {args.id: {'status': status}}), premises, 'wait', removes=gives_way, actor=actor)
     try:
         text = Path(args.file).read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError) as error:
@@ -7709,19 +7708,26 @@ def record(board: Board, args) -> int:
     missing = missing_sections(text, required)
     if missing:
         raise bad_input(f"{args.file} lacks the record section(s) {', '.join('## ' + name for name in missing)}")
-    replaces = list(dict.fromkeys(args.replaces))
-    closing, taking, operations = replaced_checks(board, args.id, replaces, actor, args.unratified)  # every refusal before the first write
+    # What it replaces: the named records and the decided ones it already links (a `ruling revise` of a draft), so no draft outlives its replacement.
+    replaces = list(dict.fromkeys([*args.replaces, *(old for old in board.revises(args.id) if board.by_id.get(old, {}).get('status') == 'decided')]))
+    closing, (links, removes) = replaced_checks(board, args.id, replaces, args.unratified)
+    # Every supersede and close of the call checked in its order on the board as the earlier writes leave it, before the first write.
+    staged = post_state(board, {args.id: {'status': status}}, adds=[*premises, *links], removes=[*gives_way, *removes])
+    for old in closing:
+        staged = superseded_state(staged, old, args.id, supersede_check(staged, old, args.id, actor, frozenset(closing)))
+    closing_writes, _, refused = close_plan(staged, closes, actor)
+    if refused:
+        raise combined([error for _, error in refused], 'record refused:\n  ' + '\n  '.join(str(error) for _, error in refused))
     confirmation = None
     if args.unratified:
         reversal = section_text({'description': text}, 'description', 'Reversal')
         confirmation = unratified_confirmation(board, issue, reversal)
     write_fields(board, [args.id], ['--body-file', args.file], 'ruling record')
-    # Revision links before the supersedes: `ruling release` refuses an old a live record revises, so a stop before the end leaves a visible state the rerun finishes.
+    # Revision links before the supersedes: a stop before the end leaves the links, which the rerun (or, for a record in force later, its release) finishes.
     move(issue, command, board=board)  # the status by compare-and-set, then the links and the waits on its premises
-    write_edges(board, 'ruling', f'board ruling record {args.id}', *operations)
+    write_edges(board, 'ruling', f'board ruling record {args.id}', links, removes)
     if premises:
-        write_edges(board, 'wait', f'board ruling record {args.id} --waits-on', premises,
-                    [edge for _, target, _ in premises for edge in board.between(args.id, target) if edge[2] == 'relates-to'], actor=actor)
+        write_edges(board, 'wait', f'board ruling record {args.id} --waits-on', premises, gives_way, actor=actor)
     for _, target, _ in premises:
         if not reason_optional(issue, board.by_id[target]) and wait_comment(target, PREMISE_FOR) not in [c.get('text') for c in issue.get('comments') or []]:
             comment(args.id, wait_comment(target, PREMISE_FOR))
@@ -7731,11 +7737,13 @@ def record(board: Board, args) -> int:
         raise fault(f"{args.id}: recorded ({status.replace('_', ' ')}), but bd lint reports missing {'; '.join(unlinted)}")
     failed = []
     for old in closing:
-        if old in taking:
-            take(board, argparse.Namespace(ids=[old], force=None, agreed=None))
         board = Board.load('all')  # the links just written and the earlier olds' supersedes are in the snapshot
-        failed += supersede_pair(board, old, args.id, actor, carry=True, closing=frozenset(closing))
-    left = close_answered(board, closes, {args.id})  # what waits on each question waits on the record first
+        failed += supersede_pair(board, old, args.id, actor, frozenset(closing))
+    left = []
+    for write in closing_writes:  # what waits on each question waits on the record first
+        board = Board.load('all')
+        if not close_question(board, write['id'], write['by'], actor):
+            left.append(write['id'])
     if left:
         raise fault(f"{args.id}: recorded ({status.replace('_', ' ')}), but {', '.join(left)} stayed open; it stays held: run this again once that is settled")
     if args.unratified:  # unclaim last, so any earlier stop leaves the record held and rerunnable
@@ -7793,53 +7801,37 @@ def one_revision_refusal(carried: set[str], new: str) -> BoardError | None:
                   'a record revises one record: finish the revisions one record at a time')
 
 
-def replaced_checks(board: Board, new: str, replaces: list[str], actor: str, in_force: bool) -> tuple[list[str], list[str], list[str]]:
-    """Judges every record `new` replaces before anything is written, from the board alone (a rerun finds what is done). Each
-    decided or released one gets a pending revision link; it is superseded when `new` comes into force (r9-q33): now for an away
-    record (`in_force`), else at `new`'s release. Closed and superseded by `new`: done; anything else is refused. A hold of a live
-    other session refuses a record that closes now, a gone session's is taken first. A link of another kind on a replaced record's
-    pair gives way to the revision link (the supersede would drop it anyway), so it is no clash. Returns (the records to close now, those whose hold is taken first,
-    the revision links and the edges they replace, for write_edges)."""
-    problems, closing, taking, later = [], [], [], []
+def replaced_checks(board: Board, new: str, replaces: list[str], in_force: bool) -> tuple[list[str], tuple[list[Edge], list[Edge]]]:
+    """Judges every record `new` replaces before anything is written, from the board alone (a rerun finds what is done). Each gets a pending
+    revision link. A decided one is superseded when `new` is recorded: a draft is replaced, not completed, and never outlives its replacement,
+    so no chain of drafts forms. One in force or closed planned is superseded when `new` comes into force (r9-q33): now for an away record
+    (`in_force`), else at `new`'s release. Closed and superseded by `new`: done; anything else is refused. A link of another kind on a replaced
+    record's pair gives way to the revision link (the supersede would drop it anyway), so it is no clash. The supersedes are supersede_check's.
+    Returns (the records superseded now, (the revision links, the edges they replace) for write_edges)."""
+    problems, closing, kept = [], [], []
     links: list[Edge] = []
-    removes: list[Edge] = []  # later: superseded at the release, carrying their revisions then
+    removes: list[Edge] = []
     for old in replaces:
         issue = board.by_id.get(old)
         if issue is not None and issue['status'] == 'closed' and new in superseding(board, old):
             continue  # done: a rerun
         if refusal := bad_input(f'{old}: not another decision ruling') if old == new else replaceable_refusal(board, old):
             problems.append(combined([refusal], f'--replaces {refusal}'))
-        elif issue['status'] == 'closed':
-            removes += [(a, b, kind) for a, b, kind in board.between(new, old) if kind != 'parent-child' and (a, b, kind) != (new, old, REVISES)]
-            links.append((new, old, REVISES))
-            if in_force:
-                closing.append(old)
-                if refusal := supersede_who_refusal(board, old, actor):
-                    problems.append(combined([refusal], f'--replaces {refusal}'))
-            else:
-                later.append(old)
-        else:
-            # The supersede replaces any other link on the pair (bd keeps one edge per pair), so the revision link replaces it now.
-            removes += [(a, b, kind) for a, b, kind in board.between(new, old) if kind != 'parent-child' and (a, b, kind) != (new, old, REVISES)]
-            links.append((new, old, REVISES))  # the verb that skips the pair rule
-            if not in_force:
-                later.append(old)
-                continue
-            if refusal := hold_refusal(board, issue, actor):
-                problems.append(combined([refusal], f'--replaces {refusal}'))
-            elif gone_hold(board, issue, actor):
-                taking.append(old)
-            if refusal := supersede_who_refusal(board, old, actor):
-                problems.append(combined([refusal], f'--replaces {refusal}'))
+            continue
+        # The supersede replaces any other link on the pair (bd keeps one edge per pair), so the revision link replaces it now.
+        removes += [(a, b, kind) for a, b, kind in board.between(new, old) if kind != 'parent-child' and (a, b, kind) != (new, old, REVISES)]
+        links.append((new, old, REVISES))  # the verb that skips the pair rule
+        kept.append(old)
+        if in_force or issue['status'] == 'decided':
             closing.append(old)
-    carried = {target for old in [*closing, *later] for target in board.revises(old) if target != new and target not in replaces}
+    carried = {target for old in kept for target in board.revises(old) if target != new and target not in replaces}
     carried |= {target for target in board.revises(new) if target not in replaces}  # a rerun's own links are no other revision
-    if refusal := one_revision_refusal(carried, new):  # the supersedes carry the closing records' pending revisions onto `new`
+    if refusal := one_revision_refusal(carried, new):  # the supersedes carry the replaced records' pending revisions onto `new`
         problems.append(refusal)
     if problems:
         raise combined(problems, 'record refused:\n  ' + '\n  '.join(map(str, problems)))
     edge_rules(board, links, 'ruling', removes=removes)  # write_edges checks again at the write
-    return closing, taking, (links, removes)
+    return closing, (links, removes)
 
 
 def check_replaces(board: Board, args) -> None:
@@ -7850,7 +7842,7 @@ def check_replaces(board: Board, args) -> None:
     if problems:
         raise combined(problems, 'supersedes needs a recorded ruling: ' + '; '.join(map(str, problems)))
     rows = {item_id: board.by_id[item_id] for item_id in hits}
-    replaces = [item_id for item_id, issue in rows.items() if issue['status'] == 'decided']  # closed at Record (an away record) or at its release
+    replaces = [item_id for item_id, issue in rows.items() if issue['status'] == 'decided']  # superseded at Record
     revises = [item_id for item_id in hits if item_id not in replaces]
     actor = caller()
     if held := [refusal for item_id in replaces if (refusal := hold_refusal(board, rows[item_id], actor))]:
@@ -8046,13 +8038,13 @@ def live_waits(board: Board, item_id: str, setting_aside: set[str] | frozenset[s
 
 
 def release_holds_refusal(board: Board, item_id: str, together: frozenset[str]) -> str | None:
-    """Why a record does not come into force (status.release-holds, nixes-9cbib): it waits on an open record that is not in force, or a live
-    record revises it, and neither comes into force in the same call (`together`)."""
+    """Why a record does not come into force (status.release-holds, nixes-9cbib): it waits on an open record that is not in force that the same
+    call (`together`) does not bring into force, or a revision not yet recorded revises it."""
     revisers = set(board.revised_by(item_id))
     blocking = [b for b in board.release_holds(item_id) if b not in together]
     if not blocking:
         return None
-    return f'{item_id}: waits on ' + ', '.join(f"{b} ({'revises it: release them together, or close the revision' if b in revisers else board.by_id.get(b, {}).get('status', 'not found')})"
+    return f'{item_id}: waits on ' + ', '.join(f"{b} ({'revises it: record the revision, which supersedes this record, or close it' if b in revisers else board.by_id.get(b, {}).get('status', 'not found')})"
                                    for b in blocking)
 
 
@@ -8183,165 +8175,205 @@ def revise(board: Board, args) -> int:
     return 0
 
 
+def premise_order(board: Board, records: list[dict]) -> list[dict]:
+    """The records with a premise before the record resting on it: a release brings the premise into force first, so the record's guard reads it."""
+    order: list[dict] = []
+    seen: set[str] = set()
+
+    def place(issue: dict) -> None:
+        if issue['id'] not in seen:
+            seen.add(issue['id'])
+            for one in records:
+                if one['id'] in board.blockers.get(issue['id'], []):
+                    place(one)
+            order.append(issue)
+    for issue in records:
+        place(issue)
+    return order
+
+
 def release_plan(board: Board, ids: list[str], closes: list[tuple[str, list[str]]], actor: str) -> dict:
-    """What `ruling release <ids> --closes` does, every check and no write (`--dry-run --json` prints it; the release runs it first):
-    `release` the ids it brings into force (already in force included; none when it refuses); `drafts` each decided record it supersedes instead, with
-    its reviser, ids of the call and records outside it alike (r9-q33; `in_call` those among the ids); `chain` the records it supersedes, each with
-    its reviser, in walk order, without those a stopped run already superseded (replaced_chain); `closes` the questions it closes, with their records;
-    `skipped` the questions already closed; `refused` (the id or question, the refusal): any refusal refuses the whole call; `taking` the records a
-    gone session holds that the supersedes take first."""
-    missing = [item_id for item_id in ids if not board.is_open(item_id)]
-    problems: list[tuple[str | None, BoardError]] = [(item_id, bad_input(f'unknown or closed: {item_id}')) for item_id in missing]
-    rulings = [board.by_id[item_id] for item_id in ids if item_id not in missing]
-    # A decided record another ruling of this release revises is a replaced draft: it never comes into force, its reviser's
-    # release supersedes it (r9-q33). So it settles no premise of the call: a record waiting on it waits (nixes-hwrj3).
-    revisers = {old: issue['id'] for issue in rulings for old in board.revises(issue['id'])}
-    drafts = {old for old in revisers if old in ids and board.by_id.get(old, {}).get('status') == 'decided'}
-    for issue in rulings:
-        if issue['id'] in drafts:
-            continue
+    """What `ruling release <ids> --closes` writes, as one ordered list, and nothing written (`--dry-run` prints it; the release applies it).
+    Each write is checked by the guards it runs at the write, against the board as the writes before it leave it (post_state): the decided
+    records come into force premise first (the release row), each in-force or planned record a record of the call replaces is superseded
+    and hands its waiters on (supersede_check), and the answered questions close in dependency order, handing on what waits on them
+    (close_check). Done writes are not in it, so a rerun after a stop plans what is left. Returns `writes` [{write: release|supersede|close,
+    id, by}] (none when anything is refused), `skipped` the questions already closed, `refused` [{id, reason}] and `problems` the errors."""
+    done = {item_id for item_id in ids if item_id in board.by_id and not board.is_open(item_id) and set(superseding(board, item_id)) & set(ids)}  # a rerun: superseded by the call
+    problems: list[tuple[str | None, BoardError]] = [(item_id, bad_input(f'unknown or closed: {item_id}')) for item_id in ids
+                                                     if not board.is_open(item_id) and item_id not in done]
+    rulings = [board.by_id[item_id] for item_id in ids if board.is_open(item_id)]
+    together = frozenset(ids)
+    writes: list[dict] = []
+    staged = board
+    for issue in premise_order(board, [issue for issue in rulings if issue['status'] != 'in_force']):
         if issue.get('issue_type') != 'decision':
             problems.append((issue['id'], bad_input(f"{issue['id']}: not a decision")))
-        elif issue['status'] != 'in_force':  # the release row: its status, Who and the settled premises (status.release-holds), all ids before the first write
+            continue
+        try:  # the release row: its status, Who and the settled premises (status.release-holds)
+            move(staged.by_id[issue['id']], 'ruling release', board=staged, together=together, write=False)
+        except BoardError as error:
+            problems.append((issue['id'], error if issue['status'] == 'decided' else combined([error], f"{issue['id']}: {issue['status']}, not decided")))
+            continue
+        writes.append({'write': 'release', 'id': issue['id']})
+        staged = post_state(staged, {issue['id']: {'status': 'in_force'}})
+    replaced: dict[str, str] = {}
+    for issue in rulings:
+        new = issue['id']
+        if staged.by_id[new]['status'] != 'in_force':
+            continue
+        for old in staged.revises(new):
+            if old in replaced:  # tracks.one-per-release, named by the record replaced: a set conflict, not a refusal of either replacement
+                problems.append((old, refuse('tracks.one-per-release', f'{old}: replaced by both {replaced[old]} and {new} in one release; a release '
+                                             'replaces each record once: release one of them now and the other in a later release')))
+                continue
+            replaced[old] = new
+            if refusal := replaceable_refusal(staged, old):  # closed meanwhile (dropped, or superseded by another record): no ruling to replace
+                problems.append((new, refusal))
+                continue
             try:
-                move(issue, 'ruling release', board=board, together=frozenset(ids) - drafts, write=False)
+                found = supersede_check(staged, old, new, actor)
             except BoardError as error:
-                problems.append((issue['id'], error if issue['status'] == 'decided' else combined([error], f"{issue['id']}: {issue['status']}, not decided")))
-    releasing = [issue for issue in rulings if issue['id'] not in drafts and issue['status'] in ('decided', 'in_force')]
-    superseded: dict[str, dict] = {}
-    for issue in releasing:
-        if refusal := replaced_chain(board, issue['id'], superseded):
-            problems.append((issue['id'], refusal))
-    chain = [(old, row['by']) for old, row in superseded.items() if not row['done']]
-    taking = []  # a gone session's hold on a record about to be superseded, taken first
-    for old, by in chain:  # every record the supersedes reach: Who and a live session's hold refuse before the first write
-        if refusal := supersede_who_refusal(board, old, actor) or hold_refusal(board, board.by_id.get(old, {'id': old}), actor):
-            problems.append((by, refusal))
-        elif gone_hold(board, board.by_id.get(old, {'id': old}), actor):
-            taking.append(old)
-    for draft in drafts - superseded.keys():  # replaced by a draft of the call itself: it stays decided, as its reviser does
-        superseded[draft] = {'by': revisers[draft], 'done': False}
-    kept, skipped, found = answered_refusals(board, closes, actor)
+                problems.append((new, error))
+                continue
+            writes.append({'write': 'supersede', 'id': old, 'by': new})
+            staged = superseded_state(staged, old, new, found)
+    kept, skipped, refused = answered_refusals(board, closes, actor)
+    problems += refused
+    outside = [(question, records) for question, records in kept if [record for record in records if record not in ids]]
+    problems += [(question, bad_input(f"{question}: answered by {', '.join(r for r in records if r not in ids)}, which this call does not release"))
+                 for question, records in outside]
+    closing, staged, found = close_plan(staged, [close for close in kept if close not in outside and close[0] not in {q for q, _ in refused}], actor)
+    writes += closing
     problems += found
-    for question, records in kept:
-        if unknown := [record for record in records if record not in ids]:
-            problems.append((question, bad_input(f"{question}: answered by {', '.join(unknown)}, which this call does not release")))
-    problems += closing_refusals(board, kept, set(ids), drafts, superseded)
-    if not problems:  # the waits the supersedes and the answered questions hand on meet every wait rule together, before the first write
-        staged = post_state(board, {issue['id']: {'status': 'in_force'} for issue in releasing})
-        handed = [*{(item, by, WAIT_LINK): [edge for edge in staged.between(item, by) if edge[2] == 'relates-to']
-                    for old, by in chain for item in supersede_waiters(staged, old, by)}.items(), *answer_waits(board, kept)]
-        if handed:
-            try:
-                edge_rules(staged, [wait for wait, _ in handed], 'wait', removes=[edge for _, edges in handed for edge in edges], actor=actor)
-            except BoardError as error:
-                problems.append((None, error))
-    pending = [issue for issue in rulings if issue['status'] == 'decided' and issue['id'] not in drafts]
-    unlinted = []  # bd lint after every other check: the real call refuses those first
-    if pending and not problems:
-        lint = json.loads(bd_checked('lint', *(issue['id'] for issue in pending), '--json') or '{}')
-        unlinted = [(result['id'], f"{result['id']}: missing {', '.join(result.get('missing') or [])}")
+    released = [write['id'] for write in writes if write['write'] == 'release']
+    unlinted = []  # bd lint after every other check: the release refuses those too
+    if released and not problems:
+        lint = json.loads(bd_checked('lint', *released, '--json') or '{}')
+        unlinted = [(result['id'], bad_input(f"{result['id']}: record text fails bd lint: missing {', '.join(result.get('missing') or [])} (write the record first)"))
                     for result in lint.get('results') or [] if result.get('missing')]
-    return {'release': [] if problems or unlinted else [issue['id'] for issue in releasing], 'pending': [issue['id'] for issue in pending], 'in_call': drafts,
-            'drafts': [{'id': old, 'by': row['by']} for old, row in superseded.items() if board.by_id.get(old, {}).get('status') == 'decided'],
-            'chain': chain, 'closes': kept, 'skipped': skipped, 'taking': taking, 'problems': problems, 'unlinted': [text for _, text in unlinted],
-            'refused': [{'id': item_id, 'reason': str(error)} for item_id, error in problems]
-                       + [{'id': item_id, 'reason': f'record text fails bd lint: {text} (write the record first)'} for item_id, text in unlinted]}
+    problems += unlinted
+    return {'writes': [] if problems else writes, 'skipped': skipped, 'problems': problems,
+            'refused': [{'id': item_id, 'reason': str(error)} for item_id, error in problems]}
 
 
-def replaced_chain(board: Board, new: str, found: dict[str, dict]) -> BoardError | None:
-    """The records a release of `new` supersedes, into `found` ({old: {'by', 'done'}}, in walk order): the records it revises and, in turn,
-    those they revise. The walk also starts from the records already superseded by `new` (`done`) and goes on through their links, so a rerun
-    after a stop midway finds the rest; a record superseded by another one is settled and ends the walk. tracks.one-per-release: a record
-    another reviser of the release already reaches is refused, as the release would supersede it once per reviser."""
-    def walk(old: str) -> BoardError | None:
-        if old in found:
-            if found[old]['by'] == new:
-                return None
-            return refuse('tracks.one-per-release', f"{old}: replaced by both {found[old]['by']} and {new} in one release; a release replaces each "
-                          'record once: release one of them now and the other in a later release')
-        by = superseding(board, old) if board.by_id.get(old, {}).get('status') == 'closed' else []
-        if by and new not in by:
-            return None
-        found[old] = {'by': new, 'done': bool(by)}
-        for earlier in board.revises(old):
-            if refusal := walk(earlier):
-                return refusal
-        return None
-    for old in dict.fromkeys([*board.revises(new), *superseded_by(board, new)]):
-        if refusal := walk(old):
-            return refusal
-    return None
+def close_plan(staged: Board, closes: list[tuple[str, list[str]]], actor: str) -> tuple[list[dict], Board, list[tuple[str, BoardError]]]:
+    """The answered questions' closes in dependency order on the staged board (status.release-closes): a question closes once nothing
+    unsettled holds it (its blockers closed or in force there, so earlier writes of the call count) and on rulings in force there; each is
+    checked by close_check and staged before the next, so what it hands on is checked as the earlier closes leave the board. One never
+    free is refused. Returns (the close writes, the board they leave, the refusals by question)."""
+    writes, problems, pending = [], [], list(closes)
+    while ready := next(((question, records) for question, records in pending if not staged.unsettled_blockers(question)), None):
+        pending.remove(ready)
+        question, records = ready
+        if off := [record for record in records if staged.by_id.get(record, {}).get('status') != 'in_force']:
+            problems.append((question, refuse('status.release-closes', f"{question}: answered by {', '.join(off)}, which does not come into force")))
+            continue
+        try:
+            waits = close_check(staged, question, records, actor)
+        except BoardError as error:
+            problems.append((question, error))
+            continue
+        writes.append({'write': 'close', 'id': question, 'by': records})
+        staged = post_state(staged, {question: {'status': 'closed', 'metadata': {**meta(staged.by_id[question]), 'outcome': 'superseded'}}},
+                            adds=[wait for wait, _ in waits], removes=[edge for _, edges in waits for edge in edges])
+    problems += [(question, refuse('status.release-closes', f"{question}: blocked by {', '.join(staged.unsettled_blockers(question))}, which this call "
+                                   'neither releases nor closes')) for question, _ in pending]
+    return writes, staged, problems
+
+
+def answered_reason(records: list[str]) -> str:
+    return f"Answered by released {', '.join(records)}"
+
+
+def close_check(board: Board, question: str, records: list[str], actor: str) -> list[tuple[Edge, list[Edge]]]:
+    """Every guard of an answered question's close against `board`, nothing written (close_question runs it first): the waits it hands to its
+    rulings (answer_waits) meet the wait rules, and the close row, forced only past blockers in force. Returns those waits."""
+    waits = answer_waits(board, [(question, records)])
+    edge_rules(board, [wait for wait, _ in waits], 'wait', removes=[edge for _, edges in waits for edge in edges], actor=actor)
+    move(board.by_id[question], 'close', board=board, reason=answered_reason(records), force=bool(board.open_blockers(question)),
+         outcome='superseded', write=False)
+    return waits
+
+
+def close_question(board: Board, question: str, records: list[str], actor: str) -> bool:
+    """Closes an answered question: close_check, then what waits on it waits on its rulings first, so its close releases nothing. False
+    (printed) when it stays open."""
+    try:
+        waits = close_check(board, question, records, actor)
+        for wait, replaced in waits:
+            write_edges(board, 'wait', f'board: {wait[0]} waits on {wait[1]}', [wait], replaced)
+            comment(wait[0], wait_comment(wait[1], 'the ruling answers a question it waited on'))
+    except BoardError as error:
+        print(f'{question}: not closed: {error}', file=sys.stderr)
+        return False
+    result = move(board.by_id[question], 'close', board=board, reason=answered_reason(records), force=bool(board.open_blockers(question)), check=False,
+                  outcome='superseded')
+    if result.returncode != 0:
+        print(f'{question}: not closed: {(result.stderr or result.stdout).strip()}', file=sys.stderr)
+        return False
+    print(f"closed {question}: answered by released {', '.join(records)}")
+    return True
 
 
 def release(board: Board, args) -> int:
-    """Releases the decided rulings, supersedes the records they revise and, in turn, those revise (a decided one among the ids is not
-    released first), then closes the questions they answer. `--dry-run --json`: the plan (release_plan) as JSON, nothing written; exit 0 when it was
-    computed, refusals included.
-    Resumable: a ruling already released, a record already superseded by it and a question already closed are done; the rerun walks the
-    same links on through the superseded records (replaced_chain), so a stop midway leaves nothing in force that the release replaces."""
+    """Applies release_plan's write list in its order: each write runs its own guards again on the board as the earlier ones left it, and a
+    failed one stops the call. `--dry-run [--json]`: the list and the refusals, nothing written; exit 0 when it was computed, refusals
+    included. Resumable: a ruling in force, a record superseded by its replacement and a question closed are done, so a rerun of the same
+    command plans and writes what is left."""
     actor = caller()
     if args.json and not args.dry_run:
         raise bad_input('--json goes with --dry-run: a release prints what it did')
+    ids = list(dict.fromkeys(args.ids))
+    plan = release_plan(board, ids, args.closes, actor)
     if args.dry_run:
-        plan = release_plan(board, list(dict.fromkeys(args.ids)), args.closes, actor)
-        shown = {'release': plan['release'], 'drafts': plan['drafts'], 'closes': dict(plan['closes']), 'skipped': plan['skipped'], 'refused': plan['refused']}
         if args.json:
-            print(json.dumps(shown))
+            print(json.dumps({key: plan[key] for key in ('writes', 'skipped', 'refused')}))
             return 0
-        print(f"release: {', '.join(shown['release']) or 'none'}")
-        for row in shown['drafts']:
-            print(f"superseded instead: {row['id']} by {row['by']}")
-        for question, records in shown['closes'].items():
-            print(f"closes {question}: answered by {', '.join(records)}")
-        for question in shown['skipped']:
+        for write in plan['writes']:
+            print(write_line(write))
+        for question in plan['skipped']:
             print(f'{question}: already closed')
-        for row in shown['refused']:
+        for row in plan['refused']:
             print(f"refused: {row['reason']}")
+        if not plan['writes'] and not plan['refused']:
+            print('nothing left to write')
         return 0
-    rulings = require_open(board, args.ids)
-    plan = release_plan(board, args.ids, args.closes, actor)
     for question in plan['skipped']:
         print(f'{question}: already closed')
-    problems = [error for _, error in plan['problems']]
-    if problems:
+    if plan['problems']:
+        problems = [error for _, error in plan['problems']]
         raise combined(problems, 'release refused:\n  ' + '\n  '.join(str(problem) for problem in problems))
-    if plan['unlinted']:
-        raise bad_input('release refused, record text fails bd lint (write the record first):\n  ' + '\n  '.join(plan['unlinted']))
-    drafts = plan['in_call']
-    closes, taking = plan['closes'], plan['taking']
-    pending = [issue for issue in rulings if issue['id'] in plan['pending']]
-    if pending:
-        # The items an in-force ruling changes wait on it; planning closes it and they are ready.
-        order: list[dict] = []
-        seen: set[str] = set()
-        def place(issue: dict) -> None:  # a premise before the record resting on it: the guard reads the snapshot, where the premise is already in force
-            if issue['id'] not in seen:
-                seen.add(issue['id'])
-                for one in pending:
-                    if one['id'] in board.blockers.get(issue['id'], []):
-                        place(one)
-                order.append(issue)
-        for issue in pending:
-            place(issue)
-        for issue in order:  # one compare-and-set each; a stop leaves the rest decided, and a rerun releases them. The snapshot takes the new status: the waits below read it
-            move(issue, 'ruling release', board=board)
-    for old in taking:
-        take(board, argparse.Namespace(ids=[old], force=None, agreed=None))
-    failed = []
-    for issue in rulings:
-        if issue['id'] in drafts:
-            continue  # superseded below by the ruling that revises it
-        print(f"{'released' if issue in pending else 'already released'} {issue['id']}: {issue.get('title', '')}")
-    for old, new in plan['chain']:  # the walk the plan judged, in its order; a failed one is left to the rerun, which walks the same links
-        try:
-            failed += supersede_pair(board, old, new, actor)
-        except BoardError as error:
-            print(combined([error], f"{old}: not superseded by {new}: {error}; run this release again"), file=sys.stderr)
-            failed.append(old)
-    superseding = closes and plan['chain']
-    left = close_answered(Board.load('all') if superseding else board, closes, set(args.ids))  # the waits a supersede handed on are read
-    return 1 if failed or left else 0
+    releasing = {write['id'] for write in plan['writes'] if write['write'] == 'release'}
+    for item_id in ids:
+        if item_id not in releasing:
+            print(f"already {'superseded' if not board.is_open(item_id) else 'released'} {item_id}: {board.by_id[item_id].get('title', '')}")
+    failed: list[str] = []
+    for index, write in enumerate(plan['writes']):
+        if write['write'] == 'release':  # one compare-and-set; the snapshot takes the new status, which the later guards read
+            move(board.by_id[write['id']], 'ruling release', board=board, together=frozenset(ids))
+            print(f"released {write['id']}: {board.by_id[write['id']].get('title', '')}")
+            continue
+        board = Board.load('all')  # the writes before it, edges included, are what its guards read
+        if write['write'] == 'supersede':
+            try:
+                failed += supersede_pair(board, write['id'], write['by'], actor)
+            except BoardError as error:
+                print(combined([error], f"{write['id']}: not superseded by {write['by']}: {error}; run this release again"), file=sys.stderr)
+                return 1
+        elif not close_question(board, write['id'], write['by'], actor):
+            print(f"{', '.join(w['id'] for w in plan['writes'][index:] if w['write'] == 'close')}: left open; run this release again", file=sys.stderr)
+            return 1
+    return 1 if failed else 0
+
+
+def write_line(write: dict) -> str:
+    """A planned write as `--dry-run` prints it."""
+    if write['write'] == 'release':
+        return f"release {write['id']}"
+    if write['write'] == 'supersede':
+        return f"supersede {write['id']} by {write['by']}"
+    return f"close {write['id']}: answered by {', '.join(write['by'])}"
 
 
 def answered_refusals(board: Board, closes: list[tuple[str, list[str]]], actor: str) \
@@ -8364,22 +8396,6 @@ def answered_refusals(board: Board, closes: list[tuple[str, list[str]]], actor: 
     return left, skipped, problems
 
 
-def closing_refusals(board: Board, kept: list[tuple[str, list[str]]], ids: set[str], drafts: set[str], superseded: dict[str, dict]) -> list[tuple[str, BoardError]]:
-    """status.release-closes, for `ruling release --closes` before the first write: a question closes on a ruling that comes into force (not
-    only on drafts the call replaces, which it names the final replacement of) and once every unsettled blocker is a ruling of the call, a record
-    the call supersedes or another question it closes (close_answered's rule: a close that would stop midway is refused here, so the dry run
-    says what the call does)."""
-    problems = []
-    closing = {q for q, _ in kept}
-    for question, records in kept:
-        if all(record in drafts for record in records):
-            problems.append((question, refuse('status.release-closes', f"{question}: answered only by "
-                             + ', '.join(f"{record}, a draft {superseded[record]['by']} replaces" for record in records) + '; close it citing the replacement')))
-        elif others := [b for b in board.unsettled_blockers(question) if b not in ids and b not in closing and b not in superseded]:
-            problems.append((question, refuse('status.release-closes', f"{question}: blocked by {', '.join(others)}, which this call neither releases nor closes")))
-    return problems
-
-
 def answer_waits(board: Board, closes: list[tuple[str, list[str]]]) -> list[tuple[Edge, list[Edge]]]:
     """The waits an answered question hands to the rulings that answer it: what still waits on the question waits on them (a ruling in force holds
     the work it changes until planned), as Record's inherited waits did (nixes-ymay1). Records answered in the same call, the rulings themselves and
@@ -8395,45 +8411,6 @@ def answer_waits(board: Board, closes: list[tuple[str, list[str]]]) -> list[tupl
                 if not any(a == waiter and blocking(kind) for a, _, kind in edges) and (waiter, ruling, WAIT_LINK) not in [f[0] for f in found]:
                     found.append(((waiter, ruling, WAIT_LINK), [edge for edge in edges if edge[2] == 'relates-to']))
     return found
-
-
-def carry_waits(board: Board, carried: list[tuple[Edge, list[Edge]]]) -> None:
-    """Writes the waits answered questions hand on (`answer_waits`), each with its for."""
-    for wait, replaced in carried:
-        write_edges(board, 'wait', f'board: {wait[0]} waits on {wait[1]}', [wait], replaced)
-        comment(wait[0], wait_comment(wait[1], 'the ruling answers a question it waited on'))
-
-
-def close_answered(board: Board, closes: list[tuple[str, list[str]]], released: set[str]) -> list[str]:
-    """Closes each answered question once every unsettled blocker is a ruling of this release or a question closed
-    before it here (dependency order); forces only past those and in-force rulings. What waits on a question waits on its rulings first
-    (answer_waits), so its close releases nothing; a question left open carries none. Returns the questions left open."""
-    closed: set[str] = set()
-    pending = list(closes)
-    while pending:
-        progress = False
-        for question, records in list(pending):
-            blockers = board.open_blockers(question)
-            if any(b not in released and b not in closed for b in board.unsettled_blockers(question)):
-                continue
-            pending.remove((question, records))
-            carried = answer_waits(board, [(question, records)])
-            carry_waits(board, carried)
-            board = post_state(board, adds=[wait for wait, _ in carried], removes=[edge for _, edges in carried for edge in edges])  # the next question sees them
-            result = move(board.by_id[question], 'close', board=board, reason=f"Answered by released {', '.join(records)}", force=bool(blockers), check=False,
-                          outcome='superseded')
-            if result.returncode != 0:
-                print(f'{question}: not closed: {(result.stderr or result.stdout).strip()}', file=sys.stderr)
-                continue
-            closed.add(question)
-            progress = True
-            print(f"closed {question}: answered by released {', '.join(records)}")
-        if not progress:
-            break
-    for question, _ in pending:
-        others = [b for b in board.unsettled_blockers(question) if b not in released and b not in closed]
-        print(f"{question}: left open, blocked by {', '.join(others) or 'a question not closed'}", file=sys.stderr)
-    return [question for question, _ in closes if question not in closed]
 
 
 def carry_revisions(board: Board, old: str, new: str, closing: frozenset[str] = frozenset()) -> tuple[list[Edge], list[Edge]]:
@@ -8455,28 +8432,51 @@ def carry_revisions(board: Board, old: str, new: str, closing: frozenset[str] = 
     return links, removes
 
 
-def supersede_pair(board: Board, old: str, new: str, actor: str, carry: bool = False, closing: frozenset[str] = frozenset()) -> list[str]:
-    """Supersedes old by new; the items that could not wait on the new record. `carry`: the new record takes over the revisions
-    the old record still has pending (`closing`: see carry_revisions)."""
-    # supersedes.who and supersedes.hold before the first write: a refused supersede leaves no carried revision behind.
+def supersede_check(board: Board, old: str, new: str, actor: str, closing: frozenset[str] = frozenset()) -> dict:
+    """Every guard of a supersede of `old` by `new` against `board`, nothing written (supersede_pair runs it first; release_plan and ruling record
+    run it on their staged board): supersedes.who and .hold, the revisions `old` still has pending, which move to `new` (carry_revisions;
+    `closing` there), the waits handed on (supersede_waiters, the wait rules) and the supersede row. A decided record is replaced, not
+    completed, so its own waits do not hold its close (the row forced past them, as bd supersede does). Returns the supersede's writes:
+    {waiters, waits, gives_way (the links they replace), carried, removes, force}."""
     if refusal := supersede_who_refusal(board, old, actor):
         raise refusal
-    if refusal := hold_refusal(board, board.by_id.get(old, {'id': old}), actor):
+    issue = board.by_id.get(old, {'id': old})
+    if refusal := hold_refusal(board, issue, actor):
         raise refusal
-    carried, uncarried = carry_revisions(board, old, new, closing) if carry else ([], [])
+    carried, uncarried = carry_revisions(board, old, new, closing)
+    waiters = supersede_waiters(board, old, new)
+    waits = [(item, new, WAIT_LINK) for item in waiters]
+    gives_way = [edge for item in waiters for edge in board.between(item, new) if edge[2] == 'relates-to']
+    edge_rules(board, waits, 'wait', removes=gives_way, actor=actor)
+    # bd allows one edge per pair: the link between the two records (the revision link included) goes first.
+    removes = [*((a, b, kind) for a, b, kind in board.between(old, new) if kind != 'parent-child'), *uncarried]
+    edge_rules(board, carried, 'ruling', removes=removes)
+    force = issue.get('status') == 'decided' and bool(board.open_blockers(old))
+    move(board.by_id[old], 'supersede', board=board, via='supersede', reason=new, force=force, write=False)
+    return {'waiters': waiters, 'waits': waits, 'gives_way': gives_way, 'carried': carried, 'removes': removes, 'force': force}
+
+
+def superseded_state(board: Board, old: str, new: str, found: dict) -> Board:
+    """The board as supersede_pair leaves it (supersede_check's `found`): old closed superseded with its supersedes edge, its waiters waiting
+    on new, its pending revisions moved to new."""
+    return post_state(board, {old: {'status': 'closed', 'metadata': {**meta(board.by_id[old]), 'outcome': 'superseded'}}},
+                      adds=[*found['waits'], *found['carried'], (old, new, 'supersedes')], removes=[*found['gives_way'], *found['removes']])
+
+
+def supersede_pair(board: Board, old: str, new: str, actor: str, closing: frozenset[str] = frozenset()) -> list[str]:
+    """Supersedes old by new after supersede_check: the waits first, then the revisions it carries, then the close. Returns the items that
+    could not wait on the new record."""
+    found = supersede_check(board, old, new, actor, closing)
     if gone_hold(board, board.by_id.get(old, {'id': old}), actor):
         take(board, argparse.Namespace(ids=[old], force=None, agreed=None))
-    # bd allows one edge per pair: drop an existing link between the two records (a revise link included) first.
-    removes = [(a, b, kind) for a, b, kind in board.between(old, new) if kind != 'parent-child']
-    items = supersede_waiters(board, old, new)
-    try:  # a failed write stops here, before the revise link goes: the old record stays live and revised, so a retry (a rerun release still sees it as a draft) installs the missing wait and finishes
-        failed = wait_items(board, items, new, f'supersedes {old}; replan against it', actor, strict=True)
+    try:  # a failed write stops here, before the revision link goes: the old record stays linked, so a rerun installs the missing wait and finishes
+        failed = wait_items(board, found['waiters'], new, f'supersedes {old}; replan against it', actor, strict=True)
     except BoardError as error:
         raise fault(f'{error}; {old} is not superseded: run this again') from None
-    write_edges(board, 'ruling', f'board ruling supersede {old} --with {new}', carried, [*removes, *uncarried])
-    move(board.by_id[old], 'supersede', board=board, via='supersede', reason=new)
-    print(f"superseded {old} by {new}; blocked {', '.join(i for i in items if i not in failed) or 'none'}"
-          + (f"; revision of {', '.join(board.revises(old))} now pending on {new}" if carried else ''))
+    write_edges(board, 'ruling', f'board ruling supersede {old} --with {new}', found['carried'], found['removes'])
+    move(board.by_id[old], 'supersede', board=board, via='supersede', reason=new, force=found['force'])
+    print(f"superseded {old} by {new}; blocked {', '.join(i for i in found['waiters'] if i not in failed) or 'none'}"
+          + (f"; revision of {', '.join(board.revises(old))} now pending on {new}" if found['carried'] else ''))
     return failed
 
 
@@ -8493,7 +8493,7 @@ def supersede(board: Board, args) -> int:
     if args.old not in board.by_id:
         raise bad_input(f'unknown {args.old}')
     require_open(board, [args.new])  # the replacement blocks items on the new record until it is planned
-    return 1 if supersede_pair(board, args.old, args.new, actor, carry=True) else 0
+    return 1 if supersede_pair(board, args.old, args.new, actor) else 0
 
 
 def superseding(board: Board, item_id: str) -> list[str]:
@@ -9459,8 +9459,8 @@ def run_command(argv: list[str]) -> int:
     record_mode.add_argument('--unratified', action='store_true',
                              help='release a ruling taken without the user (autopilot, or a standing two-way default), require ## Reversal, and create a related confirmation question')
     sub.add_argument('--replaces', action=Values, default=[], metavar='ID[,ID...]',
-                     help='the rulings this record replaces, rerunnable after a stop: each decided or released one gets a pending revision link and is superseded when '
-                          'this record comes into force (its release; with --unratified at once); one already superseded by it is done; anything else refuses before any write (repeatable)')
+                     help='the rulings this record replaces, rerunnable after a stop: each decided one is superseded now; each released one gets a pending revision link and is '
+                          'superseded when this record comes into force (its release; with --unratified at once); one already superseded by it is done; anything else refuses before any write (repeatable)')
     sub.add_argument('--waits-on', dest='waits_on', action=Values, default=[], metavar='ID[,ID...]',
                      help='the premises the record rests on: it waits on each, written before the hold is released (a ruling comes into force only on settled premises)')
     sub.add_argument('--answers', action=Values, default=[], metavar='ID[,ID...]',
@@ -9540,8 +9540,8 @@ def run_command(argv: list[str]) -> int:
     sub.add_argument('--external-ref', metavar='REF', help='tag the new question with an external reference')
     sub.add_argument('--holds', action=Values, default=[], metavar='ID[,ID...]|none', help='the items this revision holds up (they wait on it); none: it holds nothing up; repeatable; required')
     sub.add_argument('--dry-run', action='store_true', help='validate the revision and its holds without writing')
-    sub = add('release', 'release decided rulings; supersedes the records they revise and, in turn, what those revise, then closes '
-              'the questions they answer', release, group='ruling')
+    sub = add('release', 'release decided rulings, supersede the records they replace and close the questions they answer: one write list, '
+              'every write checked before the first', release, group='ruling')
     sub.add_argument('ids', nargs='+', type=board_id)
 
     def answered(value: str) -> tuple[str, list[str]]:
@@ -9554,8 +9554,8 @@ def run_command(argv: list[str]) -> int:
     sub.add_argument('--closes', action='append', type=answered, default=[], metavar='QUESTION=RECORD[,RECORD]',
                      help='close each question as answered by the named in-force rulings, in dependency order; '
                           'forces only past blockers released or closed in this call')
-    sub.add_argument('--dry-run', action='store_true', help='every check, nothing written: what it would release, supersede and close, and what it refuses')
-    sub.add_argument('--json', action='store_true', help='with --dry-run: the plan as JSON {release, drafts, closes, skipped, refused}')
+    sub.add_argument('--dry-run', action='store_true', help='every check, nothing written: the writes it would make, in order, and what it refuses')
+    sub.add_argument('--json', action='store_true', help='with --dry-run: the plan as JSON {writes: [{write, id, by}], skipped, refused}')
     sub = add('supersede', "supersede a ruling; the replacement blocks the old record's open items", supersede, group='ruling')
     sub.add_argument('old', type=board_id)
     sub.add_argument('--with', dest='new', required=True, type=board_id)

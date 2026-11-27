@@ -17,12 +17,13 @@ decide what to say; error and refusal messages and the CLI help stay where
 they are raised or defined. Its protocols are `round` (the decide protocol's
 Round from the pre-pass to Record) and `release` (its Release).
 A reversal is a revision record: a superseded ruling is put back only by recording a new revision (`agents board ruling revise <id>`); `agents board reopen` refuses a superseded ruling and says so. A question whose Related outcome supersedes a record links it at Record
-(`agents board ruling record --replaces`); the old record is superseded when the new ruling comes into force (r9-q33): at release for a
-decided ruling, or at Record for an away ruling written with `--unratified`. Waiting items and a pending revision move to the new
+(`agents board ruling record --replaces`); a decided old record is superseded at Record (a draft never outlives its replacement, so no
+chain of drafts forms), a released or planned one when the new ruling comes into force (r9-q33): at release, or at Record for an away
+ruling written with `--unratified`. Waiting items and a pending revision move to the new
 record, the engine moves the settled items; the dialog names it by id and title. Stage asks `agents board ruling check-replaces` to validate and classify these hits; the board owns its record sections and status checks. `## Reversal` is required only for an unratified record. Related may mark any decided record this way,
 a hit or not, by naming its id under `outcomes` (only a recorded ruling; a
 record another live session holds is refused). `agents board ruling record <id> <file> [--replaces <old>[,<old>]...]` writes the record and no comment copies of
-the replaced text. `--replaces` is one rerunnable command for what the record replaces: it judges every old before the first write (a decided or released one is linked, one closed and superseded by it is done, anything else is refused; for an away record a live other session's hold is refused, a gone session's taken), writes the revision links with the status, then, for an away record only, supersedes each old (`agents board ruling supersede`'s effects); a rerun after a stop derives what is done from the board alone. `agents board ruling release` supersedes every old the released record revises; a replaced decided draft named in the same release is superseded, not released, and releasing it alone while a live record revises it is refused. `agents board ruling supersede` stays for hand repairs. A change to one rule of a ruling is a whole replacement: its record restates the ruling with that rule changed. The engine's Record makes this one call with every record the question closes; the board's history (`agents board bd history`) keeps earlier versions (r16-q95).
+the replaced text. `--replaces` is one rerunnable command for what the record replaces: it judges every old before the first write (each gets a revision link, one closed and superseded by it is done, anything else is refused; every supersede it writes is checked first on the board as the earlier ones leave it, a live other session's hold refused, a gone session's taken), writes the revision links with the status, then supersedes each decided old and, for an away record, each released one too (`agents board ruling supersede`'s effects); a rerun after a stop derives what is done from the board alone. `agents board ruling release` supersedes every in-force or planned old the released record links; a decided record a revision not yet recorded revises is refused release. `agents board ruling supersede` stays for hand repairs. A change to one rule of a ruling is a whole replacement: its record restates the ruling with that rule changed. The engine's Record makes this one call with every record the question closes; the board's history (`agents board bd history`) keeps earlier versions (r16-q95).
 A round:
 
 - Collect classifies every pasted point and the board items in the round's
@@ -413,10 +414,11 @@ session's records`), one run per session, on a board only:
   report lists the revised records with their change (a correction of the
   session's rationale or evidence is a listing, a new clause a question in a
   round: nixes-ylqad). The board check names supersedes and answered questions; a premise hit drops
-  the record. A supersede it names is a replacement by the new record, revised in place until its
-  release (decide.md Round 8): the engine records it again (`agents board ruling record <id>
-  <its record> --replaces <what it already replaces>,<old>`), so the board judges the old record and
-  writes the revision link, and a refusal fails the report. A row takes only `old` and `new`: an
+  the record. A supersede it names is a replacement by the new record (decide.md Round 8): the engine
+  records it again (`agents board ruling record <id> <its record> --replaces <what it already
+  replaces>,<old>`), so the board judges the old record and writes the revision link, and a refusal
+  fails the report. A decided old is superseded there and then: one of the set leaves it as
+  `replaced`, and the report lists the supersede. A row takes only `old` and `new`: an
   earlier form's `partial` is refused, as a ruling is superseded whole.
 - Own rulings mark each ruling sure or not; a record with a ruling not sure
   leaves the set for a round (its reason shows at the next round's Stage), as a
@@ -437,30 +439,30 @@ session's records`), one run per session, on a board only:
   Owner writes and Release, so a resumed release submits what a
   fresh one would (nixes-rrnyt). The board owns the rules (nixes-mph93): the
   engine asks `board ruling release <ids> --closes … --dry-run --json` for the
-  candidates, leaves out the drafts it supersedes instead (r9-q33: a record
-  another of the set supersedes in full is never released, nixes-2yhcl: it
-  writes no owner and closes no question), and asks again for exactly that
-  submission. A record the board refuses leaves for a round with the board's
-  reason ("board ruling release refuses it: …"); both plans run again until
-  nothing leaves. The plan applies every check the real call does and writes
-  nothing: it refuses a close whose question has an unsettled blocker outside
-  the call and its other closes, a close answered only by a draft the call
-  replaces, a hold on any record the supersede chain reaches, a wait a
-  supersede hands on that a wait rule refuses (a cycle), and two replacements
-  of one record in one release (`tracks.one-per-release`). A compare-and-set
-  failure after a link removal inside the call stays a printed repair. So a record waiting on a dropped record leaves
-  too, and, by the released ruling (nixes-hwrj3), one waiting on a record the set
-  replaces in full (the supersede moves its wait to the replacement). A close
-  stays only on the records that release. A close the board refuses fails the
-  board check report; at Release it holds the step, writing nothing. The state keeps
+  candidates, and the board answers with its write list (`writes`: each release,
+  supersede and close in the order the release writes them, each checked by the
+  guards that write runs, on the board as the earlier writes leave it) and its
+  refusals. A record the board refuses leaves for a round with the board's
+  reason ("board ruling release refuses it: …"): its release, or a supersede it
+  would write (a hold, a wait it hands on that a wait rule refuses, an old record
+  still waiting on an open record, which bd would refuse); the plan runs again
+  until nothing leaves. A refusal no record's leaving settles fails the board
+  check report and, at Release, holds the step, writing nothing: a close whose
+  question has an unsettled blocker outside the call or hands on a wait a wait
+  rule refuses (a cycle), or two records of the set replacing one record
+  (`tracks.one-per-release`). A compare-and-set failure after a link removal
+  inside the call stays a printed repair. So a record waiting on a dropped record
+  leaves too, while one waiting on a draft the set replaces waits on the
+  replacement once Board check records it, and releases with it. A close
+  stays only on the records that release. The state keeps
   an early `/release-round` as `stamp` and the go in effect as `go` (the Log
   says `go`); an open release saved before nixes-2ue4j (the retired Approval or
   Ask step) is refused: `protocol abandon`, then start it again.
 
   Known conservative behaviour (the release guards against mistakes; these
-  edges fail safe and get no code): a record dropped at Board check for a
-  supersede that Own rulings later undoes (the replacement drops as unsure)
-  stays dropped and waits a round; a late drop can leave a blocked record in a
+  edges fail safe and get no code): a draft Board check supersedes stays
+  superseded when its replacement later drops (as unsure), as any dropped
+  record's question is asked again in a round; a late drop can leave a blocked record in a
   scoped pass, whose report can then stop the whole release; on resume the
   Owners rows can list a record the submission later drops, and its entry is
   refused.
@@ -469,9 +471,11 @@ session's records`), one run per session, on a board only:
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending
   items are open, and the record's `## Rule owner` names each written path.
 - Release runs `agents board ruling release` with the answered closes, one call
-  the board judges whole before its first write; it reads statuses first and
-  reruns the call after a failure, the board skipping what is done and walking
-  the same links on to what is left.
+  the board judges whole before its first write, while the board's dry run has
+  writes left; it then asks the dry run again, and the release is done only when
+  nothing is left to write and nothing is refused, so a rerun after a stop
+  finishes from the board (the engine keeps no completion logic of its own). The
+  closing report names the supersedes from the board's write lists.
 
 When a batch's answers release held questions (every `waitsOn` answered), the
 round continues with them instead of recording (so do questions an edit added or

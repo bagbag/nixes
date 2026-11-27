@@ -422,8 +422,8 @@ def record_accept(ctx: Context, report: dict) -> str:
         try:
             item = board_item(ctx, q, path)
             away = q['origin'] == AWAY
-            # Every record it replaces is linked; an unratified record is released at once, so it supersedes them now, the released
-            # one it revises included; any other record supersedes them at its release (r9-q33).
+            # Every record it replaces is linked; a decided one is superseded now. An unratified record is released at once, so it
+            # supersedes the released one it revises now too; any other record supersedes that one at its release (r9-q33).
             replaces = list(dict.fromkeys([*(q.get('replaces') or []), *([q['revises']] if away and q.get('revises') else [])]))
             # One call writes the record, its premises (the settled items' blockers still open, and a person's open premises) and, for an away
             # ruling, the closes of the questions it settles, then releases the hold: no other session sees it before its waits stand (nixes-ymay1).
@@ -449,8 +449,9 @@ def record_accept(ctx: Context, report: dict) -> str:
             errors.append(f"{q['id']}: {error}")
             failed.add(q['id'])
         ctx.log('recorded', question=q['id'], board=q['board'], file=str(path), ok=bool(q.get('recorded')))
-        superseded = (q.get('replaces') or []) + ([q['revises']] if q.get('revises') else []) if q['origin'] == AWAY else []
-        for old in [one for one in superseded if q.get('recorded') and one not in q.setdefault('reported', [])]:  # after the record's own line
+        replaced = [*(q.get('replaces') or []), *([q['revises']] if q['origin'] == AWAY and q.get('revises') else [])]
+        superseded = [old for old, status in statuses(ctx, replaced).items() if status == 'closed'] if q.get('recorded') and replaced else []
+        for old in [one for one in superseded if one not in q.setdefault('reported', [])]:  # after the record's own line
             q['reported'].append(old)
             ctx.log('superseded', question=q['id'], old=old, new=q['board'])
         checkpoint(ctx)

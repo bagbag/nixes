@@ -11,7 +11,7 @@ from .boards import statuses
 from .engine import Context, fail
 from .questions import disclosure_error
 from .told import report_hint
-from .release_set import HIT_CLASSES, apply_changes, drop, in_set, scoped_records, set_rows, settle_submission, stop
+from .release_set import HIT_CLASSES, apply_changes, drop, in_set, scoped_records, set_record, set_rows, settle_submission, stop
 
 
 def board_check_enter(ctx: Context) -> str | None:
@@ -142,16 +142,17 @@ def board_check_accept(ctx: Context, report: dict) -> str:
 
 
 def record_replaces(ctx: Context) -> None:
-    """A supersede the check finds is a replacement by the new record, which is revised in place until its release (decide.md Round 8):
-    the record is recorded again with `--replaces` naming what it already replaces and the new olds, so the board judges each and writes
-    its revision link, and the release supersedes them through the links it walks. A record that links them all already is done (a rerun).
-    A refusal fails the report, which can still change."""
+    """A supersede the check finds is a replacement by the new record (decide.md Round 8): the record is recorded again with `--replaces`
+    naming what it already replaces and the new olds, so the board judges each and writes its revision link. A decided old is superseded
+    there and then (a record of the set so replaced leaves it, `replaced`); one in force or planned is superseded at the release. A record
+    that links them all already is done (a rerun). A refusal fails the report, which can still change."""
     olds: dict[str, list[str]] = {}
     for sup in ctx.round['supersedes']:  # the rows of records still in the set (drop removes the others)
         olds.setdefault(sup['new'], []).append(sup['old'])
     if not olds:
         return
     rows = ctx.board.json('show', *olds, '--json', '--field', 'description', '--field', 'dependencies')
+    before = statuses(ctx, [old for named in olds.values() for old in named])
     for rid, named in olds.items():
         row = rows.get(rid) or {}
         linked = [dep['depends_on_id'] for dep in row.get('dependencies') or [] if dep.get('issue_id') == rid and dep.get('type') == REVISES]
@@ -166,6 +167,12 @@ def record_replaces(ctx: Context) -> None:
             fail(f"board check: supersedes of {rid}: `agents board ruling record {rid} <its record> --replaces {replaces}` exited "
                  f"{result.returncode}: " + (result.stderr.strip() or result.stdout.strip()))
         ctx.log('replaces-recorded', record=rid, replaces=named)
+        for old, status in statuses(ctx, named).items():
+            if before[old] == 'decided' and status == 'closed':  # a draft, superseded at the record
+                ctx.round['superseded'].append({'old': old, 'new': rid, 'done': True})
+                ctx.log('superseded', old=old, new=rid)
+                if old in in_set(ctx):
+                    set_record(ctx, old)['state'] = 'replaced'
 
 
 def session_rulings(ctx: Context) -> dict[str, dict]:
