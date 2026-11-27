@@ -80,14 +80,13 @@ describe('change request queue', () => {
     const drawn = await texts(ui)
     expect(drawn).toContain('in work')
     expect(drawn).not.toContain('unchecked')
-    expect(await ui.find({ key: 'cr-open-p-cr1' })).toBeUndefined()
     await ui.unmount()
   })
 
-  test('Open, Accept, Review and Return only where the request waits for you', async ($, on) => {
-    const { ui } = await queued($, on, [cr({ id: 'p-cr1', acceptance: directRoute }), cr({ id: 'p-cr2', status: 'in_review' })])
-    for (const key of ['cr-walk-p-cr1', 'cr-open-p-cr1', 'cr-accept-p-cr1', 'cr-review-p-cr1', 'cr-return-p-cr1']) expect(await ui.find({ key }), key).toBeDefined()
-    for (const key of ['cr-walk-p-cr2', 'cr-open-p-cr2', 'cr-accept-p-cr2', 'cr-review-p-cr2', 'cr-return-p-cr2']) expect(await ui.find({ key }), key).toBeUndefined()
+  test('Accept, Review and Return only where the request waits for you; Open also on one in work with its worktree, as a look', async ($, on) => {
+    const { ui } = await queued($, on, [cr({ id: 'p-cr1', acceptance: directRoute }), cr({ id: 'p-cr2', status: 'in_review' }), cr({ id: 'p-cr3', status: 'open', worktree: null })])
+    for (const key of ['cr-walk-p-cr1', 'cr-open-p-cr1', 'cr-accept-p-cr1', 'cr-review-p-cr1', 'cr-return-p-cr1', 'cr-open-p-cr2']) expect(await ui.find({ key }), key).toBeDefined()
+    for (const key of ['cr-walk-p-cr2', 'cr-accept-p-cr2', 'cr-review-p-cr2', 'cr-return-p-cr2', 'cr-open-p-cr3']) expect(await ui.find({ key }), key).toBeUndefined()
     await ui.unmount()
   })
 
@@ -233,7 +232,7 @@ describe('Open', () => {
     w.git = (argv, env) => argv[0] === 'code' ? { exitCode: 1, stderr: 'no code\n' } : run(argv, env)
     await ui.press({ key: 'cr-open-p-cr1' })
     await clock.settle()
-    expect(w.toasts.at(-1)).toBe(`Change request: p-cr1 is open for your review (${CR_TREE}); VS Code did not open it (no code)`)
+    expect(w.toasts.at(-1)).toBe(`Change request: p-cr1 is open (${CR_TREE}); VS Code did not open it (no code)`)
     await ui.unmount()
   })
 
@@ -300,18 +299,18 @@ describe('Open', () => {
     expect(await isInverse()).toBe(false)
     await ui.press({ key: 'cr-open-p-cr1' })
     await clock.settle()
-    expect(await texts(ui)).toContain('Open · opening your review…')
+    expect(await texts(ui)).toContain('Open · opening it…')
     expect({ height: await height(), rows: await rows() }).toEqual(calm)
     expect(await isInverse()).toBe(true)
     await ui.press({ key: 'cr-accept-p-cr1' })
     await clock.settle()
-    expect(w.toasts.at(-1)).toBe('Open p-cr1 is still at work (opening your review); press again when it is done')
+    expect(w.toasts.at(-1)).toBe('Open p-cr1 is still at work (opening it); press again when it is done')
     release()
     w.hold = null
     await clock.settle()
     expect(r.opened).toEqual([CR_TREE])
     expect(w.toasts.at(-1)).toBe(`p-cr1 is opening in VS Code (${CR_TREE})`)
-    expect(await texts(ui)).not.toContain('opening your review')
+    expect(await texts(ui)).not.toContain('opening it')
     expect(await isInverse()).toBe(false)
     expect(w.prompts).toEqual([])  // the busy Accept sent nothing
     await ui.unmount()

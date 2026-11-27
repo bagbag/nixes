@@ -7774,15 +7774,25 @@ def test_board(root: Path, board_env, part: str) -> None:
                             raise ValueError("a plain pull on a review branch must fast-forward or fail (the user's global pull.rebase must not rewrite reviewed commits)")
                         if config_of("branch.cr/ed1st.merge") != "refs/heads/cr/ed1":
                             raise ValueError(f"a stacked request's upstream is its parent's branch: {config_of('branch.cr/ed1st.merge')}")
-                        # Refusals change nothing: an agent session; a CR in work, in agent review, held by an agent session.
-                        for why, rows, actor, needle in (("an agent session", issues, "aaaa1111", "only a lead or solo"),
-                                                         ("a CR in work", [{**issues[0], "status": "open", "assignee": "aaaa1111", "metadata": {**issues[0].get("metadata", {}), "hold": "work"}}, issues[1]], "lead0001", "in work"),
-                                                         ("a CR in agent review (nothing would end its hold)", [{**issues[0], "status": "in_review"}, issues[1]], "lead0001", "agent's"),
-                                                         ("a CR held by an agent session", [{**issues[0], "assignee": "aaaa1111"}, issues[1]], "lead0001", "agent session at work")):
+                        # An agent session is refused; a CR in work, in agent review or held by an agent session opens as a look: the folder, no
+                        # record, the worktree as it is (its uncommitted changes included); without a worktree it names the diff instead.
+                        fake = Fake(issues)
+                        code, output, errors = invoke(["review", "open", "ed1"], fake, "aaaa1111")
+                        if code != 1 or "only a lead or solo" not in errors or fake.writes():
+                            raise ValueError(f"board review open must refuse an agent session: {code} {output} {errors}")
+                        for why, rows in (("a CR in work", [{**issues[0], "status": "open", "assignee": "aaaa1111", "metadata": {**issues[0].get("metadata", {}), "hold": "work"}}, issues[1]]),
+                                          ("a CR in agent review", [{**issues[0], "status": "in_review"}, issues[1]]),
+                                          ("a CR held by an agent session", [{**issues[0], "assignee": "aaaa1111"}, issues[1]])):
                             fake = Fake(rows)
-                            code, output, errors = invoke(["review", "open", "ed1"], fake, actor)
-                            if code != 1 or needle not in errors or fake.writes() or Path(wt, "e.txt").read_text() != "edited\n":
-                                raise ValueError(f"board review open must refuse {why} and leave the worktree as it is: {code} {output} {errors}")
+                            code, output, errors = invoke(["review", "open", "ed1"], fake, "lead0001")
+                            if code or output.strip() != str(wt) or fake.writes() or Path(wt, "e.txt").read_text() != "edited\n" or attached(wt) != "refs/heads/cr/ed1":
+                                raise ValueError(f"board review open must open {why} as a look, recording nothing: {code} {output} {errors} {fake.writes()}")
+                        git("worktree", "move", str(wt), str(wt) + ".away")
+                        fake = Fake([{**issues[0], "status": "open", "assignee": "aaaa1111"}, issues[1]])
+                        code, output, errors = invoke(["review", "open", "ed1"], fake, "lead0001")
+                        git("worktree", "move", str(wt) + ".away", str(wt))
+                        if code != 1 or "git diff main...cr/ed1" not in errors or fake.writes() or output.strip():
+                            raise ValueError(f"a look at a CR without its worktree must refuse naming the diff: {code} {output} {errors}")
                         # Not yet open: a rebase, uncommitted changes, a worktree off its branch, a remote named board that is not the board's.
                         issues_s, tip_s, wt_s = make_cr("ed1s", "e.txt", "e\n")
                         git_dir_s = Path(git("rev-parse", "--absolute-git-dir", cwd=wt_s))

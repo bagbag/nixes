@@ -6510,18 +6510,16 @@ def review_open(board: Board, args) -> int:
     if found is None:
         raise fault(f'{args.id}: no range to show (a change request without its branch)')
     tip = already or found[0]
-    if item['status'] != PASSED:
-        raise refuse('meta.review-open', f"{args.id}: {item['status']}: its worktree is the agent's (in work, review or returned); the review shows a change request waiting for its Accept")
-    if item.get('assignee') and not holder_decides(board, item['assignee']):
-        raise refuse('meta.review-open', f"{args.id}: held by {item['assignee']}, an agent session at work in its worktree (a refresh): open it once that session releases it")
     if found[1] is None or rev(main, f'refs/heads/{branch}') is None:
         raise fault(f'{args.id}: its branch or base is gone')
     base = cr_base(board, item, main)[0]
     upstream = cr_branch(base) if board.is_cr(base) else base
-    if not wt.exists() and not already:
-        raise fault(f'{args.id}: no worktree {wt}: git worktree add {wt} {branch}')
     if wt.exists() and not linked_worktree(wt):
         raise fault(f'{args.id}: {wt} exists but is no git worktree of its own (a plain folder would make git act on the main checkout): remove it or git worktree add it, then open again')
+    if item['status'] != PASSED or (item.get('assignee') and not holder_decides(board, item['assignee'])):
+        return look_open(board, item, main, wt, branch, upstream)
+    if not wt.exists() and not already:
+        raise fault(f'{args.id}: no worktree {wt}: git worktree add {wt} {branch}')
     if wt.exists():
         state = in_progress_state(wt)
         if state:
@@ -6545,6 +6543,20 @@ def review_open(board: Board, args) -> int:
     print(workspace_or_folder(wt))
     print(f'{args.id}: open for your review in {wt} on {branch} (upstream {BOARD_REMOTE}/{upstream}); your edits are commits after {tip[:12]} or uncommitted changes'
           + (f'; the fetch of {BOARD_REMOTE} failed ({stale}): its Incoming is stale' if stale else ''), file=sys.stderr)
+    return 0
+
+
+def look_open(board: Board, item: dict, main: Path, wt: Path, branch: str, upstream: str) -> int:
+    """`review open` on a change request in work (not passed, or held by an agent): a look at its worktree as the agent leaves it.
+    Records nothing and holds no step: what the user edits there is the agent's work, which their Accept reviews later."""
+    if not wt.exists():
+        raise fault(f"{item['id']}: {item['status']}, no worktree to look at: git diff {upstream}...{branch} shows its change")
+    board_remote(main, make=True)
+    set_upstream(main, branch, upstream)
+    stale = fetch_board(main)
+    print(workspace_or_folder(wt))
+    print(f"{item['id']}: {item['status']}, in work: a look in {wt} on {branch} (upstream {BOARD_REMOTE}/{upstream}); nothing is recorded "
+          'and edits there become the agent\'s work' + (f'; the fetch of {BOARD_REMOTE} failed ({stale}): its Incoming is stale' if stale else ''), file=sys.stderr)
     return 0
 
 
@@ -9432,7 +9444,8 @@ def run_command(argv: list[str]) -> int:
     sub.add_argument('-m', '--message', type=nonempty, help='with --commit: the commit message (needed when the review holds uncommitted changes)')
     gate_options(sub, nonempty, 'with --commit: ')
     sub = add('open', "open the item for the user's review in its own worktree, on its own branch (upstream: the board's remote, push disabled), and print the folder "
-              "to open; refused while the worktree is in work, mid a rebase or has uncommitted changes (an item already open is not refused for uncommitted changes, which are the user's edits; a rebase or other git operation in progress still refuses); an open item is held from refresh and agent steps until Accept or Return", review_open, group='review')
+              "to open; refused mid a rebase or with uncommitted changes (an item already open is not refused for uncommitted changes, which are the user's edits; a rebase or other git operation in progress still refuses); an open item is held from refresh and agent steps until Accept or Return. "
+              "An item in work (not passed, or held by an agent) opens as a look: its worktree as is, nothing recorded, no step held; edits there are the agent's work", review_open, group='review')
     sub.add_argument('id', type=board_id)
     sub = add('reject', 'close a change request unlanded (no item may be open: close or move them first); change requests stacked on it go back to planning', reject, group='cr')
     sub.add_argument('id', type=board_id)

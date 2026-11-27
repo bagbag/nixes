@@ -969,13 +969,13 @@ async function fillPrompt($: $, text: string): Promise<string | null> {
  * (stderr) is the toast; `what` heads it.
  */
 async function openReview($: $, id: string, what: string, step: Step): Promise<string> {
-  await step('opening your review')
+  await step('opening it')
   const opened = await boardReviewOpen($, await $.session.id(), id)
   if (opened.open === null) return `${what}: ${opened.error ?? 'nothing opened'}`
   await step('opening VS Code')
   const ran = await $.process.run(['code', opened.open], { timeoutMs: 30_000 }).catch(error => ({ exitCode: 1, stderr: message(error) }))
   // `code` returns once VS Code has the folder, before its window shows: the toast bridges the wait.
-  return ran.exitCode === 0 ? `${id} is opening in VS Code (${opened.open})` : `${what}: ${id} is open for your review (${opened.open}); VS Code did not open it (${ran.stderr.trim()})`
+  return ran.exitCode === 0 ? `${id} is opening in VS Code (${opened.open})` : `${what}: ${id} is open (${opened.open}); VS Code did not open it (${ran.stderr.trim()})`
 }
 
 export async function pressWalkCr($: $, cr: ConsoleCr): Promise<void> {
