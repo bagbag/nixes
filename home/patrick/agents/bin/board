@@ -5046,8 +5046,8 @@ def cr_worktree_main(wt: Path) -> Path:
 
 def review_recovery(wt: Path, opened: str) -> str:
     """The way back to a readable review: the branch at the tip it was opened at. Everything the user committed after it goes too."""
-    return (f'git -C {shlex.quote(str(wt))} reset --hard {opened} (first commit or save uncommitted edits, staged content that differs from disk, and untracked or ignored files at paths the opened commit holds: '
-            'it drops the edits and your commits after it and overwrites those files; re-apply the commits, e.g. git cherry-pick from git reflog)')
+    return (f'git -C {shlex.quote(str(wt))} reset --hard {opened} (first copy the folder aside: the reset drops the uncommitted edits, '
+            'the staged ones and your commits after that tip, and can overwrite untracked or ignored files; re-apply the commits, e.g. git cherry-pick from git reflog)')
 
 
 def taken_in(board: Board, main: Path, branch: str, opened: str, tip: str) -> bool:
@@ -9360,7 +9360,7 @@ def run_command(argv: list[str]) -> int:
     sub = add('edits', "show the user's edits in the item's review (commits after the opened tip and uncommitted changes: tracked files and new files that are not ignored), or with --commit record them as the user's and end the review; --merged records a merge the user confirmed", cr_edits, group='cr')
     sub.add_argument('id', type=board_id)
     sub.add_argument('--tip', metavar='SHA', help='the tip the review was opened at (required without --merged): `agents board show` names it')
-    sub.add_argument('--commit', action='store_true', help="record the user's commits after the opened tip as theirs and commit their uncommitted files as on disk, not a differing staged version or a force-added ignored file, as one more (author the user, committer this session); the review ends; without edits it only ends the review")
+    sub.add_argument('--commit', action='store_true', help="record the user's commits after the opened tip as theirs and commit their uncommitted files as on disk (a staged version that differs, or a force-added ignored file, is dropped) as one more (author the user, committer this session); the review ends; without edits it only ends the review")
     sub.add_argument('--merged', metavar='COMMIT', help="the user confirmed this commit, the deciding session's merge of a conflict on their edit commit: record it as their edit in place of the pre-rebase one (alone; the commit is on the branch and carries a recorded edit's author and time)")
     sub.add_argument('-m', '--message', type=nonempty, help='with --commit: the commit message (needed when the review holds uncommitted changes)')
     gate_options(sub, nonempty, 'with --commit: ')
