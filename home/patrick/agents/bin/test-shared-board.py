@@ -448,45 +448,35 @@ def t_child_ids() -> None:
     check(waited == 0 and rc == 0 and status_of(replacement) == 'in_force' and status_of(premise) == 'closed' and status_of(question) == 'closed',
           'release --closes: a question waiting on the draft its answer replaces closes', (waited, rc, err, out))
 
-    # A planned ruling takes one partial supersede per rule: a first one leaves the next rule supersedable.
-    planned = decision('planned ruling with two rules')
-    run('a', 'ruling', 'record', planned, str(draft))
-    run('a', 'ruling', 'release', planned)
-    closed = run('a', 'close', planned, '--reason', 'planned in the test items')[0]
-    firsts, seconds = decision('revises rule one'), decision('revises rule two')
-    for new, rule in ((firsts, 'Rule 1'), (seconds, 'Rule 2')):
-        run('a', 'ruling', 'record', new, str(draft))
-        run('a', 'ruling', 'release', new)
-    one = run('a', 'ruling', 'supersede', planned, '--with', firsts, '--partial', 'Rule 1')
-    revised = run('a', 'ruling', 'revise', planned, '--partial', 'Rule 2', '--title', 'May rule two change?', '--body-file', str(draft), '--holds', 'none')
-    two = run('a', 'ruling', 'supersede', planned, '--with', seconds, '--partial', 'Rule 2')
-    check(closed == 0 and one[0] == 0 and two[0] == 0 and linked(planned, firsts, 'supersedes') and linked(planned, seconds, 'supersedes'),
-          'supersede --partial: a planned ruling takes a second partial supersede of another rule', (closed, one, two))
-    whole = run('a', 'ruling', 'revise', released, '--partial', 'Rule 1', '--title', 'May a replaced rule change?', '--body-file', str(draft), '--holds', 'none')
-    check(revised[0] == 0 and whole[0] != 0 and 'rule in force' in whole[2],
-          'revise --partial: a partial supersede leaves the next rule revisable; a whole supersede does not', (revised, whole))
-
-    # A partial revision whose target left force (reopened) is refused by the release, dry run and real run alike, before any write.
-    target = decision('planned ruling reopened under a revision')
+    # An explicit --supersedes row: the release judges it with the set and writes it; a rerun finds it written and writes nothing.
+    target = decision('ruling an explicit row replaces')
     run('a', 'ruling', 'record', target, str(draft))
     run('a', 'ruling', 'release', target)
-    run('a', 'close', target, '--reason', 'planned in the test items')
-    reviser = run('a', 'ruling', 'revise', target, '--partial', 'Rule 1', '--title', 'May rule one of the reopened change?', '--body-file', str(draft), '--holds', 'none')[1].strip()
+    replacing = decision('replacement named by an explicit row')
+    run('a', 'ruling', 'record', replacing, str(draft))
+    planned_rc, plan_out, _, _ = run('a', 'ruling', 'release', replacing, '--supersedes', f'{target}={replacing}', '--dry-run', '--json')
+    plan = json.loads(plan_out or '{}')
+    rc, out, err, _ = run('a', 'ruling', 'release', replacing, '--supersedes', f'{target}={replacing}')
+    check(planned_rc == 0 and plan.get('supersedes') == [{'old': target, 'new': replacing}] and not plan.get('refused')
+          and rc == 0 and status_of(replacing) == 'in_force' and status_of(target) == 'closed' and linked(target, replacing, 'supersedes'),
+          'release --supersedes: the dry run shows the row, the release writes it', (plan_out, rc, err, out))
+    before = items('a')
+    rc, out, err, _ = run('a', 'ruling', 'release', replacing, '--supersedes', f'{target}={replacing}')
+    check(rc == 0 and items('a') == before, 'release --supersedes: a rerun skips the written row and writes nothing', (rc, err, out))
+
+    # Two replacements of one ruling in one release (a revision and an explicit row) are refused before any write.
+    twice = decision('ruling replaced twice in one release')
+    run('a', 'ruling', 'record', twice, str(draft))
+    run('a', 'ruling', 'release', twice)
+    reviser = run('a', 'ruling', 'revise', twice, '--title', 'May it change?', '--body-file', str(draft), '--holds', 'none')[1].strip()
     run('a', 'claim', reviser)
     run('a', 'ruling', 'record', reviser, str(draft))
-    reopened = run('a', 'reopen', target)[0]
-    planned_rc, plan_out, _, _ = run('a', 'ruling', 'release', reviser, '--dry-run', '--json')
-    refused = json.loads(plan_out or '{}').get('refused') or []
-    rc, out, err, _ = run('a', 'ruling', 'release', reviser)
-    check(reopened == 0 and planned_rc == 0 and any(row['id'] == reviser and 'rule in force' in row['reason'] for row in refused)
-          and rc != 0 and status_of(reviser) == 'decided' and not linked(target, reviser, 'supersedes'),
-          'release: a partial revision of a reopened ruling is refused before any write', (reopened, plan_out, rc, err, out))
-    # The protocol's board check asks the same rule through supersede --dry-run: refused, nothing written.
-    rc, out, err, _ = run('a', 'ruling', 'supersede', target, '--with', reviser, '--partial', 'Rule 1', '--dry-run')
-    check(rc != 0 and 'rule in force' in err and not linked(target, reviser, 'supersedes'),
-          'supersede --dry-run: a partial supersede of an open record is refused, nothing written', (rc, err, out))
-    rc, out, err, _ = run('a', 'ruling', 'supersede', planned, '--with', seconds, '--partial', 'Rule 3', '--dry-run')
-    check(rc == 0 and not err.strip(), 'supersede --dry-run: an eligible partial supersede passes', (rc, err, out))
+    other = decision('second replacement of the same ruling')
+    run('a', 'ruling', 'record', other, str(draft))
+    before = items('a')
+    rc, out, err, _ = run('a', 'ruling', 'release', reviser, other, '--supersedes', f'{twice}={other}')
+    check(rc != 0 and 'replaced by both' in err and items('a') == before,
+          'release: two replacements of one ruling in one release are refused, nothing written', (rc, err, out))
 
     # Resume a release stopped after its status write and one of its supersedes.
     first, second, third = decision('first old ruling b'), decision('second old ruling b'), decision('third old ruling b')
@@ -1309,6 +1299,11 @@ def t_migrate() -> None:
     names = ('old_ruling', 'planned', 'dropped', 'closed_gate', 'ms_closed', 'planned_carried', 'planned_lower', 'answered', 'dropped_word', 'unmapped')
     check([meta_of(name).get('outcome') for name in names] == ['superseded', 'planned', 'dropped', 'resolved', 'accepted', 'planned', 'planned', 'superseded', 'dropped', None],
           'migrate: closed decisions, gates and milestones get their outcome from what their close says; one that says nothing is left for the agent, not guessed', [meta_of(name).get('outcome') for name in names])
+    check(deps('partly') == {(ids['partly_rule'], 'relates-to'), (ids['partly_hand'], 'relates-to')} and meta_of('partly').get('outcome') == 'planned'
+          and 'board.revises_rule' not in meta_of('partly_rule') and any('superseded by' in str(c.get('text')) for c in row('partly').get('comments') or [])
+          and deps('old_ruling') == {(ids['new_ruling'], 'supersedes')},
+          'migrate: a partial supersedes (marked by the rule or its comment) becomes relates-to, the ruling stays planned, the rule goes and the comment stays; a whole one stays',
+          (deps('partly'), meta_of('partly'), meta_of('partly_rule')))
     check(row('user_held')['assignee'] == 'user' and f"{ids['user_held']}: an item of {ids['cr1']} is held by you" in first_apply and f"{ids['unmapped']}: a closed ruling" in first_apply,
           'migrate: a user-held item of a change request keeps its hold until the agent made its gate, and both it and an unmapped closed ruling are listed', first_apply[-900:])
     check(raw(side, 'update', ids['user_held'], '--assignee', '')[0] == 0, 'migrate: the agent makes the gate and clears the hold (the check flags a user holder)')

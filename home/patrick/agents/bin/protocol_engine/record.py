@@ -452,7 +452,7 @@ def record_accept(ctx: Context, report: dict) -> str:
         superseded = (q.get('replaces') or []) + ([q['revises']] if q.get('revises') else []) if q['origin'] == AWAY else []
         for old in [one for one in superseded if q.get('recorded') and one not in q.setdefault('reported', [])]:  # after the record's own line
             q['reported'].append(old)
-            ctx.log('superseded', question=q['id'], old=old, new=q['board'], partial=None)
+            ctx.log('superseded', question=q['id'], old=old, new=q['board'])
         checkpoint(ctx)
     for q in ctx.round['questions']:  # in listed order; a failure leaves the rest to the rerun
         if q['id'] in found and not q.get('recorded'):

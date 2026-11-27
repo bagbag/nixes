@@ -485,6 +485,45 @@ def deferrals(b: Board, left: list[str]) -> list[Step]:
 
 
 SUPERSEDED_REASON = re.compile(r'\s*(superseded\b|answered by released\b)', re.IGNORECASE)  # what `ruling release --closes` and `ruling supersede` write
+REVISES_RULE = 'board.revises_rule'  # an earlier model's partial revision: the one rule its record changes
+PARTIAL_COMMENT = re.compile(r'board ruling supersede: rule ".*" superseded by (\S+)\.$', re.DOTALL)  # what a partial supersede commented on the old record
+
+
+def partial_supersedes(b: Board, left: list[str]) -> list[Step]:
+    """An earlier model superseded one rule of a ruling with an edge only, leaving the ruling in force or planned. A ruling is superseded
+    whole now: such an edge (its new record carries the rule, or the old one the partial supersede's comment naming it) becomes relates-to;
+    the comment stays. Before outcomes, which reads every supersedes edge as superseded."""
+    steps = []
+    for issue in b.issues.values():
+        marked = {m.group(1) for c in issue.get('comments') or [] if (m := PARTIAL_COMMENT.match(str(c.get('text') or '').strip()))}
+        for target, kind in edges(issue):
+            if kind == 'supersedes' and (target in marked or REVISES_RULE in meta(b.issues.get(target, {}))):
+                steps.append((f"{issue['id']}: the partial supersedes {target} becomes relates-to (a ruling is superseded whole)",
+                              Lines(issue['id'], f"dep remove {issue['id']} {target}", f"dep add {issue['id']} {target} relates-to")))
+    return steps
+
+
+def revision_rules(b: Board, left: list[str]) -> list[Step]:
+    """The partial rule a record carries is dropped once its edges are relates-to (partial_supersedes; an edge only the rule marks keeps it
+    until then). A pending partial revision becomes a whole one by its text, which only the session can restate: listed."""
+    steps = []
+    for issue in b.issues.values():
+        rule = meta(issue).get(REVISES_RULE)
+        if rule is None:
+            continue
+        item_id = issue['id']
+        if any((item_id, 'supersedes') in edges(old) and not any(m.group(1) == item_id for c in old.get('comments') or []
+                                                                  if (m := PARTIAL_COMMENT.match(str(c.get('text') or '').strip())))
+               for old in b.issues.values()):
+            continue
+        if issue['status'] != 'closed' and any(kind == BOARD_MODULE.REVISES for _, kind in edges(issue)):
+            left.append(Blocks(f'{item_id}: a pending revision of rule "{rule}" only; a revision replaces the ruling whole: restate the whole ruling '
+                               f'(agents board ruling record {item_id} <file>), then agents board bd --raw --yes update {item_id} --unset-metadata {REVISES_RULE}'))
+            continue
+        steps.append((f'{item_id}: the partial rule "{rule}" dropped', update(item_id, '--unset-metadata', REVISES_RULE)))
+    return steps
+
+
 PLANNED_REASON = re.compile(r'\s*planned\b', re.IGNORECASE)  # "Planned in …", "Planned: carried into …": planning closes the ruling it claimed
 DROPPED_REASON = re.compile(r'\s*dropped\b', re.IGNORECASE)
 
@@ -657,7 +696,7 @@ def retired_metadata(b: Board, left: list[str]) -> list[Step]:
     return steps
 
 
-PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, authors, dates, outcomes, links, ratifications, human_gates, rulings)  # kinds first: an item is a task in a change request
+PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, authors, dates, partial_supersedes, revision_rules, outcomes, links, ratifications, human_gates, rulings)  # kinds first: an item is a task in a change request
 
 
 def check_status_custom() -> None:

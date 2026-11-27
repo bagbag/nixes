@@ -1001,16 +1001,12 @@ def board_exited(argv: list[str], returncode: int, output: str) -> str:
     return f"`board {' '.join(argv)}` exited {returncode}:\n" + output
 
 
-def supersede_failed(old: str, new: str, returncode: int, output: str) -> str:
-    return f"`agents board ruling supersede {old} --with {new}` exited {returncode}: " + output
-
-
 def statuses_unavailable(error) -> str:
     return f'Board statuses unavailable after the writes ({error}); `protocol step` with {{}} rereads them.'
 
 
 RELEASE_UNFINISHED = ('Release not finished: fix what the board reported, then `protocol step` with {} reruns '
-                      'only what remains (released records, closed questions and done supersedes stay done).')
+                      'only what remains (released records, closed questions and superseded records stay done).')
 
 
 def release_waiting(round_id: str) -> str:
@@ -1063,8 +1059,7 @@ def release_closed(r: dict, board: str) -> str:
         f"Release {r['id']} closed.",
         *(f"- released {rec['id']}: {rec['title']}" + (f" (revised: {rec['change']})" if rec.get('change') else '')
           for rec in r['set'] if rec['state'] == 'released'),
-        *(f"- superseded {sup['old']} by {sup['new']}" + (f" (rule: {sup['partial']})" if sup['partial'] is not None else '')
-          for sup in r['supersedes']),
+        *(f"- superseded {sup['old']} by {sup['new']}" for sup in r['supersedes']),
         *(f"- superseded {rec['id']} by {r['drafts'][rec['id']]}" for rec in r['set']  # a draft the board's release superseded (r9-q33)
           if rec['state'] == 'replaced' and rec['id'] in r['drafts'] and rec['id'] not in [sup['old'] for sup in r['supersedes']]),
         *(f"- closed {q}: answered by released {', '.join((outcome.get('by') or r['closes'])[q])}" for q in outcome['closed']),
@@ -1149,15 +1144,15 @@ def not_closed(rid: str, items: list[str]) -> str:
             'record it changes at Re-check (relate) or replace it (supersedes).')
 
 
-BOARD_CHECK_NAMES = ('Name the supersedes and the answered questions: the engine runs `agents board ruling supersede` and closes those questions '
-                     'after the release ("Answered by released <record>"); every other action is yours. A ruling the check changes '
+BOARD_CHECK_NAMES = ('Name the supersedes and the answered questions: the release supersedes those records and closes those questions '
+                     '("Answered by released <record>"); every other action is yours. A ruling the check changes '
                      f'goes under `changed` with its reach and, when contained, what it {TOUCHES_HINT}')
 
 
 def board_check_example(first: str, names) -> dict:
     return {'checks': {first: {**{name: 'none' for name in names},
                                'answers': [{'item': '<question>', 'action': 'answered: close'}]}},
-            'supersedes': [{'old': '<record>', 'new': first, 'partial': '<rule, or leave out>'}],
+            'supersedes': [{'old': '<record>', 'new': first}],
             'closes': {'<question>': [first]}, 'changed': {}}
 
 

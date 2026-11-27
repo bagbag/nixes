@@ -512,7 +512,6 @@ class Supersede:
     """A record that supersedes an earlier one."""
     old: Text = req('a `revises` hit')
     new: Text = req('a record of the set')
-    partial: str | None = opt('the rule it supersedes in part')
 
 
 @form('written-owner')
@@ -606,7 +605,7 @@ class Recheck:
 class BoardCheck:
     """The board hits of each record, and what they supersede and close."""
     checks: dict = req('each record to its hit classes')
-    supersedes: list = opt('rows {"old", "new", "partial"?}', of='supersede')
+    supersedes: list = opt('rows {"old", "new"}', of='supersede')
     closes: dict = opt('question to the records answering it')
     changed: dict = opt('per record the change', of='change')
 

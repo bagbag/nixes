@@ -71,10 +71,11 @@ class Store:
 
 
 def refuse_old_release(r: dict | None) -> None:
-    """An open release saved before the approval step went (nixes-2ue4j) has `approval`/`conditional` and the retired Approval or
-    Ask step: its checks ran on a set the engine no longer computes, so it is abandoned and started again."""
+    """An open release saved before nixes-2ue4j has `approval`/`conditional`, the retired Approval or Ask step, or a partial
+    supersedes row: its checks ran on a set or rows the engine no longer has, so it is abandoned and started again."""
     if r and r.get('protocol') == 'release' and r.get('step') != 'closed' \
-            and ('approval' in r or 'conditional' in r or r.get('step') in ('approval', 'ask')):
+            and ('approval' in r or 'conditional' in r or r.get('step') in ('approval', 'ask')
+                 or any(sup.get('partial') is not None for sup in r.get('supersedes') or [])):
         raise ProtocolError('an open release from before nixes-2ue4j: `protocol abandon`, then start the release again '
                             '(the records stay decided; ones it already put in force stay in force, and its pending closes or supersedes are finished by hand)')
 
@@ -88,7 +89,7 @@ def new_round(**fields) -> dict:
 def new_release(state: dict, **fields) -> dict:
     """A release run's state (decide.md Release), from the board (`source`) or from record files (`records`)."""
     return new_round(id=next_id(state, 'round', 'r'), protocol='release', step='recheck', scope='release', title=None, summary=None,
-                     checks={}, supersedes=[], closes={}, rulings=None, stamp=None, go=None, owners={}, done=[],
+                     checks={}, supersedes=[], closes={}, rulings=None, stamp=None, go=None, owners={},
                      retry=False, stopped=None, outcome=None, scoped={'done': []}, drafts={}, submitted=[], **fields)
 
 

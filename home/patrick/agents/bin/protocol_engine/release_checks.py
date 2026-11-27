@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 
-from .base import SCOPED_PASSES, ProtocolError, lines
+from .base import SCOPED_PASSES, lines
 from . import schema, words
 from .boards import statuses
 from .engine import Context, fail
@@ -103,7 +103,7 @@ def board_check_accept(ctx: Context, report: dict) -> str:
     schema.require_all(schema.BoardCheck, report, 'supersedes', 'closes')
     for index, sup in enumerate(supersedes):
         if not isinstance(sup, dict) or schema.problems(schema.Supersede, sup):
-            problems.append(f'supersedes[{index}]: {{"old", "new", "partial": "<rule>" (optional)}}')
+            problems.append(f'supersedes[{index}]: {{"old", "new"}}')
         elif sup['new'] not in current:
             problems.append(f"supersedes[{index}]: {sup['new']} is not in the set")
         elif sup['old'] not in hit_items(checks, sup['new'], 'revises'):
@@ -115,20 +115,10 @@ def board_check_accept(ctx: Context, report: dict) -> str:
             problems.append(f"closes.{question}: not in the set: {', '.join(x for x in recs if x not in current)}")
         elif [x for x in recs if question not in hit_items(checks, x, 'answers')]:
             problems.append(f"closes.{question}: no `answers` hit of {', '.join(x for x in recs if question not in hit_items(checks, x, 'answers'))}")
-    if not problems and supersedes:  # the engine's own supersedes run after the release: a target the board does not know fails here, before any write
-        try:
-            statuses(ctx, [sup['old'] for sup in supersedes])
-        except ProtocolError as error:
-            problems.append(f'supersedes: {error}')
-    for index, sup in enumerate(supersedes if not problems else ()):  # the board's own rules (tracks.partial among them) judge each row now, not midway through the release
-        partial = ['--partial', sup['partial']] if sup.get('partial') is not None else []
-        result = ctx.board.run('ruling', 'supersede', sup['old'], '--with', sup['new'], *partial, '--dry-run')
-        if result.returncode != 0:
-            problems.append(f"supersedes[{index}]: {result.stderr.strip() or result.stdout.strip()}")
     if problems:
         fail('board check: ' + '; '.join(problems))
     r['checks'] = checks
-    r['supersedes'] = [{'old': sup['old'], 'new': sup['new'], 'partial': sup.get('partial')} for sup in supersedes]
+    r['supersedes'] = [{'old': sup['old'], 'new': sup['new']} for sup in supersedes]  # the board judges them with the set below (settle_submission)
     r['closes'] = {question: list(dict.fromkeys(recs)) for question, recs in closes.items()}
     ctx.log('board-checked', supersedes=len(supersedes), closes=sorted(closes))
     stopped = apply_changes(ctx, report.get('changed') or {}, 'changed', every=False)

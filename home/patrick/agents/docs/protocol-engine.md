@@ -22,7 +22,7 @@ decided ruling, or at Record for an away ruling written with `--unratified`. Wai
 record, the engine moves the settled items; the dialog names it by id and title. Stage asks `agents board ruling check-replaces` to validate and classify these hits; the board owns its record sections and status checks. `## Reversal` is required only for an unratified record. Related may mark any decided record this way,
 a hit or not, by naming its id under `outcomes` (only a recorded ruling; a
 record another live session holds is refused). `agents board ruling record <id> <file> [--replaces <old>[,<old>]...]` writes the record and no comment copies of
-the replaced text. `--replaces` is one rerunnable command for what the record replaces: it judges every old before the first write (a decided or released one is linked, one closed and superseded by it is done, anything else is refused; for an away record a live other session's hold is refused, a gone session's taken), writes the revision links with the status, then, for an away record only, supersedes each old (`agents board ruling supersede`'s effects); a rerun after a stop derives what is done from the board alone. `agents board ruling release` supersedes every old the released record revises; a replaced decided draft named in the same release is superseded, not released, and releasing it alone while a live record revises it is refused. `agents board ruling supersede` stays for a rule (`--partial`) and by hand. The engine's Record makes this one call with every record the question closes; the board's history (`agents board bd history`) keeps earlier versions (r16-q95).
+the replaced text. `--replaces` is one rerunnable command for what the record replaces: it judges every old before the first write (a decided or released one is linked, one closed and superseded by it is done, anything else is refused; for an away record a live other session's hold is refused, a gone session's taken), writes the revision links with the status, then, for an away record only, supersedes each old (`agents board ruling supersede`'s effects); a rerun after a stop derives what is done from the board alone. `agents board ruling release` supersedes every old the released record revises; a replaced decided draft named in the same release is superseded, not released, and releasing it alone while a live record revises it is refused. `agents board ruling supersede` stays for hand repairs. A change to one rule of a ruling is a whole replacement: its record restates the ruling with that rule changed. The engine's Record makes this one call with every record the question closes; the board's history (`agents board bd history`) keeps earlier versions (r16-q95).
 A round:
 
 - Collect classifies every pasted point and the board items in the round's
@@ -432,7 +432,7 @@ session's records`), one run per session, on a board only:
   (`release_set.settle_submission`), from the current state, at the board check, Go,
   Owner writes and Release, so a resumed release submits what a
   fresh one would (nixes-rrnyt). The board owns the rules (nixes-mph93): the
-  engine asks `board ruling release <ids> --closes … --dry-run --json` for the
+  engine asks `board ruling release <ids> --closes … --supersedes … --dry-run --json` for the
   candidates, leaves out the drafts it supersedes instead (r9-q33: a record
   another of the set supersedes in full is never released, nixes-2yhcl: it
   writes no owner and closes no question), and asks again for exactly that
@@ -441,18 +441,19 @@ session's records`), one run per session, on a board only:
   nothing leaves. The plan applies every check the real call does and writes
   nothing: it refuses a close whose question has an unsettled blocker outside
   the call and its other closes, a close answered only by a draft the call
-  replaces, and a hold on any record the supersede chain reaches. Drafts are
-  whole replacements only: the board refuses a partial revision of a decided
-  record, whose one-rule change corrects the record instead. A compare-and-set
+  replaces, a hold on any record the supersede chain reaches, a `--supersedes`
+  row the board would refuse, and two replacements of one record in one
+  release (`tracks.one-per-release`). A compare-and-set
   failure after a link removal inside the call stays a printed repair. So a record waiting on a dropped record leaves
   too, and, by the released ruling (nixes-hwrj3), one waiting on a record the set
   replaces in full (the supersede moves its wait to the replacement). A close
   stays only on the records that release. A close the board refuses fails the
-  board check report; at Release it holds the step, writing nothing. The
-  engine's own supersedes stay its own: their olds leave the candidates. The state keeps
+  board check report, as a refused supersedes row does; at Release it holds the step, writing nothing.
+  The board check's supersedes rows go to the release as `--supersedes`: their olds leave the candidates. The state keeps
   an early `/release-round` as `stamp` and the go in effect as `go` (the Log
-  says `go`); a release saved with the retired Approval or Ask step restarts its
-  checks at Re-check, keeping its go or stamp.
+  says `go`); an open release saved before nixes-2ue4j (the retired Approval or
+  Ask step, or a partial supersedes row) is refused: `protocol abandon`, then
+  start it again.
 
   Known conservative behaviour (the release guards against mistakes; these
   edges fail safe and get no code): a record dropped at Board check for a
@@ -465,9 +466,9 @@ session's records`), one run per session, on a board only:
   board root, absolute and `~` as written; installed files as rendered),
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending
   items are open, and the record's `## Rule owner` names each written path.
-- Release runs `agents board ruling release` with the answered closes, then the other
-  supersedes; it reads statuses first and reruns only what remains after a
-  failure.
+- Release runs `agents board ruling release` with the answered closes and the
+  supersedes rows, one call the board judges and writes whole; it reads statuses
+  first and reruns the call after a failure, the board skipping what is done.
 
 When a batch's answers release held questions (every `waitsOn` answered), the
 round continues with them instead of recording (so do questions an edit added or

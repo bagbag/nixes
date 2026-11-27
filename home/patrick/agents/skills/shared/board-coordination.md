@@ -73,7 +73,7 @@ milestones, recorded rulings and deferrals. The board model is
   ruling it replaces, decided, released or closed after planning; each is
   superseded when the new ruling comes into force: at its release, or at once
   with `--unratified`. Rerun it after a stop; `agents board ruling supersede <old>
-  --with <new>` alone for one rule or by hand. The file holds these `##` sections, which `agents board ruling record`
+  --with <new>` alone for hand repairs. The file holds these `##` sections, which `agents board ruling record`
   checks: `Question`, `Alternatives Considered`, `Decision`, `Rationale` (with
   provenance: user or the ruling session's role, and date) and `Rule owner`;
   `--unratified` also requires `Reversal`.
@@ -81,10 +81,9 @@ milestones, recorded rulings and deferrals. The board model is
   <cleanliness test, principle or correctness property>". For a consequential
   ruling without a question, create and answer one at once.
 - Open a revision with
-  `agents board ruling revise <old> --title "<question>" --body-file <packet> --holds <ids>|none`; the old ruling may be released or closed after planning. For one rule
-  of a record add `--partial "<rule>"`, and the rest stays in force. Its
-  record restates the rule in full. `agents board ruling release` supersedes a released
-  old record. A revision
+  `agents board ruling revise <old> --title "<question>" --body-file <packet> --holds <ids>|none`; the old ruling may be released or closed after planning. A one-rule
+  change restates the ruling in a new record that replaces it whole.
+  `agents board ruling release` supersedes a released old record. A revision
   question blocks only the work items whose part it would change.
 - Owner text contradicting a newer released ruling is a missed owner write:
   the ruling binds; fix the owner.

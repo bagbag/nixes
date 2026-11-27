@@ -150,6 +150,10 @@ intermediate landing.
      is guessed from the reason's text, and any other such deferral stays
      deferred with its links and is listed with its candidate ids, links and
      the conflict;
+   - a partial supersede (its new record carries `board.revises_rule`, or the
+     old one the comment naming the rule) becomes `relates-to`, its comment
+     kept, and `board.revises_rule` goes; a pending partial revision is listed
+     to restate as a whole ruling;
    - closed decisions get `superseded` (a supersedes link, or a close reason
      starting "superseded" or "Answered by released"), `planned` (a close reason
      starting "planned") or `dropped` (starting "dropped"); a closed decision
@@ -191,8 +195,9 @@ intermediate landing.
      `defer_until` that is no date, an item of a change request held by the
      user (make its human gate with `gate create --type=human --blocks <change
      request>` through `agents board bd --raw --yes`, then clear the hold), a
-     closed ruling listed without an outcome (set `outcome` on it):
-     resolve or drop it;
+     closed ruling listed without an outcome (set `outcome` on it), a pending
+     partial revision (restate the whole ruling in its record, then drop
+     `board.revises_rule`): resolve or drop it;
    - a checkpoint hold: [Checkpoints](#checkpoints) step 3.
    The rulings the converter lists for planning stay in force, related to
    their designs.
