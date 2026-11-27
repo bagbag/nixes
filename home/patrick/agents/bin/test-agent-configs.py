@@ -6399,14 +6399,16 @@ def test_board(root: Path, board_env, part: str) -> None:
                         # check unit (tip check plus base check) takes one slot, so a pool that fits one check cannot deadlock on its own base run.
                         import threading
                         with tempfile.TemporaryDirectory() as limits_home, patch.dict(os.environ, {"XDG_STATE_HOME": limits_home}):
-                            live, peak, lock = [0], [0], threading.Lock()
+                            live, peak, lock, two = [0], [0], threading.Lock(), threading.Event()
 
-                            def hold():
+                            def hold():  # the first holders stay until two are in at once, so the peak is reached however slow the start
                                 with board.slot("t", 2):
                                     with lock:
                                         live[0] += 1
                                         peak[0] = max(peak[0], live[0])
-                                    time.sleep(0.3)
+                                        if live[0] == 2:
+                                            two.set()
+                                    two.wait(60)
                                     with lock:
                                         live[0] -= 1
 
@@ -15662,7 +15664,9 @@ def test_board_test_pool(root: Path, board_env) -> None:
         if not refused.wait(60) or passed.is_set() or order:
             raise ValueError(f"a later run must be refused at the gate a waiting check keeps: passed {passed.is_set()}, {order}")
         leaving.close()
-        [t.join(10) for t in (check, run)]
+        [t.join(60) for t in (check, run)]
+    if check.is_alive() or run.is_alive():
+        raise ValueError("the check and the later run must both finish once the units free")
     if order != ["check", "run"]:
         raise ValueError(f"the waiting check must get in before the later run: {order}")
     # A lease is proof (nixes-ol927): test_pool takes no units only for fds open here on this pool's unit files; a bare marker, another file or
