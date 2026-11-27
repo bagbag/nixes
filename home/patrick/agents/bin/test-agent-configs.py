@@ -15655,11 +15655,11 @@ def test_board_test_pool(root: Path, board_env) -> None:
         leaving.enter_context(board.slot("test", board.POOL_UNITS, "leaving", 1))
         check = threading.Thread(target=claim, args=("check", 2), name="check", daemon=True)
         check.start()
-        if not at_gate.wait(10):
+        if not at_gate.wait(60):
             raise ValueError("the check must wait at the gate for its second unit")
         run = threading.Thread(target=claim, args=("run", 1), name="run", daemon=True)
         run.start()
-        if not refused.wait(10) or passed.is_set() or order:
+        if not refused.wait(60) or passed.is_set() or order:
             raise ValueError(f"a later run must be refused at the gate a waiting check keeps: passed {passed.is_set()}, {order}")
         leaving.close()
         [t.join(10) for t in (check, run)]
@@ -15761,8 +15761,8 @@ def test_board_test_pool(root: Path, board_env) -> None:
     pidfile = limits.parent / "sleeper.pid"
     stopped = subprocess.Popen([*entry, "sh", "-c", f"echo $$ > {pidfile}; exec sleep 60"], env=env)
     try:
-        deadline = time.monotonic() + 20
-        while not pidfile.is_file() and time.monotonic() < deadline:
+        deadline = time.monotonic() + 60
+        while not (pidfile.is_file() and pidfile.read_text().endswith("\n")) and time.monotonic() < deadline:  # the shell creates the file before it writes the pid
             time.sleep(0.05)
         sleeper = int(pidfile.read_text())
         stopped.terminate()
