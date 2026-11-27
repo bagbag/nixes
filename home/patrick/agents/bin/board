@@ -4266,9 +4266,13 @@ def hold_worktree(board: Board, issue: dict) -> str | None:
     if not board.is_cr(issue['id']) or meta(issue).get(HOLD) != 'work':
         return None
     try:
-        wt = cr_worktree(main_of(board), issue['id'])
-    except BoardError as error:  # not locating the checkout is no proof the worktree is absent (BEADS_DIR names the board from outside it)
-        raise fault(f"{issue['id']}: its worktree cannot be inspected, the checkout cannot be located: {error}")
+        main = main_of(board)
+        beads = beads_dir()
+        if beads is None or main_root(beads.parent).resolve() != main.resolve():  # the board's own checkout, not whichever repository the caller stands in
+            raise fault(f"the board's checkout is not this folder's repository ({beads.parent if beads else 'no board found'} against {main})")
+        wt = cr_worktree(main, issue['id'])
+    except BoardError as error:  # not locating the checkout is no proof the worktree is absent
+        raise fault(f"{issue['id']}: its worktree cannot be inspected, the board's checkout cannot be located: {error}")
     try:
         wt.stat()
     except FileNotFoundError:
@@ -4396,8 +4400,8 @@ def take(board: Board, args) -> int:
             if evidence:
                 print(evidence)
             print(f"took {issue['id']} from {previous}")
-            transfer_comment(issue['id'], take_text(actor, previous, args.agreed))
             mark_forced(issue, actor, args.force if overs[issue['id']] else None)
+            transfer_comments(issue['id'], take_text(actor, previous, args.agreed))
     return 1 if failed else 0
 
 
@@ -4413,12 +4417,14 @@ def partial_transfers(done: list[str], word: str):
         raise
 
 
-def transfer_comment(item_id: str, text: str) -> None:
-    """The comment of a hold that has already changed hands: a failed write names the comment to add by hand."""
-    try:
-        comment(item_id, text)
-    except BoardError as error:
-        raise fault(f"{error}\n{item_id}: the hold changed hands, its comment is missing: agents board comment {item_id} -m {shlex.quote(text)}")
+def transfer_comments(item_id: str, *texts: str) -> None:
+    """The comments of a hold that has already changed hands, in order: a failed write stops them and names every comment not written, to add by hand."""
+    for at, text in enumerate(texts):
+        try:
+            comment(item_id, text)
+        except BoardError as error:
+            repairs = '\n'.join(f'agents board comment {item_id} -m {shlex.quote(missing)}' for missing in texts[at:])
+            raise fault(f"{error}\n{item_id}: the hold changed hands, these comments are missing:\n{repairs}")
 
 
 RESUME = 'board unclaim: resume: '  # the comment that records a hand-back in the history
@@ -4460,7 +4466,7 @@ def unclaim(board: Board, args) -> int:
             if evidence:
                 print(evidence)
             print(f"unclaimed {issue['id']} from {holder} ({issue['status']})")
-            transfer_comment(issue['id'], reason)
+            transfer_comments(issue['id'], reason, *([RESUME + args.resume] if args.resume else []))
             if board.is_cr(issue['id']) and issue['status'] == 'open':
                 try:
                     wt = cr_worktree(main_root(), issue['id'])
@@ -4468,8 +4474,6 @@ def unclaim(board: Board, args) -> int:
                         print(f"{issue['id']}: uncommitted work stays in {wt} for whoever claims it next", file=sys.stderr)
                 except BoardError:
                     pass
-            if args.resume:
-                transfer_comment(issue['id'], RESUME + args.resume)
     return 0
 
 
@@ -4590,9 +4594,9 @@ def cr_branch(cr_id: str) -> str:
     return f'cr/{cr_id}'
 
 
-def main_root() -> Path:
-    """The main checkout: the first entry of `git worktree list`, wherever board runs (main, a worktree)."""
-    result = subprocess.run(['git', 'worktree', 'list', '--porcelain'], capture_output=True, text=True)
+def main_root(at: Path | None = None) -> Path:
+    """The main checkout: the first entry of `git worktree list`, wherever board runs (main, a worktree); `at`: the folder to ask from."""
+    result = subprocess.run(['git', *(['-C', str(at)] if at else []), 'worktree', 'list', '--porcelain'], capture_output=True, text=True)
     first = result.stdout.splitlines()[0] if result.returncode == 0 and result.stdout.strip() else ''
     if not first.startswith('worktree '):
         raise fault('not inside a git repository')

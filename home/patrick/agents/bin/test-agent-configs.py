@@ -2498,6 +2498,15 @@ def without_bd(board, deck):
     return deck
 
 
+def mark_board(repo) -> None:
+    """A scratch repository that holds the board: `.beads/metadata.json` (hidden by the local exclude), where transfer evidence finds its checkout."""
+    folder = Path(repo, ".beads")
+    folder.mkdir(exist_ok=True)
+    (folder / "metadata.json").write_text("{}", encoding="utf-8")
+    with open(Path(repo, ".git", "info", "exclude"), "a", encoding="utf-8") as out:
+        out.write("/.beads/\n")
+
+
 @pytest.fixture(name="board_env")
 def loaded_board(root: Path, tmp_path: Path):
     """The board module loaded in-process with the bd fake, the `bd export` fixture and a throwaway git repository as the working
@@ -2579,6 +2588,8 @@ def loaded_board(root: Path, tmp_path: Path):
                 return subprocess.CompletedProcess(command, 0, json.dumps(self.history.get(command[2], [])), "")
             if command[1] == "lint":
                 return subprocess.CompletedProcess(command, 0, json.dumps(self.lint), "")
+            if command[1:3] == ["comments", "add"] and getattr(self, "fail_comments", False):
+                return subprocess.CompletedProcess(command, 1, "", "bd refused the comment")
             if command[1] == "close" and getattr(self, "fail_close", False):
                 return subprocess.CompletedProcess(command, 1, "", "bd refused the close")
             if command[1] == "update":
@@ -2735,6 +2746,7 @@ def loaded_board(root: Path, tmp_path: Path):
     git_env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
     for command in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "init"]):
         subprocess.run(["git", *command], cwd=scratch_repo.name, check=True, env=git_env, capture_output=True)
+    mark_board(scratch_repo.name)
     previous_cwd = os.getcwd()
     os.chdir(scratch_repo.name)
     os.environ.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
@@ -3649,8 +3661,8 @@ def test_board(root: Path, board_env, part: str) -> None:
                     code, _, _ = invoke([verb, ids["Held task"], "--force", "gate down"], fake, "solo0001")
                     writes = fake.writes()
                     if code or writes[0] != ["update", ids["Held task"], "--assignee", "solo0001", "--if-assignee", "solo0001/build-12345678", "--if-status", "open", "--json"] \
-                            or writes[-1] != ["update", ids["Held task"], "--set-metadata", "forced_hold_by=solo0001",
-                                              "--set-metadata", "forced_hold=gate down", "--json"]:
+                            or ["update", ids["Held task"], "--set-metadata", "forced_hold_by=solo0001",
+                                              "--set-metadata", "forced_hold=gate down", "--json"] not in writes:
                         raise ValueError(f"board {verb} --force did not take over and flag the hold: {writes}")
                     fake = Fake(as_tasks(**{"Held task": {"assignee": "solo0001/build-12345678"}}))
                     code, _, _ = invoke([verb, ids["Held task"]], fake, "solo0001")
@@ -5471,6 +5483,17 @@ def test_board(root: Path, board_env, part: str) -> None:
                             or not any(w[:3] == ["comments", "add", ids["Held task"]] for w in partial.writes()):
                         raise ValueError(f"board {verb} with a later id lost must print and name the transfers made: {code} {output!r} {errors!r} {partial.writes()}")
 
+                # A comment that fails after the hold changed hands names every comment not written, the resume note included; a retry is the no-op.
+                failing = Fake(fixture)
+                failing.fail_comments = True
+                code, _, errors = invoke(["unclaim", ids["Held task"], "--resume", "rerun the probe"], failing, "aaaa1111")
+                if code == 0 or errors.count(f"agents board comment {ids['Held task']} -m ") != 2 or "rerun the probe" not in errors or "released" not in errors:
+                    raise ValueError(f"board unclaim must name the reason and the resume comment it could not write: {code} {errors!r}")
+                fake = Fake(variant(**{"Released ruling": {"assignee": "lead0001"}}))
+                code, output, _ = invoke(["take", ids["Released ruling"], "--agreed", "the user said so"], fake, "lead0001")
+                if code != 0 or "already held" not in output or fake.writes():
+                    raise ValueError(f"board take of the caller's own hold must change nothing: {code} {output!r} {fake.writes()}")
+
                 # Own work in progress (a worker's included) hands back blocked (board wait) or with its next action (--resume),
                 # never plainly; --resume is for that hand-back only. board claim shows the latest next action.
                 fake = Fake(fixture)
@@ -5874,6 +5897,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 os.chdir(scratch_cr.name)
                 try:
                     git("init", "-q", "-b", "main")
+                    mark_board(os.getcwd())
                     Path("a.txt").write_text("1\n2\n3\n", encoding="utf-8")
                     Path("b.txt").write_text("b\n", encoding="utf-8")
                     git("add", "-A")
@@ -7485,16 +7509,25 @@ def test_board(root: Path, board_env, part: str) -> None:
                         (wt / "a1.txt").touch()
                         index = Path(git("rev-parse", "--absolute-git-dir", cwd=wt).strip(), "index")
                         before = index.stat().st_mtime_ns
-                        invoke(["take", "a1", "--agreed", "the user said so"], Fake(held_live), "lead0001")
+                        fake = Fake(held_live)
+                        code, output, errors = invoke(["take", "a1", "--agreed", "the user said so"], fake, "lead0001")
+                        if code != 0 or not fake.writes() or "1 uncommitted" not in output:
+                            raise ValueError(f"the transfer whose evidence is read must happen: {code} {output!r} {errors!r}")
                         if index.stat().st_mtime_ns != before:
                             raise ValueError("a transfer's evidence read must not refresh the held worktree's index")
                         # A checkout that cannot be located is no absent worktree: BEADS_DIR names the board from outside it.
+                        # The checkout is the board's, not the caller's repository: another repository's folder refuses too.
                         with tempfile.TemporaryDirectory() as outside, contextlib.chdir(outside):
+                            git("init", "-q", cwd=outside)
                             for argv in (["take", "a1", "--agreed", "the user said so"], ["unclaim", "a1", "--agreed", "the user said so"]):
                                 fake = Fake(held_live)
                                 code, _, errors = invoke(argv, fake, "lead0001")
                                 if code != 1 or fake.writes() or "cannot be located" not in errors:
                                     raise ValueError(f"{argv} must refuse when the checkout cannot be located, writing nothing: {code} {errors} {fake.writes()}")
+                        with tempfile.TemporaryDirectory() as outside, contextlib.chdir(outside):  # not in any repository
+                            code, _, errors = invoke(["take", "a1", "--agreed", "the user said so"], Fake(held_live), "lead0001")
+                            if code != 1 or "cannot be located" not in errors:
+                                raise ValueError(f"take must refuse outside any repository: {code} {errors}")
                         (wt / "unsaved.txt").unlink()
                         # Independence: the session that handed a CR over cannot take its review; another session can.
                         fake = Fake(issues)
@@ -11671,6 +11704,45 @@ def test_protocol(root: Path, part: str) -> None:
             released = [c["args"] for c in calls() if c["args"][0] == "unclaim"]
             if released != [["unclaim", "fx-gone"]]:
                 raise ValueError(f"protocol Select must release the holds a failed take batch did take: {released}")
+            for name, text in saved.items():
+                (session_dir / name).write_text(text)
+            configure()
+
+            # A Stage join takes gone holds: a batch failing at its second id keeps the first (and nothing of the refused report), so the same report
+            # retried stages; a take that succeeds before a failing claim is kept for the abandon too.
+            gone_items = {name: {"issue_type": "decision", "status": "open", "title": name, "assignee": "gone0001"} for name in ("fx-g1", "fx-g2")}
+            marks = {"held": [{"id": name, "holder": "gone0001", "mark": "gone"} for name in gone_items]}
+
+            def stage_round(**extra):
+                configure(items=gone_items, position=marks, **extra)
+                proto("start", "round", stdin={"points": ["Join point"]}, cwd=repo)
+                point = json.loads((session_dir / "state.json").read_text())["round"]["points"][0]["id"]
+                proto("step", stdin={"classes": {point: "user"}}, cwd=repo)
+                proto("step", stdin={"select": [point]}, cwd=repo)
+                calls()
+                return point
+
+            def staged(point, *boards):
+                return {**ROUND_INFO, "questions": [question(f"Join {name}?", board=name, **{"for": point}) for name in boards]}
+
+            point = stage_round(takeStops="fx-g2")
+            proto("step", stdin=staged(point, "fx-g1", "fx-g2"), cwd=repo, ok=False)
+            kept = json.loads((session_dir / "state.json").read_text())["round"]
+            if kept.get("claimed") != ["fx-g1"] or kept.get("questions") or kept.get("selected") != [point]:
+                raise ValueError(f"a Stage whose take failed part way must keep the taken hold and none of the report: {kept.get('claimed')} {kept.get('questions')} {kept.get('selected')}")
+            configure(items=gone_items, position=marks)
+            proto("step", stdin=staged(point, "fx-g1", "fx-g2"), cwd=repo)  # the same report: the first is already held, no duplicate question
+            proto("abandon", cwd=repo)
+            calls()
+            for name, text in saved.items():
+                (session_dir / name).write_text(text)
+            gone_items["fx-free"] = {"issue_type": "decision", "status": "open", "title": "free"}
+            point = stage_round(refuse=["fx-free"])
+            proto("step", stdin=staged(point, "fx-g1", "fx-free"), cwd=repo, ok=False)
+            proto("abandon", cwd=repo)
+            released = [c["args"] for c in calls() if c["args"][0] == "unclaim"]
+            if released != [["unclaim", "fx-g1"]]:
+                raise ValueError(f"a take that succeeded before a failing claim must be released by the abandon: {released}")
             for name, text in saved.items():
                 (session_dir / name).write_text(text)
             configure()
@@ -17121,6 +17193,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     git_env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
     for command in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "init"]):
         subprocess.run(["git", *command], cwd=scratch_repo.name, check=True, env=git_env, capture_output=True)
+    mark_board(scratch_repo.name)
     previous_cwd = os.getcwd()
     os.chdir(scratch_repo.name)
     with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as raw_base:
