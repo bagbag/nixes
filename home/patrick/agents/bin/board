@@ -6268,7 +6268,7 @@ def prune(board: Board, args) -> int:
     if wt.is_dir():
         git(main, 'worktree', 'remove', str(wt))
     if tip:
-        deleted = git(main, 'update-ref', '-d', ref, tip, check=False)
+        deleted = git(main, 'update-ref', '--no-deref', '-d', ref, tip, check=False)
         if deleted.returncode:
             raise refuse('status.prune', f'{args.id}: worktree {wt} removed, but {branch} moved while listing (or git holds it) and stays with its '
                                          f"commits; rerun to prune it ({deleted.stderr.decode('utf-8', 'replace').strip()})")
