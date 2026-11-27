@@ -7,7 +7,7 @@ from pathlib import Path
 from .base import lines
 from . import schema, words
 from .store import new_release
-from .boards import held_decided, split_holds, statuses, view_rows
+from .boards import held_decided, split_holds
 from .engine import Context, fail
 from .told import report_hint
 from .away import SWITCH_TO_SOLO
@@ -32,59 +32,57 @@ def in_set(ctx: Context) -> list[str]:
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised')]
 
 
-def revised_drafts(r: dict, ids: list[str]) -> dict[str, str]:
-    """The decided records among `ids` that another of them revises as a whole (`revisedBy`), with the reviser: the board
-    supersedes them at the release and never releases them."""
-    revisers = r.get('revisedBy') or {}
-    return {rid: next(b for b in revisers[rid] if b in ids) for rid in ids if any(b in ids for b in revisers.get(rid, []))}
+def board_plan(ctx: Context, ids: list[str], closes: dict[str, list[str]]) -> dict:
+    """The board's answer for `board ruling release <ids> --closes …`: what it would release, supersede instead (`drafts`) and
+    close, and what it refuses, every check and no write. The board owns these rules; the engine reads them."""
+    return ctx.board.json('ruling', 'release', *ids, *(arg for q, recs in closes.items() for arg in ('--closes', f"{q}={','.join(recs)}")),
+                          '--dry-run', '--json')
 
 
-def refresh_revisions(ctx: Context) -> list[dict]:
-    """Reads the board's decided rows into `round['revisedBy']`; returns the rows."""
-    rows = view_rows(ctx.board.json('health', '--json', '--items', 'decided'), 'decided')
-    ctx.round['revisedBy'] = {item['id']: item['revisedBy'] for item in rows if item.get('revisedBy')}
-    return rows
-
-
-def submission(ctx: Context) -> dict:
-    """What the release submits, from the current state: the one owner Owners, Go and the release command read (nixes-rrnyt).
-    `ids`: the carried and released records but those another of the set supersedes in full, which never release (nixes-2yhcl);
-    `closes`: each answered question with the released records answering it (one only a replaced record answered stays open);
-    `replaced`: each record superseded in full, with its replacement: the engine's own supersedes, and the decided records a
-    live revision link of another submitted record replaces, which the board supersedes at the release and never releases
-    (r9-q33; `revisedBy`, read by settle_submission)."""
+def candidates(ctx: Context) -> list[str]:
+    """The carried and released records, but those the engine's own supersedes replace in full."""
     r = ctx.round
-    replaced = {sup['old']: sup['new'] for sup in r['supersedes'] if sup['partial'] is None}
-    ids = [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'released') and rec['id'] not in replaced]
-    drafts = revised_drafts(r, ids)
-    ids = [rid for rid in ids if rid not in drafts]
-    replaced |= drafts
-    closes = {q: kept for q, recs in r['closes'].items() if (kept := [rid for rid in recs if rid in ids])}
-    return {'ids': ids, 'closes': closes, 'replaced': replaced}
+    replaced = {sup['old'] for sup in r['supersedes'] if sup['partial'] is None}
+    return [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'released') and rec['id'] not in replaced]
+
+
+def closes_of(ctx: Context, ids: list[str]) -> dict[str, list[str]]:
+    """Each answered question with the submitted records answering it: one only a record outside `ids` answered stays open."""
+    return {q: kept for q, recs in ctx.round['closes'].items() if (kept := [rid for rid in recs if rid in ids])}
 
 
 def settle_submission(ctx: Context) -> dict:
-    """The submission after the blocker check on exactly its ids: board ruling release refuses a record waiting on an unsettled
-    item it does not release, and then releases none of the set, so such a record leaves for a round. A record waiting on one the
-    set replaces leaves too (the current rule, a safe default while the user decides: it waits on the replaced record, which never
-    comes into force; its supersede moves the wait to the replacement). A drop can free a replaced record or drop a dependent in
-    turn: the check runs until nothing waits. Reads the board's decided rows once: the waits, and the live revisions that make a
-    decided record a draft its reviser replaces."""
-    blocked = None
-    if ctx.board is not None:
-        blocked = {item['id']: item.get('blockedBy') or [] for item in refresh_revisions(ctx)}
+    """What the release submits, from the current state and the board's answer: the one owner Board check, Go, Owners and the
+    release command read (nixes-rrnyt, nixes-mph93). The board plans the candidates; the decided ones it supersedes instead
+    (`drafts`, r9-q33) leave the submission, and it plans the rest exactly as submitted. A record it refuses, or a draft it
+    revises one rule of (it stays decided), leaves for a round with the board's reason, and both plans run again until
+    nothing leaves: board ruling release refuses the whole set otherwise. Returns {ids, closes, replaced (each record
+    superseded in full, with its replacement), refused (the board's refusals no record's leaving settles: a close it refuses,
+    or the waits the closes hand on)}."""
+    r = ctx.round
+    explicit = {sup['old']: sup['new'] for sup in r['supersedes'] if sup['partial'] is None}
     while True:
-        found = submission(ctx)
-        carried = [rid for rid in in_set(ctx) if rid in found['ids']]
-        if ctx.board is None or not carried:
-            return found
-        waiting = {rid: [b for b in blocked.get(rid, []) if b not in found['ids']] for rid in carried}
-        waiting = {rid: blockers for rid, blockers in waiting.items() if blockers}
-        if not waiting:
-            return found
-        status = statuses(ctx, [b for blockers in waiting.values() for b in blockers if b not in found['replaced']])
-        for rid, blockers in waiting.items():
-            drop(ctx, rid, words.blocker_waits(blockers, status, found['replaced']))
+        ids = candidates(ctx)
+        if ctx.board is None or not [rid for rid in in_set(ctx) if rid in ids]:
+            r['submitted'] = ids
+            return {'ids': ids, 'closes': closes_of(ctx, ids), 'replaced': explicit, 'refused': []}
+        whole = board_plan(ctx, ids, closes_of(ctx, ids))
+        drafts = {row['id']: row for row in whole['drafts']}
+        submitted = [rid for rid in ids if rid not in drafts]
+        exact = board_plan(ctx, submitted, closes_of(ctx, submitted)) if submitted != ids else whole
+        refused = {row['id']: row['reason'] for row in [*whole['refused'], *exact['refused']] if row['id']}
+        leaving = [(rid, words.board_refuses(refused[rid])) for rid in in_set(ctx) if rid in ids and rid in refused]
+        leaving += [(rid, words.partial_draft(drafts[rid]['by'], drafts[rid]['rule'])) for rid in in_set(ctx)
+                    if rid in drafts and drafts[rid]['rule'] is not None and rid not in refused]
+        for rid, reason in leaving:
+            drop(ctx, rid, reason)
+        if leaving:
+            continue
+        # kept past this plan (a rerun no longer sees a closed draft), but one that releases now is no draft
+        r['drafts'] = {rid: by for rid, by in r['drafts'].items() if rid not in submitted} | {rid: row['by'] for rid, row in drafts.items() if row['rule'] is None}
+        r['submitted'] = submitted
+        return {'ids': submitted, 'closes': closes_of(ctx, submitted), 'replaced': {**r['drafts'], **explicit},
+                'refused': [row['reason'] for row in exact['refused'] if row['id'] not in ids]}
 
 
 def scoped_records(ctx: Context) -> list[str]:

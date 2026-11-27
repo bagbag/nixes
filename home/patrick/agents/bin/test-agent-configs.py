@@ -4133,14 +4133,44 @@ def test_board(root: Path, board_env, part: str) -> None:
                 code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
                 if code != 1 or f'{ids["Open cache question"]} (revises it' not in errors or fake.writes() or ids["Open cache question"] not in decided_blocked(draft_of):
                     raise ValueError(f"a draft a live record revises must be held from release alone, in release and health: {code} {errors!r} {fake.writes()}")
-                _, shown_rows, _ = invoke(["health", "--json", "--items", "decided"], Fake(draft_of), "lead0001")
-                if next(i["revisedBy"] for i in json.loads(shown_rows)["items"]["decided"] if i["id"] == store) != [ids["Open cache question"]]:
-                    raise ValueError(f"health's decided rows must name the live revisers of a draft (the release engine reads them): {shown_rows}")
+                # --dry-run --json: the plan the release engine reads (the board owns the release set), every check and no write; exit 0 with refusals.
+                reviser = ids["Open cache question"]
+                def planned(fixture, *args):
+                    fake = Fake(fixture)
+                    code, output, errors = invoke(["ruling", "release", *args, "--dry-run", "--json"], fake, "lead0001")
+                    if code or fake.writes():
+                        raise ValueError(f"a release dry run writes nothing and exits 0: {code} {errors!r} {fake.writes()}")
+                    return json.loads(output)
+                plan = planned(draft_of, store, reviser)
+                if plan["release"] != [reviser] or plan["drafts"] != [{"id": store, "by": reviser, "rule": None}] or plan["refused"]:
+                    raise ValueError(f"a release dry run must name the whole revision's draft, superseded instead of released: {plan}")
                 partial_of = variant(**{"Open cache question": {"status": "decided", "metadata": {"board.revises_rule": "Rule 2"}, "dependencies": [
-                    {"issue_id": ids["Open cache question"], "depends_on_id": store, "type": "tracks"}]}})
-                _, shown_rows, _ = invoke(["health", "--json", "--items", "decided"], Fake(partial_of), "lead0001")
-                if next(i["revisedBy"] for i in json.loads(shown_rows)["items"]["decided"] if i["id"] == store) != []:
-                    raise ValueError(f"a partial revision must not make its old record a draft in health's revisedBy: {shown_rows}")
+                    {"issue_id": reviser, "depends_on_id": store, "type": "tracks"}]}})
+                plan = planned(partial_of, store, reviser)
+                if plan["release"] != [reviser] or plan["drafts"] != [{"id": store, "by": reviser, "rule": "Rule 2"}]:
+                    raise ValueError(f"a release dry run must name a partial revision's draft, which stays decided, with its rule: {plan}")
+                closing = variant(**{"Open cache question": {"status": "decided", "dependencies": [{"issue_id": reviser, "depends_on_id": store, "type": "tracks"}]},
+                                     "Loose item": {"issue_type": "decision"}})
+                plan = planned(closing, store, "--closes", f"{ids['Loose item']}={store}")
+                if plan["release"] or [row["id"] for row in plan["refused"]] != [store] or "revises it" not in plan["refused"][0]["reason"]:
+                    raise ValueError(f"a release dry run must refuse a draft released without its reviser, with the board's reason: {plan}")
+                plan = planned(closing, reviser, "--closes", f"{ids['Loose item']}={reviser}")
+                if plan["closes"] != {ids["Loose item"]: [reviser]} or plan["refused"] or plan["drafts"] != [{"id": store, "by": reviser, "rule": None}]:
+                    raise ValueError(f"a release dry run must name its closes, and a draft outside the call its reviser supersedes: {plan}")
+                # A failed waiter write leaves the draft revised: the link goes only after the waits, so a rerun still supersedes it.
+                class FailingWait(Fake):
+                    def __call__(self, command, **kwargs):
+                        if command[:2] == ["bd", "batch"] and " blocks" in (kwargs.get("input") or ""):
+                            self.calls.append((command[1:], kwargs.get("input")))
+                            return subprocess.CompletedProcess(command, 1, "", "bd: write failed")
+                        return super().__call__(command, **kwargs)
+                waited_draft = variant(**{"Open cache question": {"status": "decided", "dependencies": [{"issue_id": reviser, "depends_on_id": store, "type": "tracks"}]},
+                                          "Ready task": {"dependencies": [{"issue_id": ids["Ready task"], "depends_on_id": store, "type": "relates-to"}]}})
+                fake = FailingWait(waited_draft)
+                code, _, errors = invoke(["ruling", "release", store, reviser], fake, "lead0001")
+                if not code or any("dep remove" in (stdin or "") for args, stdin in fake.calls if args[0] == "batch") or ["supersede", store, "--with", reviser] in fake.writes() \
+                        or planned(waited_draft, store, reviser)["drafts"] != [{"id": store, "by": reviser, "rule": None}]:
+                    raise ValueError(f"a failed waiter write must leave the draft's revise link for the rerun: {code} {errors!r} {fake.calls}")
                 # A record about to be superseded that another live session holds refuses the release before any write.
                 held_draft = variant(**{"Open cache question": {"status": "decided", "dependencies": [
                     {"issue_id": ids["Open cache question"], "depends_on_id": store, "type": "tracks"}]}, "Store choice": {"assignee": "aaaa1111"}})
@@ -4236,9 +4266,10 @@ def test_board(root: Path, board_env, part: str) -> None:
                 ready = ids["Ready task"]
                 reason = f"Waits on {new} for supersedes {old}; replan against it"
                 batches = [stdin for args, stdin in fake.calls if args[0] == "batch"]
-                if code or [w[:2] for w in fake.writes()] != [["batch", "-m"], ["batch", "-m"], ["comments", "add"], ["update", old], ["supersede", old]] \
-                        or batches != [f"dep remove {new} {old}\n", f"dep add {ready} {new} blocks\n"] \
-                        or fake.writes()[2] != ["comments", "add", ready, reason] \
+                # The waits before the revise link goes: a failed wait leaves the old record revised, so a rerun release still supersedes it.
+                if code or [w[:2] for w in fake.writes()] != [["batch", "-m"], ["comments", "add"], ["batch", "-m"], ["update", old], ["supersede", old]] \
+                        or batches != [f"dep add {ready} {new} blocks\n", f"dep remove {new} {old}\n"] \
+                        or fake.writes()[1] != ["comments", "add", ready, reason] \
                         or f"{ready} waits on {new}" not in output:
                     raise ValueError(f"board ruling supersede must block the old record's open items through board wait: "
                                      f"{fake.calls}\n{output}")
@@ -5105,7 +5136,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 fake = Fake(revising)
                 code, output, _ = invoke(["ruling", "release", new], fake, "lead0001")
                 batches = [stdin for args, stdin in fake.calls if args[0] == "batch"]
-                if code or batches[:1] != [f"dep remove {new} {old}\n"] \
+                if code or batches[-1:] != [f"dep remove {new} {old}\n"] \
                         or ["update", new, "--status", "in_force", "--assignee", "", "--if-assignee", "", "--if-status", "decided", "--json"] not in fake.writes() \
                         or ["supersede", old, "--with", new] not in fake.writes() \
                         or f"superseded {old} by {new}" not in output or "returned from review" in output:
@@ -9448,9 +9479,10 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
 
 
 def engine_verb(call: dict) -> str:
-    """The board verb of a logged call, past its kind group (`ruling record` -> `record`)."""
+    """The board verb of a logged call, past its kind group (`ruling record` -> `record`); a check-only call says so (`release --dry-run`)."""
     args = call["args"]
-    return args[1] if args[0] in ("ruling", "cr") else args[0]
+    verb = args[1] if args[0] in ("ruling", "cr") else args[0]
+    return f"{verb} --dry-run" if "--dry-run" in args else verb
 
 
 def engine_head(call: dict) -> list:
@@ -9520,6 +9552,9 @@ elif args[:1] == ["take"]:  # prints each hold as it changes hands; config "take
         print(f"took {item} from gone0001")
 elif args[:1] == ["show"]:
     # config "items": {id: {status, issue_type, title, assignee, description, dependencies}}; a missing id is an open item
+    if args[1:2] in ([], ["--json"]):  # as the real CLI: show needs an id
+        print("board show: error: the following arguments are required: ids", file=sys.stderr)
+        sys.exit(2)
     fields = [args[i + 1] for i, a in enumerate(args) if a == "--field"] or ["status"]
     items = config.get("items", {})
     rows = {i: {"status": "open", **items.get(i, {})} for i in args[1:args.index("--json")]}
@@ -9550,6 +9585,28 @@ elif args[:1] == ["check-replaces"]:
         sys.exit(1)
     print(json.dumps({"replaces": replaces, "revises": revises[0] if revises else None,
                       "titles": {item: items.get(item, {}).get("title", "") for item in ids}}))
+elif args[:1] == ["release"] and "--dry-run" in args:
+    # The board's plan, from the config: "releasePlan" {"drafts": [{id, by, rule}]} names the drafts a named reviser supersedes; a
+    # decided row of the health config waits on its blockedBy (refused unless named too); a close needs an open question this actor may close.
+    items, plan = config.get("items", {}), config.get("releasePlan", {})
+    closes = [args[at + 1].split("=") for at, arg in enumerate(args) if arg == "--closes"]
+    named = [a for a in args[1:args.index("--closes") if closes else args.index("--dry-run")]]
+    drafts = [row for row in plan.get("drafts", []) if row["by"] in named]
+    waits = {row["id"]: row.get("blockedBy") or [] for row in config["health"].get("items", {}).get("decided", [])}
+    refused = [{"id": i, "reason": f"{i}: waits on " + ", ".join(f"{b} ({items.get(b, {}).get('status', 'open')})" for b in waits[i] if b not in named)}
+               for i in named if i not in [row["id"] for row in drafts] and [b for b in waits.get(i, []) if b not in named]]
+    actor = (os.environ.get("BEADS_ACTOR") or "").split("/")[0]
+    for q, _ in closes:
+        row = {"status": "open", "issue_type": "decision", **items.get(q, {})}
+        if row["status"] == "closed":
+            continue
+        if row["issue_type"] != "decision" or row["status"] != "open":
+            refused.append({"id": q, "reason": f"{q}: {row['status']} {row['issue_type']}, not an open question"})
+        elif row.get("assignee") and row["assignee"].split("/")[0] != actor:
+            refused.append({"id": q, "reason": f"{q}: held by {row['assignee']}; hand it off before closing it"})
+    print(json.dumps({"release": [i for i in named if i not in [row["id"] for row in drafts]], "drafts": drafts,
+                      "closes": {q: recs.split(",") for q, recs in closes if items.get(q, {}).get("status") != "closed"},
+                      "skipped": [q for q, _ in closes if items.get(q, {}).get("status") == "closed"], "refused": refused}))
 elif args[:1] in (["release"], ["supersede"]):
     # release and supersede change statuses in the config, as the board would; "fail" ids exit 1 after the writes
     items = config.setdefault("items", {})
@@ -9559,9 +9616,12 @@ elif args[:1] in (["release"], ["supersede"]):
         print("board: release refused, record text fails bd lint (write the record first)", file=sys.stderr)
         sys.exit(1)
     if args[0] == "release":
-        for i in named:  # config "replacedDrafts": decided records another one of the release revises, superseded by it (r9-q33)
+        for i in named:
             if items.get(i, {}).get("status") == "decided":
-                items[i]["status"] = "closed" if i in config.get("replacedDrafts", []) else "in_force"
+                items[i]["status"] = "in_force"
+        for row in config.get("releasePlan", {}).get("drafts", []):  # the drafts a released reviser supersedes in full (r9-q33); a failing one leaves them
+            if row["by"] in named and row["rule"] is None and row["by"] not in config.get("releaseFail", []):
+                items.setdefault(row["id"], {})["status"] = "closed"
         for q in closes:
             q = q.split("=")[0]
             items.setdefault(q, {})["status"] = "closed"
@@ -12690,7 +12750,7 @@ def test_protocol(root: Path, part: str) -> None:
             # A close board ruling release would refuse is refused here, while the report can change (not after the approval).
             refused("step", stdin={**board_check, "checks": {"fx-r1": {**board_check["checks"]["fx-r1"], "answers": [
                 {"item": "fx-q1", "action": "close"}, {"item": "fx-hq", "action": "close"}]}}, "closes": {"fx-q1": ["fx-r1"], "fx-hq": ["fx-r1"]}},
-                    needle="closes.fx-hq: held by other001", cwd=repo)
+                    needle="fx-hq: held by other001", cwd=repo)
             proto("step", stdin=board_check, cwd=repo)
             refused("step", stdin={"rulings": [{"record": "fx-r1", "ruling": "x", "sure": True}]}, needle="needs why, alternative", cwd=repo)
             refused("step", stdin={"rulings": [{"record": "fx-r1", "ruling": "bundled", "alternative": "split", "fails": "nothing", "evidence": "decide.md", "sure": True}]},
@@ -12781,15 +12841,14 @@ def test_protocol(root: Path, part: str) -> None:
             out = proto("step", stdin={"owners": {"fx-u1": [{"none": {"reason": "no rule"}}]}}, cwd=repo).stdout
             if "- superseded fx-u2 by fx-u1" not in out or "dropped fx-u2" in out or "stays decided" in out:
                 raise ValueError(f"a dropped draft its reviser superseded must close as superseded:\n{out}")
-            # A live revision link (health's revisedBy) makes the revised draft the board's to supersede: it is no part of the submission,
+            # A draft the board's plan supersedes (a live revision link) is the board's to supersede: it is no part of the submission,
             # so Owners asks nothing of it. When the link goes before the release runs, the draft joins it and Owners ask again.
             health_before = json.loads(config.read_text())["health"]
             patch_config(items={**json.loads(config.read_text())["items"],
                                 "fx-v1": {"status": "decided", "issue_type": "decision", "title": "V1", "assignee": "lead0001"},
                                 "fx-v2": {"status": "decided", "issue_type": "decision", "title": "V2", "assignee": "lead0001"}},
-                         health={**health_before, "items": {"decided": [{"id": "fx-v1", "blockedBy": []},
-                                                                        {"id": "fx-v2", "blockedBy": ["fx-v1"], "revisedBy": ["fx-v1"]}]}},
-                         releaseFail=["fx-v1"])
+                         health={**health_before, "items": {"decided": [{"id": "fx-v1", "blockedBy": []}, {"id": "fx-v2", "blockedBy": ["fx-v1"]}]}},
+                         releasePlan={"drafts": [{"id": "fx-v2", "by": "fx-v1", "rule": None}]}, releaseFail=["fx-v1"])
             proto("start", "release", "fx-v1", "fx-v2", cwd=repo)
             proto("pass", "--origin", "press", stdin={"command": "release-round", "args": "fx-v1 fx-v2", "pending": None}, cwd=repo)
             proto("step", stdin={"records": {"fx-v1": "unchanged", "fx-v2": "unchanged"}}, cwd=repo)
@@ -12804,8 +12863,9 @@ def test_protocol(root: Path, part: str) -> None:
             made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
             if made != [["ruling", "release", "fx-v1"]] or shown(cwd=repo)["step"] != "release":
                 raise ValueError(f"a draft a live revision replaces must stay out of the release command: {made}")
+            # the draft's close joins too: fx-hq, handed off meanwhile, is one the board closes
             patch_config(health={**health_before, "items": {"decided": [{"id": "fx-v1", "blockedBy": []}, {"id": "fx-v2", "blockedBy": []}]}},
-                         releaseFail=[])
+                         releasePlan={}, releaseFail=[], items={**json.loads(config.read_text())["items"], "fx-hq": {"status": "open", "issue_type": "decision"}})
             out = proto("step", stdin={}, cwd=repo).stdout
             if shown(cwd=repo)["step"] != "owners" or "Owners did not cover fx-v2" not in out:
                 raise ValueError(f"a record that joined the submission after Owners must go back to Owners: {shown(cwd=repo)['step']}\n{out}")
@@ -12813,6 +12873,38 @@ def test_protocol(root: Path, part: str) -> None:
             if shown(cwd=repo)["round"] is not None:
                 raise ValueError(f"the release must finish once Owners cover the whole submission: {shown(cwd=repo)['step']}")
             patch_config(health=health_before)
+            # nixes-mph93: the board's plan decides. A partial revision's draft stays decided: it leaves for a round with the board's word,
+            # and the reviser releases alone.
+            def planned_release(*ids, owners):
+                proto("start", "release", *ids, cwd=repo)
+                proto("pass", "--origin", "press", stdin={"command": "release-round", "args": " ".join(ids), "pending": None}, cwd=repo)
+                proto("step", stdin={"records": {rid: "unchanged" for rid in ids}}, cwd=repo)
+                proto("step", stdin={"checks": {rid: nones for rid in ids}}, cwd=repo)
+                proto("step", stdin={"rulings": []}, cwd=repo)
+                calls()
+                return proto("step", stdin={"owners": {rid: [{"none": {"reason": "no rule"}}] for rid in owners}}, cwd=repo).stdout
+            patch_config(items={**json.loads(config.read_text())["items"],
+                                "fx-p1": {"status": "decided", "issue_type": "decision", "title": "P1", "assignee": "lead0001"},
+                                "fx-p2": {"status": "decided", "issue_type": "decision", "title": "P2", "assignee": "lead0001"}},
+                         releasePlan={"drafts": [{"id": "fx-p2", "by": "fx-p1", "rule": "Rule 2"}]})
+            out = planned_release("fx-p1", "fx-p2", owners=["fx-p1"])
+            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
+            if made != [["ruling", "release", "fx-p1"]] or "- dropped fx-p2 (fx-p1 revises its rule Rule 2: the release supersedes that rule and leaves the record decided)" not in out \
+                    or shown(cwd=repo)["round"] is not None:
+                raise ValueError(f"a partial revision's draft must leave with the board's word, the reviser releasing alone: {made}\n{out}")
+            # A whole draft whose reviser's release failed (its supersede not written) stays out of the submission on the retry, which reruns
+            # the release until the board has superseded it.
+            patch_config(items={**json.loads(config.read_text())["items"],
+                                "fx-x1": {"status": "decided", "issue_type": "decision", "title": "X1", "assignee": "lead0001"},
+                                "fx-x2": {"status": "decided", "issue_type": "decision", "title": "X2", "assignee": "lead0001"}},
+                         releasePlan={"drafts": [{"id": "fx-x2", "by": "fx-x1", "rule": None}]}, releaseFail=["fx-x1"])
+            planned_release("fx-x1", "fx-x2", owners=["fx-x1"])
+            patch_config(releaseFail=[])
+            out = proto("step", stdin={}, cwd=repo).stdout
+            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
+            if made != [["ruling", "release", "fx-x1"], ["ruling", "release", "fx-x1"]] or "- superseded fx-x2 by fx-x1" not in out or shown(cwd=repo)["round"] is not None:
+                raise ValueError(f"a retry after a failed release must rerun it without the draft and finish once it is superseded: {made}\n{out}")
+            patch_config(releasePlan={})
             # Spreads: the run stops, nothing releases, and the close names the next round on the ids.
             patch_config(items={**json.loads(config.read_text())["items"],
                                 "fx-s1": {"status": "decided", "issue_type": "decision", "title": "S1", "assignee": "lead0001"}})
@@ -12834,7 +12926,7 @@ def test_protocol(root: Path, part: str) -> None:
             proto("start", "release", "fx-s1", "fx-s2", cwd=repo)
             proto("step", stdin={"records": {"fx-s1": "unchanged", "fx-s2": "unchanged"}}, cwd=repo)
             proto("step", stdin={"checks": {"fx-s1": nones, "fx-s2": nones}}, cwd=repo)
-            if {r["id"]: (r["state"], r["reason"]) for r in shown(cwd=repo)["records"]}["fx-s2"] != ("dropped", "waits on fx-open (in_review)"):
+            if {r["id"]: (r["state"], r["reason"]) for r in shown(cwd=repo)["records"]}["fx-s2"] != ("dropped", "board ruling release refuses it: fx-s2: waits on fx-open (in_review)"):
                 raise ValueError(f"a blocked record must leave the set at the board check: {shown(cwd=repo)['records']}")
             proto("abandon", cwd=repo)
             proto("start", "release", "fx-s1", cwd=repo)
@@ -13210,7 +13302,7 @@ def test_protocol(root: Path, part: str) -> None:
             stamped_release("fx-la", "fx-lb", "fx-lc")
             proto("step", stdin={"rulings": [own_ruling("fx-lb", False)]}, cwd=repo)
             states = {r["id"]: (r["state"], r["reason"]) for r in shown(cwd=repo)["records"]}
-            if states != {"fx-la": ("dropped", "waits on fx-lb (decided)"), "fx-lb": ("dropped", "own ruling not sure: fx-lb ruling"),
+            if states != {"fx-la": ("dropped", "board ruling release refuses it: fx-la: waits on fx-lb (decided)"), "fx-lb": ("dropped", "own ruling not sure: fx-lb ruling"),
                           "fx-lc": ("set", None)} or shown(cwd=repo)["step"] != "owners":
                 raise ValueError(f"a record waiting on one an unsure ruling dropped must leave with it: {states}")
             calls()
@@ -13286,7 +13378,7 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"checks": stamped_release_checks, "supersedes": [{"old": "fx-wo", "new": "fx-wn"}]}, cwd=repo)
             proto("step", stdin={"rulings": []}, cwd=repo)
             states = {r["id"]: (r["state"], r["reason"]) for r in shown(cwd=repo)["records"]}
-            if states != {"fx-wa": ("dropped", "waits on fx-wo, which fx-wn replaces in this release"), "fx-wo": ("set", None), "fx-wn": ("set", None)} \
+            if states != {"fx-wa": ("dropped", "board ruling release refuses it: fx-wa: waits on fx-wo (decided)"), "fx-wo": ("set", None), "fx-wn": ("set", None)} \
                     or shown(cwd=repo)["step"] != "owners":
                 raise ValueError(f"a record waiting on one the set replaces must leave for a round: {states}")
             calls()
@@ -15054,19 +15146,20 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"the release closes the settled items by the rule record: {made}\n{out}")
             # r9-q33: a decided draft another record of the set revises is superseded by the board's release, never released: the run finishes.
             patch_config(items={**board_items, "fx-n2": {"status": "decided", "issue_type": "decision", "title": "New store", "assignee": "rules001"},
-                                "fx-d2": {"status": "decided", "issue_type": "decision", "title": "Draft store", "assignee": "rules001"}}, replacedDrafts=["fx-d2"])
+                                "fx-d2": {"status": "decided", "issue_type": "decision", "title": "Draft store", "assignee": "rules001"}},
+                         releasePlan={"drafts": [{"id": "fx-d2", "by": "fx-n2", "rule": None}]})
             proto("start", "release", "fx-n2", "fx-d2", **rules)
             proto("step", stdin={"records": {"fx-n2": "unchanged", "fx-d2": "unchanged"}}, **rules)
             proto("step", stdin={"checks": {"fx-n2": no_hits, "fx-d2": no_hits}}, **rules)
             proto("pass", "--origin", "composer", stdin={"command": "release-round", "args": "", "pending": None}, **rules)
             proto("step", stdin={"rulings": []}, **rules)
             calls()
-            out = proto("step", stdin={"owners": {rid: [{"none": {"reason": "covered"}}] for rid in ("fx-n2", "fx-d2")}}, **rules).stdout
+            out = proto("step", stdin={"owners": {"fx-n2": [{"none": {"reason": "covered"}}]}}, **rules).stdout
             done = [json.loads(row) for row in (state / f"{rules['session']}.protocol" / "history.jsonl").read_text().splitlines() if '"release-done"' in row]
-            if [c["args"] for c in calls() if engine_verb(c) == "release"] != [["ruling", "release", "fx-n2", "fx-d2"]] \
-                    or not done or done[-1]["records"] != ["fx-n2", "fx-d2"] or shown(**rules)["round"] is not None:
+            if [c["args"] for c in calls() if engine_verb(c) == "release"] != [["ruling", "release", "fx-n2"]] \
+                    or not done or done[-1]["records"] != ["fx-n2"] or "- superseded fx-d2 by fx-n2" not in out or shown(**rules)["round"] is not None:
                 raise ValueError(f"a release must finish with a replaced draft superseded, not released:\n{out}\n{shown(**rules)}")
-            patch_config(replacedDrafts=[])
+            patch_config(releasePlan={})
             if "Changed after the user's answer" in recorded:
                 raise ValueError(f"no record carries a changed-after-the-answer mark:\n{recorded}")
             # A deferred rule question releases its settled items as today.

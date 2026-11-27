@@ -429,16 +429,22 @@ session's records`), one run per session, on a board only:
   with no question open. The closing report lists what was released (revised
   records with their change), superseded and closed, what left the set with its
   reason, and every own ruling. One owner computes what the release submits
-  (`release_set.submission`), from the current state, at the board check, Go,
+  (`release_set.settle_submission`), from the current state, at the board check, Go,
   Owner writes and Release, so a resumed release submits what a
-  fresh one would (nixes-rrnyt): the released ids (a record another of the set
-  supersedes in full is never released, nixes-2yhcl: it writes no owner and
-  closes no question), the closes (a close stays only on the records that
-  release), and the blocker check on exactly those ids. A record waiting on an
-  unsettled item the release does not submit leaves for a round, so one waiting
-  on a dropped record leaves too; the released ruling (nixes-hwrj3) applies it to a record waiting on one the set replaces in
-  full: it leaves with the reason "waits on Old, which New replaces in this
-  release", and the supersede moves its wait to the replacement. The state keeps
+  fresh one would (nixes-rrnyt). The board owns the rules (nixes-mph93): the
+  engine asks `board ruling release <ids> --closes … --dry-run --json` for the
+  candidates, leaves out the drafts it supersedes instead (r9-q33: a record
+  another of the set supersedes in full is never released, nixes-2yhcl: it
+  writes no owner and closes no question), and asks again for exactly that
+  submission. A record the board refuses leaves for a round with the board's
+  reason ("board ruling release refuses it: …"), as does a draft it revises one
+  rule of (that rule is superseded, the record stays decided); both plans run
+  again until nothing leaves. So a record waiting on a dropped record leaves
+  too, and, by the released ruling (nixes-hwrj3), one waiting on a record the set
+  replaces in full (the supersede moves its wait to the replacement). A close
+  stays only on the records that release. A close the board refuses fails the
+  board check report; at Release it holds the step, writing nothing. The
+  engine's own supersedes stay its own: their olds leave the candidates. The state keeps
   an early `/release-round` as `stamp` and the go in effect as `go` (the Log
   says `go`); a release saved with the retired Approval or Ask step restarts its
   checks at Re-check, keeping its go or stamp.
@@ -450,11 +456,6 @@ session's records`), one run per session, on a board only:
   scoped pass, whose report can then stop the whole release; on resume the
   Owners rows can list a record the submission later drops, and its entry is
   refused.
-  Board check can refuse a close on a question another session holds even when
-  the release would discard that close (its only answering record is superseded
-  in full); the refusal is recoverable: hand the question off (leaving the
-  close out helps only when the report supplied it; a close Board check
-  prefilled needs the handoff).
 - Owner writes checks each owner: written paths exist (repo paths from the
   board root, absolute and `~` as written; installed files as rendered),
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending

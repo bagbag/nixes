@@ -15,7 +15,7 @@ from .record import refresh_board
 from .release_files import release_files_enter
 from .away import away_guard
 from .release_set import (
-    recheck_accept, recheck_text, release_label, set_record, settle_submission, start_release, stop, submission
+    recheck_accept, recheck_text, release_label, set_record, settle_submission, start_release, stop
 )
 from .release_checks import (
     board_check_accept, board_check_enter, board_check_text, own_rulings_accept, own_rulings_text, scoped_accept,
@@ -129,7 +129,7 @@ def memory_section(name: str) -> str:
 
 
 def owners_text(ctx: Context) -> str:
-    ids = submission(ctx)['ids']
+    ids = ctx.round['submitted']
     return lines(
         words.owners_intro(ctx.round['id'], ctx.board is None),
         lines(memory_section('Durable owners'), memory_section('Closure')) if first_time(ctx, 'owners') else '',
@@ -208,10 +208,13 @@ def release_enter(ctx: Context) -> str | None:
     r = ctx.round
     if ctx.board is None:
         return release_files_enter(ctx)
-    found = settle_submission(ctx)  # from the current state: a resumed release submits what a fresh one would
+    found = settle_submission(ctx)  # from the current state and the board's plan: a resumed release submits what a fresh one would
     ids, closes, fulls = found['ids'], found['closes'], list(found['replaced'])
     if not ids:
         return stop(ctx, words.EMPTY_SET, [])
+    if found['refused']:  # the release would refuse the whole set: nothing is written until it is settled on the board
+        ctx.messages.append(words.board_refusals(found['refused']))
+        return None
     uncovered = [rid for rid in ids if rid not in r['owners']]
     if uncovered:  # the submission grew after Owners checked it: they cover every record that releases
         ctx.messages.append(words.owners_uncovered(uncovered))
@@ -222,7 +225,8 @@ def release_enter(ctx: Context) -> str | None:
         ctx.messages.append(words.stray_records(stray, now))
         return None
     still = [q for q in closes if now[q] != 'closed']
-    if r['retry'] or still or any(now[rid] == 'decided' for rid in ids):
+    drafts = [rid for rid, by in r['drafts'].items() if by in ids]  # the board supersedes them at the release: a failed supersede reruns it
+    if r['retry'] or still or any(now[rid] == 'decided' for rid in ids) or any(now[rid] != 'closed' for rid in drafts):
         argv = ['ruling', 'release', *ids, *(arg for q in still for arg in ('--closes', f"{q}={','.join(closes[q])}"))]
         result = ctx.board.run(*argv)
         r['retry'] = result.returncode != 0
@@ -249,16 +253,14 @@ def release_enter(ctx: Context) -> str | None:
     for rid in ids:
         if after[rid] == 'in_force':
             set_record(ctx, rid)['state'] = 'released'
-        elif after[rid] == 'closed' and now[rid] == 'decided' and not r['retry']:  # a replaced draft: its reviser's release superseded it (r9-q33)
-            set_record(ctx, rid)['state'] = 'replaced'
     for sup in r['supersedes']:
         if sup['partial'] is None and after.get(sup['old']) == 'closed' and f"{sup['old']}>{sup['new']}" not in r['done']:
             r['done'].append(f"{sup['old']}>{sup['new']}")
     for rec in r['set']:
-        if rec['id'] in fulls and rec['state'] in ('set', 'revised', 'dropped') and after.get(rec['id']) == 'closed':  # a dropped draft its reviser superseded is replaced, not still decided
+        if rec['id'] in fulls and rec['state'] in ('set', 'revised', 'dropped') and after.get(rec['id']) == 'closed':  # a draft its reviser superseded (r9-q33), dropped or not, is replaced, not still decided
             rec['state'] = 'replaced'
     r['outcome'] = {'closed': [q for q in closes if after[q] == 'closed'], 'open': [q for q in closes if after[q] != 'closed'], 'by': closes}
-    finished = not r['retry'] and all(after[rid] == 'in_force' or set_record(ctx, rid)['state'] == 'replaced' for rid in ids) and not r['outcome']['open'] \
+    finished = not r['retry'] and all(after[rid] == 'in_force' for rid in ids) and all(after[rid] == 'closed' for rid in drafts) and not r['outcome']['open'] \
         and all(f"{sup['old']}>{sup['new']}" in r['done'] for sup in r['supersedes'])
     if not finished:
         ctx.messages.append(words.RELEASE_UNFINISHED)

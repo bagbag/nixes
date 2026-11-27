@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import copy
 
-from .base import SCOPED_PASSES, ProtocolError, lines
+from .base import SCOPED_PASSES, lines
 from . import schema, words
-from .boards import session_of, statuses
+from .boards import statuses
 from .engine import Context, fail
 from .questions import disclosure_error
 from .told import report_hint
-from .release_set import HIT_CLASSES, apply_changes, drop, in_set, refresh_revisions, revised_drafts, scoped_records, set_rows, settle_submission, stop
+from .release_set import HIT_CLASSES, apply_changes, drop, in_set, scoped_records, set_rows, settle_submission, stop
 
 
 def board_check_enter(ctx: Context) -> str | None:
@@ -115,13 +115,6 @@ def board_check_accept(ctx: Context, report: dict) -> str:
             problems.append(f"closes.{question}: not in the set: {', '.join(x for x in recs if x not in current)}")
         elif [x for x in recs if question not in hit_items(checks, x, 'answers')]:
             problems.append(f"closes.{question}: no `answers` hit of {', '.join(x for x in recs if question not in hit_items(checks, x, 'answers'))}")
-    if not problems and (closes or supersedes):
-        replaced = {sup['old'] for sup in supersedes if sup.get('partial') is None}
-        refresh_revisions(ctx)
-        left = [rid for rid in current if rid not in replaced]
-        out = replaced | set(revised_drafts(r, left))  # the submission's rule: the release carries no close only a replaced record or a draft answered
-        submitted = [question for question, recs in closes.items() if any(rid not in out for rid in recs)]
-        problems += board_targets(ctx, submitted, [sup['old'] for sup in supersedes])
     if problems:
         fail('board check: ' + '; '.join(problems))
     r['checks'] = checks
@@ -135,32 +128,12 @@ def board_check_accept(ctx: Context, report: dict) -> str:
         waiting = sorted(hit_items(checks, rid, 'premise'))
         if waiting:
             drop(ctx, rid, words.premise_waits(waiting))
-    settle_submission(ctx)  # a blocked record leaves before its own rulings are asked; Go, Owners and Release settle it again
+    found = settle_submission(ctx)  # a record the board refuses leaves before its own rulings are asked; Go, Owners and Release settle it again
+    if found['refused']:  # a close the board refuses: the report can still change
+        fail('board check: ' + words.board_refusals(found['refused']))
     if not in_set(ctx):
         return stop(ctx, words.EMPTY_SET, [])
     return 'own-rulings'
-
-
-def board_targets(ctx: Context, closes: list[str], olds: list[str]) -> list[str]:
-    """The answered closes and supersedes must exist, and each close be an open question this session may close: the
-    conditions under which `board ruling release --closes` refuses, checked while the report can still change."""
-    try:
-        found = ctx.board.json('show', *dict.fromkeys([*closes, *olds]), '--json', '--field', 'status', '--field',
-                               'issue_type', '--field', 'assignee')
-    except ProtocolError as error:
-        return [f'closes and supersedes: {error}']
-    me = session_of(ctx.board.actor)
-    problems = []
-    for question in closes:
-        row = found.get(question) or {}
-        if row.get('status') == 'closed':
-            continue  # closed already: the release skips it
-        if row.get('issue_type') != 'decision' or row.get('status') != 'open':
-            problems.append(f"closes.{question}: {row.get('status')} {row.get('issue_type')}, not an open question")
-        elif row.get('assignee') and session_of(row['assignee']) != me:
-            problems.append(f"closes.{question}: held by {row['assignee']}; hand it off first (comment, or ask its "
-                            'session), or leave it out')
-    return problems
 
 
 def session_rulings(ctx: Context) -> dict[str, dict]:
