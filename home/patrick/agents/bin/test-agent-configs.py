@@ -13305,78 +13305,17 @@ def test_protocol(root: Path, part: str) -> None:
             if releases() != [["ruling", "release", "fx-cn"], ["ruling", "supersede", "fx-co", "--with", "fx-cn"]] or shown(cwd=repo)["round"] is not None:
                 raise ValueError("a resumed release sends no close of a record that does not release")
             edit_state(lambda document: document.update(dropReasons={}))
-            # A release saved at the retired Ask step with an unanswered dialog restarts its checks: Re-check, then Own rulings, where
-            # the ruling not sure sends its record to a round; the typed /release-round it had stays the go.
-            fresh("fx-ua", "fx-ub")
-            stamped_release("fx-ua", "fx-ub")
-            proto("step", stdin={"rulings": []}, cwd=repo)
-
-            def unanswered_ask(document):
-                r = document["round"]
-                for key in ("go", "stamp"):
-                    r.pop(key, None)
-                r.update(approval=None, conditional={"origin": "press", "at": "2026-11-20T10:00:00Z"}, step="ask", batch={"marker": "b1"},
-                         rulings=[own_ruling("fx-ua", True), own_ruling("fx-ub", False)],
-                         questions=[{"id": "q9", "kind": "confirm-own-rulings", "status": "ready", "text": "Release 2 records?"}])
-            edit_state(unanswered_ask)
-            view = shown(cwd=repo)
-            if view["step"] != "recheck" or view["questions"] != [] or view["batch"] is not None:
-                raise ValueError(f"a saved release at the Ask step restarts its checks at Re-check: {view['step']}")
-            proto("step", stdin={"records": {"fx-ua": "unchanged", "fx-ub": "unchanged"}}, cwd=repo)
-            proto("step", stdin={"checks": {"fx-ua": nones, "fx-ub": nones}}, cwd=repo)
-            proto("step", stdin={"rulings": [own_ruling("fx-ua", True), own_ruling("fx-ub", False)]}, cwd=repo)
-            if {r["id"]: r["state"] for r in shown(cwd=repo)["records"]} != {"fx-ua": "set", "fx-ub": "dropped"} or shown(cwd=repo)["step"] != "owners":
-                raise ValueError(f"the restarted Own rulings drop the unsure record and the stamp is the go: {shown(cwd=repo)['records']}")
-            calls()
-            proto("step", stdin={"owners": {"fx-ua": [{"none": {"reason": "no rule"}}]}}, cwd=repo)
-            if releases() != [["ruling", "release", "fx-ua"]] or shown(cwd=repo)["round"] is not None:
-                raise ValueError("the resumed release releases only the sure record")
-            edit_state(lambda document: document.update(dropReasons={}))
-            # A release saved before the approval step went (its Approval or Ask step, `approval`/`conditional`) restarts its checks at
-            # Re-check with the go or stamp it had; the dialog question goes.
-            def saved_release(step, stamp, asked):
-                fresh("fx-ma")
-                stamped_release("fx-ma")
-                proto("step", stdin={"rulings": []}, cwd=repo)
-
-                def old(document):
-                    r = document["round"]
-                    for key in ("go", "stamp", "approval", "conditional"):
-                        r.pop(key, None)
-                    r.update(approval=None, conditional={"origin": "press", "at": "2026-11-20T10:00:00Z"} if stamp else None, step=step,
-                             batch={"marker": "b1"} if asked else None,
-                             questions=[{"id": "q9", "kind": "confirm-own-rulings", "status": "ready", "text": "Release 1 record?"}] if asked else [])
-                edit_state(old)
-            def rechecked():
-                proto("step", stdin={"records": {"fx-ma": "unchanged"}}, cwd=repo)
-                proto("step", stdin={"checks": {"fx-ma": nones}}, cwd=repo)
-                proto("step", stdin={"rulings": []}, cwd=repo)
-
-            saved_release("approval", stamp=True, asked=True)
-            view = shown(cwd=repo)
-            if view["step"] != "recheck" or view["questions"] != [] or view["batch"] is not None:
-                raise ValueError(f"a saved release at the Approval step restarts at Re-check: {view}")
-            rechecked()
-            if shown(cwd=repo)["step"] != "owners":
-                raise ValueError("the typed /release-round the saved release had is its go after the checks")
-            proto("step", stdin={"owners": {"fx-ma": [{"none": {"reason": "no rule"}}]}}, cwd=repo)
-            if shown(cwd=repo)["round"] is not None:
-                raise ValueError("the resumed release must run to its close")
-            saved_release("ask", stamp=False, asked=True)
-            rechecked()
-            view = shown(cwd=repo)
-            if view["step"] != "go" or view["questions"] != [] or "Go: ask them" not in proto("show", cwd=repo).stdout:
-                raise ValueError(f"a saved release at the Ask step without a go waits at the Go step after its checks: {view}")
-            proto("pass", "--origin", "press", stdin={"command": "release-round", "args": "", "pending": None}, cwd=repo)
-            if shown(cwd=repo)["step"] != "owners":
-                raise ValueError("a /release-round at the Go step of a resumed release gives the go")
+            # An open release saved before the approval step went (`approval`/`conditional`, or the retired Approval or Ask step) is
+            # refused with the way out; `protocol abandon` still works and a fresh release starts.
+            fresh("fx-ua")
+            stamped_release("fx-ua")
+            edit_state(lambda document: document["round"].update(approval=None, conditional=None, step="ask"))
+            for command in (("show",), ("step",)):
+                refused(*command, stdin={} if command == ("step",) else None, needle="an open release from before nixes-2ue4j: `protocol abandon`", cwd=repo)
             proto("abandon", cwd=repo)
-            engine_store = sys.modules[f"{engine_module.__name__}.store"]
-            answered_dialog = {"protocol": "release", "step": "ask", "questions": [{"kind": "confirm-own-rulings", "status": "answered", "answer": "Release",
-                                                                                      "origin": "dialog", "quote": "Release"}], "batch": None}
-            engine_store.migrate_release(answered_dialog)
-            if answered_dialog["step"] != "recheck" or answered_dialog["go"]["how"] != "dialog question" or answered_dialog["go"]["origin"] != "dialog":
-                raise ValueError(f"an answered Release dialog stays the go the person gave: {answered_dialog}")
+            if shown(cwd=repo)["round"] is not None:
+                raise ValueError("abandon must close a refused old release")
+            edit_state(lambda document: document.update(dropReasons={}))
             configure()
 
 

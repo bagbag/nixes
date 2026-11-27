@@ -96,12 +96,8 @@ def write_atomic(path: Path, text: str) -> None:
 
 
 def released_line(go: dict) -> str:
-    """`2026-11-11, user in chat: "/release-round".`, from the go the person gave; a go a saved release took from the dialog
-    question (store.migrate_release) keeps its words."""
+    """`2026-11-11, user in chat: "/release-round".`, from the go the person gave."""
     date = go['at'][:10]
-    if go.get('how') == 'dialog question':
-        where = 'in chat' if go['origin'] == 'chat' else 'in the question dialog'
-        return f"{date}, user {where}: \"{(go.get('quote') or '').strip() or 'Release'}\"."
     if go['origin'] == 'model-reported':
         return f"{date}, user in chat: \"{go['quote']}\" (model-reported)."
     if go['origin'] == 'press':

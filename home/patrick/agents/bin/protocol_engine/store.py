@@ -35,7 +35,7 @@ class Store:
             fcntl.flock(handle, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
             yield
 
-    def load(self) -> dict:
+    def load(self, abandoning: bool = False) -> dict:
         try:
             state = json.loads((self.dir / 'state.json').read_text(encoding='utf-8'))
         except FileNotFoundError:
@@ -45,7 +45,8 @@ class Store:
             raise ProtocolError(f'unreadable protocol state {self.dir / "state.json"}: {error}') from None
         if state.get('version') != VERSION:
             raise ProtocolError(f"protocol state version {state.get('version')} is not {VERSION}: {self.dir}")
-        migrate_release(state.get('round'))
+        if not abandoning:  # the way out of an old release
+            refuse_old_release(state.get('round'))
         return state
 
     def save(self, state: dict) -> None:
@@ -69,23 +70,13 @@ class Store:
             self.pending = []
 
 
-def migrate_release(r: dict | None) -> None:
-    """An open release saved before the approval step went (nixes-2ue4j): `approval` and `conditional` are `go` and `stamp`. One
-    at the retired Approval or Ask step restarts its checks at Re-check (nixes-rrnyt): an old dialog may hide a ruling not sure,
-    and its checks ran on a set the engine no longer computes that way. It keeps the go the person gave (an answered Release
-    dialog) or the typed /release-round (the stamp, which no longer lapses), and the scoped passes it ran."""
-    if not r or r.get('protocol') != 'release':
-        return
-    for old, new in (('approval', 'go'), ('conditional', 'stamp')):
-        if old in r:
-            r[new] = r.pop(old)
-    if r.get('step') not in ('approval', 'ask'):
-        return
-    asked = next((q for q in r.get('questions') or [] if q.get('kind') == 'confirm-own-rulings'), None)
-    if asked and asked.get('status') == 'answered' and asked.get('answer') == 'Release' and not r.get('go'):
-        r['go'] = {'origin': asked.get('origin'), 'how': 'dialog question', 'quote': asked.get('quote'), 'at': utcnow()}
-    r['questions'] = [q for q in r.get('questions') or [] if q.get('kind') != 'confirm-own-rulings']
-    r.update(step='recheck', batch=None, pending=None, checks={}, supersedes=[], closes={}, rulings=None)
+def refuse_old_release(r: dict | None) -> None:
+    """An open release saved before the approval step went (nixes-2ue4j) has `approval`/`conditional` and the retired Approval or
+    Ask step: its checks ran on a set the engine no longer computes, so it is abandoned and started again."""
+    if r and r.get('protocol') == 'release' and r.get('step') != 'closed' \
+            and ('approval' in r or 'conditional' in r or r.get('step') in ('approval', 'ask')):
+        raise ProtocolError('an open release from before nixes-2ue4j: `protocol abandon`, then start the release again '
+                            '(the records stay decided; nothing is lost)')
 
 
 def new_round(**fields) -> dict:

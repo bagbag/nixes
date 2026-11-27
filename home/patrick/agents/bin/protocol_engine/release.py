@@ -208,7 +208,7 @@ def release_enter(ctx: Context) -> str | None:
     r = ctx.round
     if ctx.board is None:
         return release_files_enter(ctx)
-    found = settle_submission(ctx)  # from the current state: a resumed or migrated release submits what a fresh one would
+    found = settle_submission(ctx)  # from the current state: a resumed release submits what a fresh one would
     ids, closes, fulls = found['ids'], found['closes'], list(found['replaced'])
     if not ids:
         return stop(ctx, words.EMPTY_SET, [])

@@ -430,7 +430,7 @@ session's records`), one run per session, on a board only:
   records with their change), superseded and closed, what left the set with its
   reason, and every own ruling. One owner computes what the release submits
   (`release_set.submission`), from the current state, at the board check, Go,
-  Owner writes and Release, so a resumed or migrated release submits what a
+  Owner writes and Release, so a resumed release submits what a
   fresh one would (nixes-rrnyt): the released ids (a record another of the set
   supersedes in full is never released, nixes-2yhcl: it writes no owner and
   closes no question), the closes (a close stays only on the records that
