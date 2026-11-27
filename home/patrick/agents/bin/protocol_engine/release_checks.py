@@ -9,7 +9,7 @@ from .boards import session_of, statuses
 from .engine import Context, fail
 from .questions import disclosure_error
 from .told import report_hint
-from .release_set import HIT_CLASSES, apply_changes, drop, in_set, scoped_records, set_rows, settle_submission, stop
+from .release_set import HIT_CLASSES, apply_changes, drop, in_set, refresh_revisions, revised_drafts, scoped_records, set_rows, settle_submission, stop
 
 
 def board_check_enter(ctx: Context) -> str | None:
@@ -117,7 +117,10 @@ def board_check_accept(ctx: Context, report: dict) -> str:
             problems.append(f"closes.{question}: no `answers` hit of {', '.join(x for x in recs if question not in hit_items(checks, x, 'answers'))}")
     if not problems and (closes or supersedes):
         replaced = {sup['old'] for sup in supersedes if sup.get('partial') is None}
-        submitted = [question for question, recs in closes.items() if any(rid not in replaced for rid in recs)]  # the release carries no close only a replaced record answered
+        refresh_revisions(ctx)
+        left = [rid for rid in current if rid not in replaced]
+        out = replaced | set(revised_drafts(r, left))  # the submission's rule: the release carries no close only a replaced record or a draft answered
+        submitted = [question for question, recs in closes.items() if any(rid not in out for rid in recs)]
         problems += board_targets(ctx, submitted, [sup['old'] for sup in supersedes])
     if problems:
         fail('board check: ' + '; '.join(problems))

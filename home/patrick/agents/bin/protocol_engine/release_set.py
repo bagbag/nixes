@@ -32,6 +32,20 @@ def in_set(ctx: Context) -> list[str]:
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised')]
 
 
+def revised_drafts(r: dict, ids: list[str]) -> dict[str, str]:
+    """The decided records among `ids` that another of them revises as a whole (`revisedBy`), with the reviser: the board
+    supersedes them at the release and never releases them."""
+    revisers = r.get('revisedBy') or {}
+    return {rid: next(b for b in revisers[rid] if b in ids) for rid in ids if any(b in ids for b in revisers.get(rid, []))}
+
+
+def refresh_revisions(ctx: Context) -> list[dict]:
+    """Reads the board's decided rows into `round['revisedBy']`; returns the rows."""
+    rows = view_rows(ctx.board.json('health', '--json', '--items', 'decided'), 'decided')
+    ctx.round['revisedBy'] = {item['id']: item['revisedBy'] for item in rows if item.get('revisedBy')}
+    return rows
+
+
 def submission(ctx: Context) -> dict:
     """What the release submits, from the current state: the one owner Owners, Go and the release command read (nixes-rrnyt).
     `ids`: the carried and released records but those another of the set supersedes in full, which never release (nixes-2yhcl);
@@ -42,8 +56,7 @@ def submission(ctx: Context) -> dict:
     r = ctx.round
     replaced = {sup['old']: sup['new'] for sup in r['supersedes'] if sup['partial'] is None}
     ids = [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'released') and rec['id'] not in replaced]
-    revisers = r.get('revisedBy') or {}
-    drafts = {rid: next(b for b in revisers[rid] if b in ids) for rid in ids if any(b in ids for b in revisers.get(rid, []))}
+    drafts = revised_drafts(r, ids)
     ids = [rid for rid in ids if rid not in drafts]
     replaced |= drafts
     closes = {q: kept for q, recs in r['closes'].items() if (kept := [rid for rid in recs if rid in ids])}
@@ -59,9 +72,7 @@ def settle_submission(ctx: Context) -> dict:
     decided record a draft its reviser replaces."""
     blocked = None
     if ctx.board is not None:
-        rows = view_rows(ctx.board.json('health', '--json', '--items', 'decided'), 'decided')
-        blocked = {item['id']: item.get('blockedBy') or [] for item in rows}
-        ctx.round['revisedBy'] = {item['id']: item['revisedBy'] for item in rows if item.get('revisedBy')}
+        blocked = {item['id']: item.get('blockedBy') or [] for item in refresh_revisions(ctx)}
     while True:
         found = submission(ctx)
         carried = [rid for rid in in_set(ctx) if rid in found['ids']]

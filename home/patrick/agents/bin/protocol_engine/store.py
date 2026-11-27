@@ -76,7 +76,7 @@ def refuse_old_release(r: dict | None) -> None:
     if r and r.get('protocol') == 'release' and r.get('step') != 'closed' \
             and ('approval' in r or 'conditional' in r or r.get('step') in ('approval', 'ask')):
         raise ProtocolError('an open release from before nixes-2ue4j: `protocol abandon`, then start the release again '
-                            '(the records stay decided; nothing is lost)')
+                            '(the records stay decided; ones it already put in force stay in force, and its pending closes or supersedes are finished by hand)')
 
 
 def new_round(**fields) -> dict:

@@ -306,7 +306,7 @@ ID_WORD = re.compile(r'^[A-Za-z][\w]*-[\w.]+$')
 
 
 def named_ids(text: str | None) -> list[str]:
-    parts = (word.rstrip(',') for word in str(text or '').split())  # `fx-a, fx-b` names two ids
+    parts = (word for word in re.split(r'[,\s]+', str(text or '')) if word)  # `fx-a, fx-b` and `fx-a,fx-b` name two ids
     return list(itertools.takewhile(ID_WORD.match, parts))
 
 

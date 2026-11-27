@@ -4136,6 +4136,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                 _, shown_rows, _ = invoke(["health", "--json", "--items", "decided"], Fake(draft_of), "lead0001")
                 if next(i["revisedBy"] for i in json.loads(shown_rows)["items"]["decided"] if i["id"] == store) != [ids["Open cache question"]]:
                     raise ValueError(f"health's decided rows must name the live revisers of a draft (the release engine reads them): {shown_rows}")
+                partial_of = variant(**{"Open cache question": {"status": "decided", "metadata": {"board.revises_rule": "Rule 2"}, "dependencies": [
+                    {"issue_id": ids["Open cache question"], "depends_on_id": store, "type": "tracks"}]}})
+                _, shown_rows, _ = invoke(["health", "--json", "--items", "decided"], Fake(partial_of), "lead0001")
+                if next(i["revisedBy"] for i in json.loads(shown_rows)["items"]["decided"] if i["id"] == store) != []:
+                    raise ValueError(f"a partial revision must not make its old record a draft in health's revisedBy: {shown_rows}")
                 # A record about to be superseded that another live session holds refuses the release before any write.
                 held_draft = variant(**{"Open cache question": {"status": "decided", "dependencies": [
                     {"issue_id": ids["Open cache question"], "depends_on_id": store, "type": "tracks"}]}, "Store choice": {"assignee": "aaaa1111"}})
@@ -9550,6 +9555,9 @@ elif args[:1] in (["release"], ["supersede"]):
     items = config.setdefault("items", {})
     closes = [args[at + 1] for at, arg in enumerate(args) if arg == "--closes"]
     named = args[1:args.index("--closes")] if closes else args[1:]
+    if args[0] == "release" and set(named) & set(config.get("releaseRefuse", [])):  # a refusal before any write (the record text fails bd lint)
+        print("board: release refused, record text fails bd lint (write the record first)", file=sys.stderr)
+        sys.exit(1)
     if args[0] == "release":
         for i in named:  # config "replacedDrafts": decided records another one of the release revises, superseded by it (r9-q33)
             if items.get(i, {}).get("status") == "decided":
@@ -12713,7 +12721,7 @@ def test_protocol(root: Path, part: str) -> None:
                     needle=".scratch/rule.md is ignored by git (e.g. .scratch): write the rule into a tracked or trackable owner", cwd=repo)
             # The release: board ruling release runs with the answered closes and exits 1: the supersede (which would also fail) is
             # not run while its replacement stays out of force, and the step stays and reruns only what remains.
-            patch_config(releaseFail=["fx-r1"], supersedeFail=["fx-old"])
+            patch_config(releaseRefuse=["fx-r1"], supersedeFail=["fx-old"])
             calls()
             out = proto("step", stdin={"owners": {"fx-r1": [{"written": {"path": "docs/x.md", "anchor": anchor}},
                                                             {"written": {"path": "docs/x.md", "anchor": "explicit-one"}},
@@ -12723,15 +12731,14 @@ def test_protocol(root: Path, part: str) -> None:
                     or shown(cwd=repo)["step"] != "release" or "exited 1" not in out or "reruns only what remains" not in out \
                     or "board ruling release fx-r1 closing fx-q1: exit 1" not in out.splitlines()[0]:
                 raise ValueError(f"protocol release must report a partial failure and stay: {made}\n{out}")
-            patch_config(releaseFail=[], supersedeFail=[])
+            patch_config(releaseRefuse=[], supersedeFail=[])
             out = proto("step", stdin={}, cwd=repo).stdout
             made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
-            if made != [["ruling", "release", "fx-r1"], ["ruling", "supersede", "fx-old", "--with", "fx-r1", "--partial", "Rule 2"]] \
+            if made != [["ruling", "release", "fx-r1", "--closes", "fx-q1=fx-r1"], ["ruling", "supersede", "fx-old", "--with", "fx-r1", "--partial", "Rule 2"]] \
                     or not re.match(r"r\d+ release · the session's records · .*superseded fx-old by fx-r1 · released fx-r1", out) \
                     or "- released fx-r1: R1" not in out or "- closed fx-q1: answered by released fx-r1" not in out \
                     or "- superseded fx-old by fx-r1 (rule: Rule 2)" not in out or "- dropped fx-r2" not in out \
-                    or shown(cwd=repo)["round"] is not None \
-                    or "board ruling release" in out.splitlines()[0]:
+                    or shown(cwd=repo)["round"] is not None:
                 raise ValueError(f"protocol release rerun: {made}\n{out}")
             if "fresh false" not in proto("next", cwd=repo).stdout:
                 raise ValueError("`protocol next` prints the proposal's format, which the release's close text leaves to it")
@@ -12743,7 +12750,7 @@ def test_protocol(root: Path, part: str) -> None:
             patch_config(items={**json.loads(config.read_text())["items"],
                                 "fx-t1": {"status": "decided", "issue_type": "decision", "title": "T1", "assignee": "lead0001"},
                                 "fx-t2": {"status": "decided", "issue_type": "decision", "title": "T2", "assignee": "lead0001"}},
-                         releaseFail=["fx-t1"])
+                         releaseRefuse=["fx-t1"])
             proto("start", "release", "fx-t1", "fx-t2", cwd=repo)
             proto("pass", "--origin", "press", stdin={"command": "release-round", "args": "fx-t1 fx-t2", "pending": None}, cwd=repo)
             proto("step", stdin={"records": {"fx-t1": "unchanged", "fx-t2": "unchanged"}}, cwd=repo)
@@ -12755,7 +12762,7 @@ def test_protocol(root: Path, part: str) -> None:
             made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
             if made != [["ruling", "release", "fx-t1"]] or shown(cwd=repo)["step"] != "release":  # the failed release runs no supersede
                 raise ValueError(f"a record superseded by another of the set must not be released, nor superseded before its replacement is: {made}")
-            patch_config(releaseFail=[])
+            patch_config(releaseRefuse=[])
             proto("step", stdin={}, cwd=repo)
             made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
             if made != [["ruling", "release", "fx-t1"], ["ruling", "supersede", "fx-t2", "--with", "fx-t1"]] or shown(cwd=repo)["round"] is not None:
@@ -12786,7 +12793,9 @@ def test_protocol(root: Path, part: str) -> None:
             proto("start", "release", "fx-v1", "fx-v2", cwd=repo)
             proto("pass", "--origin", "press", stdin={"command": "release-round", "args": "fx-v1 fx-v2", "pending": None}, cwd=repo)
             proto("step", stdin={"records": {"fx-v1": "unchanged", "fx-v2": "unchanged"}}, cwd=repo)
-            proto("step", stdin={"checks": {"fx-v1": nones, "fx-v2": nones}, "supersedes": [], "closes": {}}, cwd=repo)
+            # a close only the draft answers is no close of the submission: fx-hq (held by another session) asks no handoff
+            proto("step", stdin={"checks": {"fx-v1": nones, "fx-v2": {**nones, "answers": [{"item": "fx-hq", "action": "close"}]}},
+                                 "supersedes": [], "closes": {"fx-hq": ["fx-v2"]}}, cwd=repo)
             proto("step", stdin={"rulings": []}, cwd=repo)
             refused("step", stdin={"owners": {"fx-v1": [{"none": {"reason": "no rule"}}], "fx-v2": [{"none": {"reason": "no rule"}}]}},
                     needle="fx-v2 is not in the set", cwd=repo)
@@ -13800,6 +13809,8 @@ def test_protocol(root: Path, part: str) -> None:
                     needle="is open on fx-c1", **codex_repo)
             if shown(**codex_repo)["step"] != "go":
                 raise ValueError("a Codex go naming comma-separated ids beyond the release must leave the release at Go")
+            refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "/release-round fx-other,fx-c1"},
+                    needle="is open on fx-c1", **codex_repo)
             proto("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "/release-round fx-c1"}, **codex_repo)
             result = json.loads(proto("show", "--json", **codex_repo).stdout)
             if result["step"] != "owners":
