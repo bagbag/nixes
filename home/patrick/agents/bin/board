@@ -58,6 +58,7 @@ COMMENT_LIMIT = 1000  # characters a comment a session writes may hold (refused 
 FIELD_RULE = ('Fields hold the current state; cite rulings and items by id; history stays in agents board bd history; long material goes in a linked doc; '
               'open decisions (options, paths, trade-offs, planning) are questions (agents board create --type decision ... --holds), not prose; '
               'a go to continue ("start it now?") is no decision and stays a plain ask.')  # the one text field export, create --help and the limit refusal print
+FIELD_LIMIT_TEXT = f"a work item's field holds up to {FIELD_LIMIT} characters (a decision's record is exempt)"
 WORKER_KINDS = ('implement', 'review')  # kinds workers take; an agent's pulls narrow them
 ROWS = 50  # rows per view section unless --limit (0: all)
 READ_BUDGET = 35_000  # characters per command output; Codex cuts a call's output above ~40,000 from the middle
@@ -3345,7 +3346,7 @@ def field_export(board: Board, args) -> int:
             folder.base[name] = field_digest(text)
             print(folder.path(name))
         folder.save()
-    print(f'fields: {FIELD_RULE} (limit {FIELD_LIMIT} characters per field)', file=sys.stderr)
+    print(f'fields: {FIELD_RULE} ({FIELD_LIMIT_TEXT})', file=sys.stderr)
     return 0
 
 
@@ -6000,7 +6001,7 @@ def reject(board: Board, args) -> int:
     cr = cr_arg(board, args.id, 'reject')
     if why := table_refusal(board, cr, 'cr reject'):
         raise why
-    refuse_long_comment(f'board cr reject: {args.reason}')
+    refuse_long_comment(f'board cr reject: {actor}: {args.reason}')
     if open_items := board.cr_items(args.id):
         ids = ' '.join(item['id'] for item in open_items)
         raise refuse('status.items-closed', f'{args.id}: items still open: {ids}; no open item stays under a closed change request: '
@@ -7568,7 +7569,7 @@ def wait_one(board: Board, item_id: str, blocker: str, reason: str | None, actor
                 [(a, b, kind) for a, b, kind in edges if kind == 'relates-to'], actor=actor)
     # The for goes in a comment: an append to a field would rewrite it and lose a concurrent edit.
     if reason and wait_comment(blocker, reason) not in [c.get('text') for c in issue.get('comments') or []]:  # a repeat adds no second line
-        comment(item_id, wait_comment(blocker, reason))
+        comment(item_id, wait_comment(blocker, reason), session_text=False)  # the reason's size was checked by the entry
     result = wait_sentence(item_id, blocker, reason)
     if own:
         move(issue, 'unclaim', board=board, actor=actor)
@@ -7599,7 +7600,7 @@ def wait_command(board: Board, args) -> int:
     if args.target not in board.by_id and not args.target.startswith('external:'):  # an external reference meets its own rule (edge_rules)
         raise bad_input(f'unknown target {args.target}')
     if args.for_:
-        refuse_long_comment(wait_comment(args.target, args.for_))
+        refuse_long_comment(args.for_)  # the reason alone, as the graph's waits count it
     return 1 if wait_items(board, args.ids, args.target, args.for_, actor) else 0
 
 
@@ -7820,6 +7821,8 @@ def revise(board: Board, args) -> int:
     holds = waits['item'][0]
     if refusal := replaceable_refusal(board, args.old):
         raise refusal
+    if args.partial:  # release writes this comment after moving records in force: refuse it now (the new id is as long as the old one's)
+        refuse_long_comment(partial_text(args.partial, args.old))
     old = board.by_id[args.old]
     labels = args.label if args.label \
         else [label for label in old.get('labels') or [] if label.startswith('topic:')]
@@ -9160,7 +9163,7 @@ def run_command(argv: list[str]) -> int:
     sub.add_argument('person')
     sub.add_argument('ids', nargs='+', type=board_id)
     sub = add('create', 'create items: the flags describe one item, or --graph <plan.json> a whole plan (nodes, edges); prints the ids', create_command)
-    sub.epilog = f'{FIELD_RULE} (a field holds up to {FIELD_LIMIT} characters)\n{sub.epilog}'
+    sub.epilog = f'{FIELD_RULE} ({FIELD_LIMIT_TEXT})\n{sub.epilog}'
     sub.add_argument('positional_title', nargs='?', metavar='TITLE', help='the title (or --title)')
     sub.add_argument('--graph', metavar='PLAN', help="a bd graph plan: {nodes: [{key, title, type, description, design, acceptance_criteria, priority, labels, "
                       "no_commit, look, view, parent_key|parent_id, deps: [{target, type}], …}], edges: [{from_key|from_id, to_key, type}]}; prints 'key id' lines")

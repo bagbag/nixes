@@ -2938,7 +2938,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     if paths != [folder / "fx-fld" / "notes.md"] or paths[0].read_text(encoding="utf-8") != "state 1\n" or list(base) != ["notes"]:
                         raise ValueError(f"board field export --field: {paths} {base}")
                     _, _, rule = field(["export", "fx-fld", "--field", "notes"], fake)
-                    if board.FIELD_RULE not in rule:
+                    if board.FIELD_RULE not in rule or board.FIELD_LIMIT_TEXT not in rule or "decision" not in board.FIELD_LIMIT_TEXT:
                         raise ValueError(f"board field export must print the field rule: {rule!r}")
                     paths = exported(["fx-fld", "fx-fl2"], fake)  # every field, the empty ones too; one hidden base file per item folder
                     names = sorted(path.relative_to(folder).as_posix() for path in paths)
@@ -3026,6 +3026,18 @@ def test_board(root: Path, board_env, part: str) -> None:
                     code, _, errors = field(["apply", "fx-fld"], fake)
                     if code != 2 or "over the 2500 limit" not in errors or fake.writes() or not Path(folder, "fx-fld", "notes.md").exists():
                         raise ValueError(f"board field apply must keep the field size limit and keep the file: {code} {errors!r} {fake.writes()}")
+                    # an over-limit field edited through apply: shrinking and a path-only edit pass, growing does not
+                    for old, new, passes in (("x" * 3000, "x" * 2900, True), ("see src/a/b.py " + "x" * 2600, "see src/c/d.py " + "x" * 2600, True),
+                                             ("x" * 3000, "x" * 3001, False)):
+                        field(["discard", "fx-fld"], Fake(held))
+                        held[0]["notes"] = old
+                        fake = Fake(held)
+                        exported(["fx-fld", "--field", "notes"], fake)
+                        Path(folder, "fx-fld", "notes.md").write_text(new, encoding="utf-8")
+                        code, _, errors = field(["apply", "fx-fld"], fake)
+                        if passes != (code == 0 and bool(fake.writes())):
+                            raise ValueError(f"board field apply over-limit edit {len(old)} -> {len(new)}: {code} {errors!r} {fake.writes()}")
+                        field(["discard", "fx-fld"], Fake(held))
                     field(["discard", "fx-fld"], Fake(held))
                     for args, word in ((["export", "fx-fld", "--field", "title"], "unknown field"), (["export", "fx-nope"], "unknown fx-nope"),
                                        (["apply", "fx-fld"], "no export of"), (["apply", "fx-fld", "--field", "notes"], "no export of notes")):
@@ -3731,6 +3743,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                     if code != 1 or fake.writes() or "comment is" not in errors:
                         raise ValueError(f"board {argv[0]} took a comment over the limit: {code} {fake.writes()} {errors}")
 
+                # board wait counts the session's reason alone, as a plan's waits_on does: a reason at the limit is accepted.
+                fake = Fake(fixture)
+                code, _, errors = invoke(["wait", ready, "--on", ids["Open cache question"], "--for", "w" * board.COMMENT_LIMIT], fake, "lead0001")
+                if code != 0 or not any(w[:2] == ["comments", "add"] for w in fake.writes()):
+                    raise ValueError(f"board wait must accept a reason of {board.COMMENT_LIMIT} characters, as a plan's waits_on does: {code} {errors} {fake.writes()}")
                 crowded = fixture + [{**next(i for i in fixture if i["title"] == "Held task"), "id": f"fx-extra{n}"}
                                      for n in range(60)]
                 _, capped, _ = invoke(["position"], Fake(crowded))
@@ -4673,6 +4690,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                                     "metadata": {"board.revises_rule": "Rule 2"}, "labels": ["topic:store"],
                                     "deps": [{"target": ids["Released ruling"], "type": "tracks"}]}:
                     raise ValueError(f"board ruling revise: {fake.writes()} {fake.graphs}\n{output}{errors}")
+                fake = Fake(topical)  # release writes the partial supersede's comment later: a rule too long for it is refused here, before any write
+                code, _, errors = invoke(["ruling", "revise", ids["Released ruling"], "--title", "t", "--body-file", "p.md",
+                                          "--partial", "R" * board.COMMENT_LIMIT, "--holds", "none"], fake, "lead0001")
+                if code != 1 or "comment is" not in errors or fake.writes() or fake.graphs:
+                    raise ValueError(f"board ruling revise --partial must refuse a rule its supersede comment cannot hold: {code} {errors} {fake.writes()}")
                 fake = Fake(topical)
                 invoke(["ruling", "revise", ids["Released ruling"], "--title", "t", "--body-file", "p.md", "-p", "1",
                         "-l", "topic:a,topic:b", "--holds", "none"], fake, "lead0001")
@@ -6061,6 +6083,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, _, errors = invoke(["cr", "reject", "rejl", "r" * 1001], fake, "lead0001")
                         if code != 1 or fake.writes() or "comment is" not in errors:
                             raise ValueError(f"board cr reject must refuse a reason over the limit before any write: {code} {errors} {fake.writes()}")
+                        # The limit counts the comment reject writes: "board cr reject: <actor>: <reason>", 1000 characters at the cutoff.
+                        cut = board.COMMENT_LIMIT - len("board cr reject: lead0001: ")
+                        for size, passes in ((cut, True), (cut + 1, False)):
+                            fake = Fake(stacked)
+                            code, _, errors = invoke(["cr", "reject", "rejl", "r" * size], fake, "lead0001")
+                            if (code == 0) != passes or (not passes and fake.writes()):
+                                raise ValueError(f"board cr reject must count its written comment, {size}-character reason: {code} {errors} {fake.writes()}")
                         # An open item under a closed CR is no shape of the model: reject refuses and names the two ways out.
                         fake = Fake([cr_issue("rej2", "passed", look="before"), cr_item("rej2.i", "rej2", "open")])
                         code, _, errors = invoke(["cr", "reject", "rej2", "the approach cannot work"], fake, "lead0001")
