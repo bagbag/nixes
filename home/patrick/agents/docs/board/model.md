@@ -372,6 +372,7 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `ruling revise` | label | decision | labels.form, queue.route |
 | `ruling revise` | partial | decision | meta.revises-rule |
 | `ruling release` | any | decision | status.{row, release-holds, release}, supersedes.{ruling-only, row, hold}, blocks.{waiter, cycle}, assignee.row, actor.none |
+| `ruling release` | partial | decision | comments.size |
 | `ruling supersede` | any | decision | supersedes.{ruling-only, row, who, hold}, blocks.{target, waiter, cycle}, tracks.one-revision, meta.revises-rule, actor.none |
 | `ruling supersede` | partial | decision | supersedes.{ruling-only, who, hold}, comments.size |
 | `setup` | any | any | config.owner, db.owner |

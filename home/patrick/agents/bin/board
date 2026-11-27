@@ -7821,8 +7821,6 @@ def revise(board: Board, args) -> int:
     holds = waits['item'][0]
     if refusal := replaceable_refusal(board, args.old):
         raise refusal
-    if args.partial:  # release writes this comment after moving records in force: refuse it now (the new id is as long as the old one's)
-        refuse_long_comment(partial_text(args.partial, args.old))
     old = board.by_id[args.old]
     labels = args.label if args.label \
         else [label for label in old.get('labels') or [] if label.startswith('topic:')]
@@ -7863,6 +7861,9 @@ def release(board: Board, args) -> int:
                     problems.append(refusal)
                 elif gone_hold(board, board.by_id.get(old, {'id': old}), actor):
                     taking.append(old)
+    for issue in rulings:  # the supersede comment of a partial revision, with the real new id, before any record comes into force (comments.size)
+        if issue['id'] not in drafts and isinstance(issue.get('metadata'), dict) and (rule := issue['metadata'].get(REVISES_RULE)) and board.revises(issue['id']):
+            refuse_long_comment(partial_text(rule, issue['id']))
     closes, found = answered_refusals(board, args.closes, actor)
     problems += found
     for question, records in closes:

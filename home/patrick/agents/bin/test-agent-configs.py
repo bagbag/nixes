@@ -4067,6 +4067,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or any(in_force_peer in line and "blocks" in line for _, stdin in fake.calls for line in (stdin or "").splitlines()) \
                         or "does not wait" in errors or f"{in_force_peer} waits on" in output:
                     raise ValueError(f"a release's supersede must not make an in-force ruling wait on the new one: {code} {errors!r} {fake.calls}\n{output}")
+                # A partial revision whose supersede comment, with the real new id, is over the limit writes nothing: refused before the status moves.
+                long_rule = "R" * board.COMMENT_LIMIT
+                fake = Fake(variant(**{"Store choice": {"dependencies": [{"issue_id": store, "depends_on_id": old_store, "type": "tracks"}],
+                                                        "metadata": {"board.revises_rule": long_rule}}}))
+                code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
+                if code == 0 or "comment is" not in errors or fake.writes():
+                    raise ValueError(f"board ruling release must refuse a partial rule its supersede comment cannot hold, before any write: {code} {errors} {fake.writes()}")
                 # --closes: answered questions close after the release in dependency order, forced only past rulings of
                 # this release and questions closed before them here (the gjfh4 case); another open blocker leaves one open.
                 cache, spike, loose, ready = ids["Open cache question"], ids["Spike perf"], ids["Loose item"], ids["Ready task"]
@@ -4690,11 +4697,6 @@ def test_board(root: Path, board_env, part: str) -> None:
                                     "metadata": {"board.revises_rule": "Rule 2"}, "labels": ["topic:store"],
                                     "deps": [{"target": ids["Released ruling"], "type": "tracks"}]}:
                     raise ValueError(f"board ruling revise: {fake.writes()} {fake.graphs}\n{output}{errors}")
-                fake = Fake(topical)  # release writes the partial supersede's comment later: a rule too long for it is refused here, before any write
-                code, _, errors = invoke(["ruling", "revise", ids["Released ruling"], "--title", "t", "--body-file", "p.md",
-                                          "--partial", "R" * board.COMMENT_LIMIT, "--holds", "none"], fake, "lead0001")
-                if code != 1 or "comment is" not in errors or fake.writes() or fake.graphs:
-                    raise ValueError(f"board ruling revise --partial must refuse a rule its supersede comment cannot hold: {code} {errors} {fake.writes()}")
                 fake = Fake(topical)
                 invoke(["ruling", "revise", ids["Released ruling"], "--title", "t", "--body-file", "p.md", "-p", "1",
                         "-l", "topic:a,topic:b", "--holds", "none"], fake, "lead0001")
@@ -16102,7 +16104,9 @@ def test_board_rules(root: Path) -> None:
         ("handover", "any"): refused(["handover", "r-held", long_text], "characters", issues=W(**items_closed)),
         ("cr request-review", "any"): None,
         ("cr reject", "any"): refused(["cr", "reject", "r-cr", long_text], "characters", actor=None),
-        ("ruling supersede", "partial"): refused(["ruling", "supersede", "r-rule", "--with", "r-rule2", "--partial", long_text], "characters", actor=solo)}
+        ("ruling supersede", "partial"): refused(["ruling", "supersede", "r-rule", "--with", "r-rule2", "--partial", long_text], "characters", actor=solo),
+        ("ruling release", "partial"): refused(RELEASE, "characters", writes=[], actor=lead,
+                                               issues=revises(("r-dec", "r-rule"), r_dec={"metadata": {"board.revises_rule": long_text}}))}
     long_comment[("wait", "same-cr")] = refused(["wait", "r-crd-item", "--on", "r-crd-item2", "--for", long_text], "characters", issues=W(r_crd={"status": "open"}), actor=solo)
     add("comments.size", long_comment)
     add("comments.owner", {("comment", "any"): wrote(["comment", "r-t", "-m", "tests green"], lambda w, f: ["comments", "add", "r-t", "tests green"] in w, actor=None)})
