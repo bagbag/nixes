@@ -63,9 +63,9 @@ def settle_submission(ctx: Context) -> dict:
     explicit = {sup['old']: sup['new'] for sup in r['supersedes'] if sup['partial'] is None}
     while True:
         ids = candidates(ctx)
-        if ctx.board is None or not [rid for rid in in_set(ctx) if rid in ids]:
+        if ctx.board is None or not [rid for rid in in_set(ctx) if rid in ids]:  # a resumed release whose records are in force: the saved drafts still count
             r['submitted'] = ids
-            return {'ids': ids, 'closes': closes_of(ctx, ids), 'replaced': explicit, 'refused': []}
+            return {'ids': ids, 'closes': closes_of(ctx, ids), 'replaced': {**r['drafts'], **explicit}, 'refused': []}
         whole = board_plan(ctx, ids, closes_of(ctx, ids))
         drafts = {row['id']: row for row in whole['drafts']}
         submitted = [rid for rid in ids if rid not in drafts]

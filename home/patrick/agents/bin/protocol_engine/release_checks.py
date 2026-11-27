@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 
-from .base import SCOPED_PASSES, lines
+from .base import SCOPED_PASSES, ProtocolError, lines
 from . import schema, words
 from .boards import statuses
 from .engine import Context, fail
@@ -115,6 +115,11 @@ def board_check_accept(ctx: Context, report: dict) -> str:
             problems.append(f"closes.{question}: not in the set: {', '.join(x for x in recs if x not in current)}")
         elif [x for x in recs if question not in hit_items(checks, x, 'answers')]:
             problems.append(f"closes.{question}: no `answers` hit of {', '.join(x for x in recs if question not in hit_items(checks, x, 'answers'))}")
+    if not problems and supersedes:  # the engine's own supersedes run after the release: a target the board does not know fails here, before any write
+        try:
+            statuses(ctx, [sup['old'] for sup in supersedes])
+        except ProtocolError as error:
+            problems.append(f'supersedes: {error}')
     if problems:
         fail('board check: ' + '; '.join(problems))
     r['checks'] = checks

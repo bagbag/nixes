@@ -9555,6 +9555,9 @@ elif args[:1] == ["show"]:
     if args[1:2] in ([], ["--json"]):  # as the real CLI: show needs an id
         print("board show: error: the following arguments are required: ids", file=sys.stderr)
         sys.exit(2)
+    if unknown := [i for i in args[1:args.index("--json")] if i in config.get("unknown", [])]:  # config "unknown": ids the board does not know
+        print(f"board: unknown {unknown[0]}", file=sys.stderr)
+        sys.exit(1)
     fields = [args[i + 1] for i, a in enumerate(args) if a == "--field"] or ["status"]
     items = config.get("items", {})
     rows = {i: {"status": "open", **items.get(i, {})} for i in args[1:args.index("--json")]}
@@ -12904,6 +12907,29 @@ def test_protocol(root: Path, part: str) -> None:
             made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
             if made != [["ruling", "release", "fx-x1"], ["ruling", "release", "fx-x1"]] or "- superseded fx-x2 by fx-x1" not in out or shown(cwd=repo)["round"] is not None:
                 raise ValueError(f"a retry after a failed release must rerun it without the draft and finish once it is superseded: {made}\n{out}")
+            # An explicit supersede of a record the board does not know (a mistyped id) is refused at Board check, before any write.
+            patch_config(items={**json.loads(config.read_text())["items"],
+                                "fx-z1": {"status": "decided", "issue_type": "decision", "title": "Z1", "assignee": "lead0001"}}, unknown=["fx-typo"])
+            proto("start", "release", "fx-z1", cwd=repo)
+            proto("step", stdin={"records": {"fx-z1": "unchanged"}}, cwd=repo)
+            calls()
+            refused("step", stdin={"checks": {"fx-z1": {**nones, "revises": [{"item": "fx-typo", "action": "supersede"}]}},
+                                   "supersedes": [{"old": "fx-typo", "new": "fx-z1"}]}, needle="unknown fx-typo", cwd=repo)
+            if [c for c in calls() if engine_verb(c) in ("release", "supersede", "record")] or shown(cwd=repo)["step"] != "board-check":
+                raise ValueError("a supersede of an unknown record must be refused at Board check, before any write")
+            proto("abandon", cwd=repo)
+            patch_config(unknown=[], items={**json.loads(config.read_text())["items"], "fx-z1": {"status": "closed"}})  # abandoned: settled, so no later count holds it
+            # The same draft outside the round (only the reviser named): the retry finds it in the status read and finishes.
+            patch_config(items={**json.loads(config.read_text())["items"],
+                                "fx-y1": {"status": "decided", "issue_type": "decision", "title": "Y1", "assignee": "lead0001"},
+                                "fx-y2": {"status": "decided", "issue_type": "decision", "title": "Y2", "assignee": "lead0001"}},
+                         releasePlan={"drafts": [{"id": "fx-y2", "by": "fx-y1", "rule": None}]}, releaseFail=["fx-y1"])
+            planned_release("fx-y1", owners=["fx-y1"])
+            patch_config(releaseFail=[])
+            out = proto("step", stdin={}, cwd=repo).stdout
+            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
+            if made != [["ruling", "release", "fx-y1"], ["ruling", "release", "fx-y1"]] or shown(cwd=repo)["round"] is not None:
+                raise ValueError(f"a retry must rerun the release for a draft outside the round and finish: {made}\n{out}")
             patch_config(releasePlan={})
             # Spreads: the run stops, nothing releases, and the close names the next round on the ids.
             patch_config(items={**json.loads(config.read_text())["items"],
