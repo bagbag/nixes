@@ -6270,6 +6270,9 @@ def test_board(root: Path, board_env, part: str) -> None:
                         prune_refused("pr7", [cr_issue("pr7", "closed"), cr_item("pr7.i", "pr7", "closed")], "no recorded outcome", wt_o, tip_o)
                         prune_refused("pr7", [cr_issue("pr7", "closed", outcome="landed")], "outcome landed", wt_o, tip_o)
 
+                        _, tip_k, wt_k = make_cr("pr13", "pr13.txt", "p\n")
+                        prune_refused("pr13", dropped_rows("pr13"), "target branch", wt_k, tip_k, patches=(patch.object(board, "target_branch", lambda b, m: "cr/pr13"),))
+
                         # The branch in use by a worktree at another path refuses, as git branch -D does.
                         _, tip_v, wt_v = make_cr("pr8", "pr8.txt", "p\n")
                         moved = Path(repo_root, "elsewhere-pr8")

@@ -6233,6 +6233,8 @@ def prune(board: Board, args) -> int:
     main = main_root()
     wt, branch = cr_worktree(main, args.id), cr_branch(args.id)
     ref = f'refs/heads/{branch}'
+    if branch == target_branch(board, main):
+        raise refuse('status.prune', f'{args.id}: {branch} is the board target branch; pruning it would delete where changes land')
     entries = worktrees_listing(main)
     entry = next((each for each in entries if Path(each['worktree']).resolve() == wt.resolve()), None)
     if elsewhere := [each['worktree'] for each in entries if each is not entry and each.get('branch') == ref]:
