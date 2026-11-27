@@ -336,6 +336,12 @@ describe('Open', () => {
     await ui.unmount()
   })
 
+  test('Walk through is absent for a session that does not decide', async ($, on) => {
+    const { ui } = await queued($, on, [cr({ id: 'p-res', title: 'Remove X', view: 'result' })], repo(), { sessions: [{ session: SESSION, role: 'agent', actor: 'a1', pulls: [], holds: 0, workers: null, state: 'active' }], role: { session: SESSION, role: 'agent', actor: 'a1', tool: 'claude' } })
+    expect(await ui.find({ key: 'cr-walk-p-res' })).toBeUndefined()
+    await ui.unmount()
+  })
+
   const IN_VIEW = { opened: sha(2), edited: false, files: [] }
   const shownOpen = async (ui: any, id: string) => { await ui.press({ key: `cr-${id}-show` }) }
 

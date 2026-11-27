@@ -17,12 +17,13 @@ review folder is User review (accept.md).
 
 1. **Read** as review protocol step 2
    (`$HOME/.agents/skills/role/protocols/review.md`) without its claim: the
-   CR with its items and acceptance, brief, released rulings and their owners,
-   the author's evidence comments and any Return findings (`agents board show
-   <cr> --comments --full`). Take the diff by the CR's `view`:
-   `code`, the full diff on a first look, else the row's delta since the user's
-   last look and its incoming commits (the range-diff when a refresh changed
-   the CR meanwhile); `result`, the outcome; a design CR, the doc diff. Widen
+   CR with its fields, links and items (`agents board show <cr> --full`), its
+   acceptance, brief, released rulings and their owners, the author's evidence
+   comments and any Return findings (`agents board show <cr> --comments
+   --full`). Take the diff by the CR's `view`: `code`, the full diff unless the
+   user already walked through an earlier tip (the empty range `review open`
+   records at Open is no look), else the row's delta since that look and its
+   incoming commits (the range-diff when a refresh changed the CR meanwhile); `result`, the outcome; a design CR, the doc diff. Widen
    where the change meets the rest. Check the named evidence under
    [Evidence and gates](../shared/acceptance.md#evidence-and-gates)
    (`$HOME/.agents/skills/shared/acceptance.md`); for a
@@ -63,12 +64,21 @@ review folder is User review (accept.md).
    findings and follow-up items, or reject it. On any other status, route each
    confirmed finding by kind and end with the recommendation and the status:
    - a defect in scope: an open item in the CR, filed by you whether a worker
-     holds the CR or not;
+     holds the CR or not; on a closed (landed) CR the board refuses items
+     under it, so file a new item or CR;
    - a user decision: a question round on the CR;
    - out-of-scope work: a new board item.
 
-   A small finding (you can write its exact result) on a `passed` or unheld CR
-   you fix yourself: claim it, commit on `cr/<id>`, gate by stakes; the user
-   sees the fix in the delta before Accept. On a CR a worker holds, file an
-   item instead.
+   A small finding (you can write its exact result) you fix yourself on a
+   `passed` or unheld CR with no user review folder open (`agents board show
+   <cr>` says; `cr edits` would record your commit as the user's):
+   - Claim it (`agents board claim <cr>`; it refuses a blocked, deferred or
+     other-held CR: file an item then), commit on `cr/<id>`, gate by stakes, and
+     release the hold (`agents board unclaim <cr>`) so the CR returns to its
+     queue; the user sees the fix in the delta before Accept.
+   - In Accept's walkthrough you already hold the CR: commit, and keep the hold
+     for the Accept steps.
+   - On a CR a worker holds, or while the review folder is open, file an item
+     instead; the fix follows the user's Accept or Return.
+
    Output: the accept protocol's, or the status and the routed findings.

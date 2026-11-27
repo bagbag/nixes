@@ -16,6 +16,8 @@ Entry: [decide.md](decide.md#accept) Accept, or the cr-review skill's Decide for
    [cr-review skill](../../cr-review/SKILL.md)
    (`$HOME/.agents/skills/cr-review/SKILL.md`), its steps 1 to 4 on the tip and base
    of step 2 (the claim and the evidence are steps 1 and 2 here).
+   Its step 5 small-fix route applies here with the claim held; a landed CR's
+   defect goes to a new item or CR.
    Output: the walkthrough; for a design, the round's answers.
 4. **Land or return.**
    - **Accept:** `agents board cr land <cr> --tip <tip> --base <base>` with the pair

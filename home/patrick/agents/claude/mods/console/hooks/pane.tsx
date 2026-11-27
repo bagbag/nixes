@@ -678,9 +678,10 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
         const landing = canAcceptCr(cr)
         const updating = canUpdateCr(cr, isRoundRole, pulls)
         const review = accepting && !!cr.acceptance?.noAgentReviewReason
+        const walking = accepting && (role?.role === 'lead' || role?.role === 'solo')  // /cr-review runs in a deciding session only
         return {
-          accepting, opening, landing, review, updating,
-          width: buttonsWidth([...(accepting ? [CR_BUTTONS.walk, ...(opening ? [CR_BUTTONS.open] : []), ...(landing ? [CR_BUTTONS.accept] : []), ...(review ? [CR_BUTTONS.review] : []), CR_BUTTONS.return] : []), ...(updating ? [CR_BUTTONS.update] : [])]),
+          accepting, opening, landing, review, updating, walking,
+          width: buttonsWidth([...(accepting ? [...(walking ? [CR_BUTTONS.walk] : []), ...(opening ? [CR_BUTTONS.open] : []), ...(landing ? [CR_BUTTONS.accept] : []), ...(review ? [CR_BUTTONS.review] : []), CR_BUTTONS.return] : []), ...(updating ? [CR_BUTTONS.update] : [])]),
           openHint: `Opens ${shown(cr.id)} for your review in its worktree: its change as Outgoing Changes, your edits as Changes`,
         }
       }
@@ -724,7 +725,7 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
             const rightWidth = rest.reduce((sum, one) => sum + one.text.length, 0) + PART_GAP * Math.max(0, rest.length - 1)
             const actions = [
               ...(buttons.accepting ? [
-                act(crPressKey('walk', cr.id), CR_BUTTONS.walk, () => pressWalkCr($, cr), 'Sends the walk-through request', 'suggestion'),
+                ...(buttons.walking ? [act(crPressKey('walk', cr.id), CR_BUTTONS.walk, () => pressWalkCr($, cr), 'Sends the walk-through request', 'suggestion')] : []),
                 ...(buttons.opening ? [act(crPressKey('open', cr.id), CR_BUTTONS.open, () => pressOpenCr($, cr), buttons.openHint, 'suggestion')] : []),
                 ...(buttons.landing ? [act(crPressKey('accept', cr.id), CR_BUTTONS.accept, () => pressAcceptCr($, cr), 'Sends the accept request; your session lands it', 'success', true)] : []),
                 ...(buttons.review ? [act(crPressKey('review', cr.id), CR_BUTTONS.review, () => pressRequestReviewCr($, cr), 'Requests agent review of the uncovered delta', 'suggestion')] : []),
