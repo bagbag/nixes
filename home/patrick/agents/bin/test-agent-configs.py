@@ -6473,12 +6473,15 @@ def test_board(root: Path, board_env, part: str) -> None:
                             board_obj.settings["checks"] = base_open
                             # bd calls: a burst of cores + n concurrent calls runs at most BD_SLOTS at once; one call waits for nothing.
                             in_bd, top = [0], [0]
+                            full = threading.Event()  # the cap's worth of calls is inside: they are released together
 
                             def slow_bd(argv, **kwargs):
                                 with lock:
                                     in_bd[0] += 1
                                     top[0] = max(top[0], in_bd[0])
-                                time.sleep(0.2)
+                                    if in_bd[0] == 3:
+                                        full.set()
+                                full.wait(30)
                                 with lock:
                                     in_bd[0] -= 1
                                 return subprocess.CompletedProcess(argv, 0, "[]", "")
@@ -15716,8 +15719,9 @@ def test_board_test_pool(root: Path, board_env) -> None:
     waiting = None
     try:
         holder.stdout.readline()  # the pool is full before the waiter starts
-        waiting = subprocess.Popen([*entry, "true"], env=env, stderr=subprocess.DEVNULL)
-        time.sleep(1)  # a short window: it must still be waiting after it
+        waiting = subprocess.Popen([*entry, "true"], env=env, stderr=subprocess.PIPE, text=True)
+        if "waiting for" not in waiting.stderr.readline():  # it reached admission and found the pool full
+            raise ValueError("board slot must say it waits while the pool is full")
         if waiting.poll() is not None:
             raise ValueError("board slot must wait while the pool is full")
         holder.kill()
