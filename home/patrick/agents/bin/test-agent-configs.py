@@ -3993,7 +3993,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     raise ValueError(f"board console counts: health's, with the agents' steps as position counts what a claim gives each pull: {console_counts}")
                 if [c["id"] for c in crs_view] != ["fx-ovo.c2"] \
                         or set(crs_view[0]) != {"id", "title", "status", "stage", "holder", "look", "view", "base", "branch", "worktree", "tip",
-                                                "baseTip", "check", "parent", "children", "baseSha", "problems", "review", "acceptance", "after",
+                                                "baseTip", "check", "parent", "children", "baseSha", "problems", "review", "open", "acceptance", "after",
                                                 "unblocks", "unblocksDirect", "shares", "milestone", "priority", "ownPriority", "raisedBy"}:
                     raise ValueError(f"board console crs: {crs_view}")
                 # The console's stub contract (tests/board-console-contract.ts) declares the CR row it reads: every key it declares must exist.
@@ -6009,6 +6009,15 @@ def test_board(root: Path, board_env, part: str) -> None:
                         if code or at_main() != tip or Path(repo_root, "c.txt").read_text() != "c\n" or wt.exists() or git("branch", "--list", "cr/land1") \
                                 or not any(w[:2] == ["close", "land1"] for w in fake.writes()) or "landed land1 on main" not in output:
                             raise ValueError(f"board cr land must fast-forward main, close the CR and remove its worktree and branch: {code} {errors} {fake.writes()}")
+                        # Uncommitted changes in the worktree of a CR not open for review (a look's edits) are not in its tip: landing refuses, closing nothing.
+                        issues, tip, wt = make_cr("landdirty", "ld.txt", "d\n")
+                        Path(wt, "look.txt").write_text("an edit made in a look\n", encoding="utf-8")
+                        old = at_main()
+                        fake = Fake(issues)
+                        code, output, errors = invoke(["cr", "land", "landdirty", "--tip", tip[:8], "--base", old], fake, "lead0001")
+                        if code != 1 or "uncommitted changes" not in errors or "look.txt" not in errors or at_main() != old or any(w[0] == "close" for w in fake.writes()) or not Path(wt, "look.txt").exists():
+                            raise ValueError(f"board cr land must refuse a worktree whose uncommitted changes the tip does not hold: {code} {errors} {fake.writes()}")
+                        Path(wt, "look.txt").unlink()
                         # A reason accepted at handover lands whatever the length of the comment the board composes from it (no write refused after the landing).
                         issues, tip, wt = make_cr("landlong", "ll.txt", "l\n")
                         issues[0]["metadata"].update(no_agent_review_reason="r" * 975, user_seen_tip=tip, user_seen_base_tip=at_main())
@@ -6351,10 +6360,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                         y_issues, y_tip, y_wt = make_cr("ly2", "ly2.txt", "y\n", base="lx2")
                         y_issues[0].update(status="passed")
                         y_issues[0]["metadata"].update(look="after", check_base_tip="f" * 40, review_tip=y_tip, review_base_tip=x_tip)
+                        git("config", "branch.cr/ly2.remote", "board")  # opened as a look: its upstream is its parent's branch on the board's remote
+                        git("config", "branch.cr/ly2.merge", "refs/heads/cr/lx2")
                         fake = Fake([*x_issues, *y_issues])
                         code, output, errors = invoke(["cr", "land", "lx2", "--tip", x_tip[:8], "--base", at_main()], fake, "lead0001")
                         if code or at_main() != x_tip or any(w[:2] == ["close", "ly2"] for w in fake.writes()) or "left as refresh work" not in output:
                             raise ValueError(f"a look-after CR with a stale check must be left as refresh work: {code} {errors}\n{output}")
+                        if config_of("branch.cr/ly2.merge") != "refs/heads/main":
+                            raise ValueError(f"a child opened with its parent's branch as upstream must track the target once the parent lands: {config_of('branch.cr/ly2.merge')}")
                         # ...and its refresh finishes the landing: look after needs no Accept once the check is current and the review covers it.
                         x_issues[0].update(status="closed")  # the landing above, which the fake only records
                         fake = Fake([*x_issues, *y_issues])
@@ -7780,18 +7793,37 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, output, errors = invoke(["review", "open", "ed1"], fake, "aaaa1111")
                         if code != 1 or "only a lead or solo" not in errors or fake.writes():
                             raise ValueError(f"board review open must refuse an agent session: {code} {output} {errors}")
-                        for why, rows in (("a CR in work", [{**issues[0], "status": "open", "assignee": "aaaa1111", "metadata": {**issues[0].get("metadata", {}), "hold": "work"}}, issues[1]]),
-                                          ("a CR in agent review", [{**issues[0], "status": "in_review"}, issues[1]]),
-                                          ("a CR held by an agent session", [{**issues[0], "assignee": "aaaa1111"}, issues[1]])):
+                        unopened = {**issues[0], "metadata": {k: v for k, v in issues[0]["metadata"].items() if k not in ("opened_tip", "user_seen_tip", "user_seen_base_tip")}}
+                        git("config", "--remove-section", "branch.cr/ed1")  # a look sets the upstream afresh
+                        for why, rows in (("a CR in work", [{**unopened, "status": "open", "assignee": "aaaa1111", "metadata": {**unopened["metadata"], "hold": "work"}}, issues[1]]),
+                                          ("a CR in agent review", [{**unopened, "status": "in_review"}, issues[1]]),
+                                          ("a CR held by an agent session", [{**unopened, "assignee": "aaaa1111"}, issues[1]])):
                             fake = Fake(rows)
                             code, output, errors = invoke(["review", "open", "ed1"], fake, "lead0001")
-                            if code or output.strip() != str(wt) or fake.writes() or Path(wt, "e.txt").read_text() != "edited\n" or attached(wt) != "refs/heads/cr/ed1":
-                                raise ValueError(f"board review open must open {why} as a look, recording nothing: {code} {output} {errors} {fake.writes()}")
+                            if code or output.strip() != str(wt) or fake.writes() or Path(wt, "e.txt").read_text() != "edited\n" or attached(wt) != "refs/heads/cr/ed1" \
+                                    or config_of("branch.cr/ed1.merge") != "refs/heads/main":
+                                raise ValueError(f"board review open must open {why} as a look, recording nothing, its upstream the base: {code} {output} {errors} {fake.writes()}")
+                        # After a look, the agents' next step is still offered: the queue lists the CR in agent review for review.
+                        fake = Fake([{**unopened, "status": "in_review"}, issues[1]])
+                        invoke(["review", "open", "ed1"], fake, "lead0001")
+                        _, queued_text, _ = invoke(["queue"], Fake([{**unopened, "status": "in_review"}, issues[1]]), "lead0001")
+                        if fake.writes():
+                            raise ValueError(f"a look writes nothing: {fake.writes()}")
+                        if not re.search(r"^review: 1\n  ed1 ", queued_text, re.M):
+                            raise ValueError(f"a look must leave a CR in agent review offered for review: {queued_text}")
+                        # A passed look-after CR waits for its parent, not for the user's Accept: Open is a look, and the console says so.
+                        after_rows = [*issues, {**issues_st[0], "metadata": {**issues_st[0]["metadata"], "look": "after"}}, issues_st[1]]
+                        fake = Fake(after_rows)
+                        code, output, errors = invoke(["review", "open", "ed1st"], fake, "lead0001")
+                        opens = {c["id"]: c["open"] for c in json.loads(invoke(["console"], Fake(after_rows), "lead0001")[1])["crs"]}
+                        if code or output.strip() != str(wt_st) or fake.writes() or opens != {"ed1": "review", "ed1st": "look"}:
+                            raise ValueError(f"a passed look-after CR must open as a look, recording nothing: {code} {errors} {fake.writes()} {opens}")
                         git("worktree", "move", str(wt), str(wt) + ".away")
-                        fake = Fake([{**issues[0], "status": "open", "assignee": "aaaa1111"}, issues[1]])
+                        fake = Fake([{**unopened, "status": "open", "assignee": "aaaa1111"}, issues[1]])
                         code, output, errors = invoke(["review", "open", "ed1"], fake, "lead0001")
+                        opens = {c["id"]: c["open"] for c in json.loads(invoke(["console"], Fake([{**unopened, "status": "open", "assignee": "aaaa1111"}, issues[1]]), "lead0001")[1])["crs"]}
                         git("worktree", "move", str(wt) + ".away", str(wt))
-                        if code != 1 or "git diff main...cr/ed1" not in errors or fake.writes() or output.strip():
+                        if code != 1 or f"git diff {unopened['metadata']['base_sha'][:12]} cr/ed1" not in errors or fake.writes() or output.strip() or opens != {"ed1": None}:
                             raise ValueError(f"a look at a CR without its worktree must refuse naming the diff: {code} {output} {errors}")
                         # Not yet open: a rebase, uncommitted changes, a worktree off its branch, a remote named board that is not the board's.
                         issues_s, tip_s, wt_s = make_cr("ed1s", "e.txt", "e\n")

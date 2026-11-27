@@ -674,16 +674,16 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
       const queue = capped('crs', crRows(view.crs), CR_ROWS_SHOWN)
       const buttonsOf = (cr: ConsoleCr) => {
         const accepting = isCrAccepting(cr)
-        const opening = cr.view === 'code' && (accepting || cr.worktree !== null)  // in work: a look at its worktree
+        const opening = cr.view === 'code' && cr.open !== null
         const landing = canAcceptCr(cr)
         const updating = canUpdateCr(cr, isRoundRole, pulls)
         const review = accepting && !!cr.acceptance?.noAgentReviewReason
         const walking = accepting && (role?.role === 'lead' || role?.role === 'solo')  // /cr-review runs in a deciding session only
         return {
           accepting, opening, landing, review, updating, walking,
-          width: buttonsWidth([...(accepting ? [...(walking ? [CR_BUTTONS.walk] : []), ...(opening ? [CR_BUTTONS.open] : []), ...(landing ? [CR_BUTTONS.accept] : []), ...(review ? [CR_BUTTONS.review] : []), CR_BUTTONS.return] : opening ? [CR_BUTTONS.open] : []), ...(updating ? [CR_BUTTONS.update] : [])]),
-          openHint: accepting ? `Opens ${shown(cr.id)} for your review in its worktree: its change as Outgoing Changes, your edits as Changes`
-            : `Opens ${shown(cr.id)}'s worktree to look at while in work: nothing is recorded, edits there are the agent's work`,
+          width: buttonsWidth([...(accepting && walking ? [CR_BUTTONS.walk] : []), ...(opening ? [CR_BUTTONS.open] : []), ...(accepting ? [...(landing ? [CR_BUTTONS.accept] : []), ...(review ? [CR_BUTTONS.review] : []), CR_BUTTONS.return] : []), ...(updating ? [CR_BUTTONS.update] : [])]),
+          openHint: cr.open === 'review' ? `Opens ${shown(cr.id)} for your review in its worktree: its change as Outgoing Changes, your edits as Changes`
+            : `Opens ${shown(cr.id)}'s worktree as a look (it is not waiting for your Accept): nothing is recorded, edits there are the agent's work`,
         }
       }
       const crIdWidth = idWidth(queue.shown.map(one => one.cr.id))
@@ -725,13 +725,13 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
             ]
             const rightWidth = rest.reduce((sum, one) => sum + one.text.length, 0) + PART_GAP * Math.max(0, rest.length - 1)
             const actions = [
+              ...(buttons.accepting && buttons.walking ? [act(crPressKey('walk', cr.id), CR_BUTTONS.walk, () => pressWalkCr($, cr), 'Sends the walk-through request', 'suggestion')] : []),
+              ...(buttons.opening ? [act(crPressKey('open', cr.id), CR_BUTTONS.open, () => pressOpenCr($, cr), buttons.openHint, 'suggestion')] : []),
               ...(buttons.accepting ? [
-                ...(buttons.walking ? [act(crPressKey('walk', cr.id), CR_BUTTONS.walk, () => pressWalkCr($, cr), 'Sends the walk-through request', 'suggestion')] : []),
-                ...(buttons.opening ? [act(crPressKey('open', cr.id), CR_BUTTONS.open, () => pressOpenCr($, cr), buttons.openHint, 'suggestion')] : []),
                 ...(buttons.landing ? [act(crPressKey('accept', cr.id), CR_BUTTONS.accept, () => pressAcceptCr($, cr), 'Sends the accept request; your session lands it', 'success', true)] : []),
                 ...(buttons.review ? [act(crPressKey('review', cr.id), CR_BUTTONS.review, () => pressRequestReviewCr($, cr), 'Requests agent review of the uncovered delta', 'suggestion')] : []),
                 act(crPressKey('return', cr.id), CR_BUTTONS.return, () => pressReturnCr($, cr), 'Puts the return request in your prompt, ready for your changes', undefined, true),
-              ] : buttons.opening ? [act(crPressKey('open', cr.id), CR_BUTTONS.open, () => pressOpenCr($, cr), buttons.openHint, 'suggestion')] : []),
+              ] : []),
               ...(buttons.updating ? [act(crPressKey('update', cr.id), CR_BUTTONS.update, () => pressUpdateCr($, cr, isRoundRole), isRoundRole ? 'Sends the update request: your session dispatches the refresh' : 'Sends the refresh request: rebase, checks and the range-diff', 'suggestion')] : []),
             ]
             // line two: the milestone shrinks first, down to MILESTONE_MIN; what still does not fit wraps to a next line

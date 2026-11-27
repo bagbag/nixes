@@ -436,7 +436,7 @@ function parseCr(value: unknown): ConsoleCr {
     },
     parent: nullableText(raw.parent), children: list(raw.children).map(text).filter(id => id !== ''),
     unblocks: count(raw.unblocks), unblocksDirect: count(raw.unblocksDirect), shares: count(raw.shares), milestone: nullableText(raw.milestone),
-    after: nullableText(raw.after),
+    after: nullableText(raw.after), open: oneOf(raw.open, ['review', 'look']),
     priority: typeof raw.priority === 'number' ? raw.priority : 9, ownPriority: typeof raw.ownPriority === 'number' ? raw.ownPriority : 9,
     raisedBy: raw.raisedBy === null || raw.raisedBy === undefined || text(record(raw.raisedBy).id) === '' ? null : { id: text(record(raw.raisedBy).id), isItem: record(raw.raisedBy).isItem === true },
     problems: list(raw.problems).map(parseProblem).filter(one => one.kind !== ''), review: parseReview(raw.review),

@@ -5493,6 +5493,7 @@ def cr_json(board: Board, cr: dict, children: dict[str, list[str]], refresh_id: 
             'children': children.get(cr['id'], []), 'baseSha': m.get('base_sha') or None,
             'problems': cr_problems(board, cr, info, refresh_id),  # the console's marks and its Update button (next.action refresh)
             'review': review_of(board, cr),  # open for the user's review: {opened, edited, files}, else null
+            'open': open_kind(board, cr),  # what Open does: review, look, or null (nothing to open)
             'acceptance': acceptance,
             'after': after_base(board, cr),
             'unblocks': impact.solo, 'unblocksDirect': impact.breadth, 'shares': impact.shared,
@@ -5805,7 +5806,8 @@ def finish_landing(board: Board, cr: dict, tip: str, name: str, main: Path) -> l
     for other in live_crs(board):
         if meta(other).get('base') == cid:
             put_meta(other, base=name)
-            if opened_tip(other):  # open for review on a branch whose upstream was this one's
+            tracking = [git(main, 'config', '--get', f"branch.{cr_branch(other['id'])}.{key}", check=False).stdout.decode().strip() for key in ('remote', 'merge')]
+            if tracking == [BOARD_REMOTE, f'refs/heads/{cr_branch(cid)}'] and board_remote(main):  # opened (a review or a look) with this one's branch as upstream
                 set_upstream(main, cr_branch(other['id']), name)
     wt = cr_worktree(main, cid)
     if wt.exists() and git(main, 'worktree', 'remove', str(wt), check=False).returncode != 0:
@@ -5904,6 +5906,9 @@ def land_core(board: Board, cr: dict, main: Path, tip: str, base_tip: str) -> li
     blocked = land_blocked(main, name, branch_tip)
     if blocked:
         raise fault(f"{cid}: land blocked: uncommitted edits in the worktree with {name} checked out overlap: {', '.join(blocked)}; they are the user's: ask the user to commit or move them, and do not restore or stash them yourself")
+    wt = cr_worktree(main, cid)
+    if not review and linked_worktree(wt) and (why := tree_problem(wt)):  # a look's edits the tip lacks: landing would leave them behind
+        raise refuse('status.landing', f'{cid}: not landed, its tip lacks what its worktree holds: {why}; or discard them, then land')
     put_meta(cr, landing=branch_tip, **({OPENED: None} if review else {}))  # vouches for this tip: if the close fails after the fast-forward, the next read finishes it
     done = git(where, 'merge', '--ff-only', branch_tip, check=False) if where else git(main, 'update-ref', ref, branch_tip, old, check=False)
     if done.returncode != 0:
@@ -6516,10 +6521,12 @@ def review_open(board: Board, args) -> int:
     upstream = cr_branch(base) if board.is_cr(base) else base
     if wt.exists() and not linked_worktree(wt):
         raise fault(f'{args.id}: {wt} exists but is no git worktree of its own (a plain folder would make git act on the main checkout): remove it or git worktree add it, then open again')
-    if item['status'] != PASSED or (item.get('assignee') and not holder_decides(board, item['assignee'])):
-        return look_open(board, item, main, wt, branch, upstream)
-    if not wt.exists() and not already:
-        raise fault(f'{args.id}: no worktree {wt}: git worktree add {wt} {branch}')
+    kind = open_kind(board, item)
+    if kind is None:
+        fork = meta(item).get('base_sha') or found[1]
+        raise fault(f"{args.id}: {item['status']}, no worktree {wt}: git diff {fork[:12]} {branch} shows its change (git worktree add {wt} {branch} restores it)")
+    if kind == 'look':
+        return look_open(item, main, wt, branch, upstream)
     if wt.exists():
         state = in_progress_state(wt)
         if state:
@@ -6546,16 +6553,25 @@ def review_open(board: Board, args) -> int:
     return 0
 
 
-def look_open(board: Board, item: dict, main: Path, wt: Path, branch: str, upstream: str) -> int:
-    """`review open` on a change request in work (not passed, or held by an agent): a look at its worktree as the agent leaves it.
+def open_kind(board: Board, cr: dict) -> str | None:
+    """What `review open` (and the console's Open) does with a live change request: 'review' while it waits for the user's Accept (an
+    open review, or passed, waiting for no parent, unheld or held by a deciding session), else 'look'; None without a worktree to open."""
+    if opened_tip(cr):
+        return 'review'  # Open restores a worktree gone from an open review
+    if review_worktree(board, cr) is None:
+        return None
+    waits_for_you = cr['status'] == PASSED and not after_base(board, cr) and (not cr.get('assignee') or holder_decides(board, cr['assignee']))
+    return 'review' if waits_for_you else 'look'
+
+
+def look_open(item: dict, main: Path, wt: Path, branch: str, upstream: str) -> int:
+    """`review open` on a change request not waiting for the user's Accept (`open_kind` look): its worktree as the agent leaves it.
     Records nothing and holds no step: what the user edits there is the agent's work, which their Accept reviews later."""
-    if not wt.exists():
-        raise fault(f"{item['id']}: {item['status']}, no worktree to look at: git diff {upstream}...{branch} shows its change")
     board_remote(main, make=True)
     set_upstream(main, branch, upstream)
     stale = fetch_board(main)
     print(workspace_or_folder(wt))
-    print(f"{item['id']}: {item['status']}, in work: a look in {wt} on {branch} (upstream {BOARD_REMOTE}/{upstream}); nothing is recorded "
+    print(f"{item['id']}: {item['status']}, not waiting for your Accept: a look in {wt} on {branch} (upstream {BOARD_REMOTE}/{upstream}); nothing is recorded "
           'and edits there become the agent\'s work' + (f'; the fetch of {BOARD_REMOTE} failed ({stale}): its Incoming is stale' if stale else ''), file=sys.stderr)
     return 0
 
@@ -9445,7 +9461,7 @@ def run_command(argv: list[str]) -> int:
     gate_options(sub, nonempty, 'with --commit: ')
     sub = add('open', "open the item for the user's review in its own worktree, on its own branch (upstream: the board's remote, push disabled), and print the folder "
               "to open; refused mid a rebase or with uncommitted changes (an item already open is not refused for uncommitted changes, which are the user's edits; a rebase or other git operation in progress still refuses); an open item is held from refresh and agent steps until Accept or Return. "
-              "An item in work (not passed, or held by an agent) opens as a look: its worktree as is, nothing recorded, no step held; edits there are the agent's work", review_open, group='review')
+              "An item not waiting for the user's Accept (not passed, held by an agent, or one that lands with its parent) opens as a look: its worktree as is, nothing recorded, no step held; edits there are the agent's work", review_open, group='review')
     sub.add_argument('id', type=board_id)
     sub = add('reject', 'close a change request unlanded (no item may be open: close or move them first); change requests stacked on it go back to planning', reject, group='cr')
     sub.add_argument('id', type=board_id)

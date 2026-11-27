@@ -96,6 +96,8 @@ export type ConsoleCr = {
   problems: ConsoleProblem[]
   /** Open for your review (from Open until your Accept or Return): no refresh or agent step touches it meanwhile; null when it is not open. */
   review: ConsoleReview | null
+  /** What Open does (the board's `open_kind`): `review` records the opened tip and holds agent steps until your Accept or Return; `look` opens the worktree as the agent leaves it, recording nothing; null: nothing to open (no worktree). */
+  open: 'review' | 'look' | null
   /** The series waiting for Accept, plus the delta since the user's last explicit Open or Accept look. */
   acceptance: ConsoleCrAcceptance | null
   /** The most recently covered series; retained across handovers and Return. */

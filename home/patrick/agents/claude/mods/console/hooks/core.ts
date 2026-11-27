@@ -985,7 +985,6 @@ export async function pressWalkCr($: $, cr: ConsoleCr): Promise<void> {
 /** Open the code change in its review worktree. */
 export async function pressOpenCr($: $, cr: ConsoleCr): Promise<void> {
   await crPress($, { key: crPressKey('open', cr.id), id: cr.id, verb: 'Open' }, async step => {
-    if (cr.tip === null || cr.baseTip === null) return `Change request: ${cr.id} has no branch tip to open`
     return openReview($, cr.id, 'Change request', step)
   })
 }

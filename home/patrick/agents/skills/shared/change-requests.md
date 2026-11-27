@@ -91,7 +91,7 @@ Who holds it is the holder field, not a status; the model's tables print from
   A wait on another CR's item or on that CR is met when it lands, or when this
   CR stacks on it. A CR waits while a CR it depends on is unlanded, except one
   `passed` and waiting for the Accept: the CR stacks on it (`base` = that CR).
-  At most one unlanded parent, else wait for the rest. Parents in agent
+  At most one unlanded parent (a branch has one base and lands by fast-forward), else wait for the rest. Parents in agent
   review, `open` or in work are waited for, so in `look` `after` projects
   children wait for the landing. A wait is met only by a delivering close: a CR
   that lands, never one rejected (a reject, or a close as dropped, is refused
@@ -121,10 +121,11 @@ Who holds it is the holder field, not a status; the model's tables print from
 - **Nothing to merge:** a CR whose branch holds no commit of its own lands when its review passes, in either `look`,
   without the Accept. Plan work that commits
   nothing here as a no-commit task ([Work items](../shared/board-core.md#work-items)).
-- **User review:** from `agents board review open` until the user's Accept or Return,
-  refresh and agent steps leave the item alone; Open
-  does not refresh it. Opening, reading and recording edits: accept.md User
-  review.
+- **User review:** from `agents board review open` on a CR waiting for the
+  user's Accept until their Accept or Return, refresh and agent steps leave the
+  item alone; Open does not refresh it. Open on any other CR is a look: nothing
+  recorded or held, edits there are the agent's work. Opening, reading and
+  recording edits: accept.md User review.
 
 | Command | Effect |
 |---|---|

@@ -83,10 +83,18 @@ describe('change request queue', () => {
     await ui.unmount()
   })
 
-  test('Accept, Review and Return only where the request waits for you; Open also on one in work with its worktree, as a look', async ($, on) => {
-    const { ui } = await queued($, on, [cr({ id: 'p-cr1', acceptance: directRoute }), cr({ id: 'p-cr2', status: 'in_review' }), cr({ id: 'p-cr3', status: 'open', worktree: null })])
+  test('Accept, Review and Return only where the request waits for you; Open wherever the board says it opens (a review or a look)', async ($, on) => {
+    const { ui } = await queued($, on, [cr({ id: 'p-cr1', acceptance: directRoute }), cr({ id: 'p-cr2', status: 'in_review', open: 'look' }), cr({ id: 'p-cr3', status: 'open', open: null })])
+    expect(await ui.find({ key: 'cr-p-cr3-lines' }), 'p-cr3 is shown').toBeDefined()
     for (const key of ['cr-walk-p-cr1', 'cr-open-p-cr1', 'cr-accept-p-cr1', 'cr-review-p-cr1', 'cr-return-p-cr1', 'cr-open-p-cr2']) expect(await ui.find({ key }), key).toBeDefined()
     for (const key of ['cr-walk-p-cr2', 'cr-accept-p-cr2', 'cr-review-p-cr2', 'cr-return-p-cr2', 'cr-open-p-cr3']) expect(await ui.find({ key }), key).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test('a passed look-after child waiting on its parent gets Open as a look, no Accept or Return', async ($, on) => {
+    const { ui } = await queued($, on, [cr({ id: 'p-cr1' }), cr({ id: 'p-cr4', base: 'p-cr1', parent: 'p-cr1', look: 'after', after: 'p-cr1', open: 'look' })])
+    expect(await ui.find({ key: 'cr-open-p-cr4' }), 'cr-open-p-cr4').toBeDefined()
+    for (const key of ['cr-accept-p-cr4', 'cr-return-p-cr4']) expect(await ui.find({ key }), key).toBeUndefined()
     await ui.unmount()
   })
 
@@ -217,10 +225,10 @@ describe('Open', () => {
   test('the board\'s refusal is the toast, as it said it; nothing opens', async ($, on) => {
     const r = repo()
     const { ui, clock, w } = await queued($, on, WAITING(), r)
-    w.reviewOpen = { exit: 1, stdout: '', stderr: 'p-cr1: held by a1b2, an agent session at work in its worktree (a refresh): open it once that session releases it\n' }
+    w.reviewOpen = { exit: 1, stdout: '', stderr: 'p-cr1: a rebase is in progress in /main/.worktrees/p-cr1: its owner finishes or aborts it first\n' }
     await ui.press({ key: 'cr-open-p-cr1' })
     await clock.settle()
-    expect(w.toasts.at(-1)).toBe('Change request: p-cr1: held by a1b2, an agent session at work in its worktree (a refresh): open it once that session releases it')
+    expect(w.toasts.at(-1)).toBe('Change request: p-cr1: a rebase is in progress in /main/.worktrees/p-cr1: its owner finishes or aborts it first')
     expect(r.opened).toEqual([])
     await ui.unmount()
   })
