@@ -2330,34 +2330,53 @@ def test_shared_board(root: Path) -> None:
     expect(plain == 1, "a plain create failing with 1213 is not replayed (the retry covers the graph create's one sql commit only)", plain)
     expect(len(calls) == 1, "a graph create whose caller does not say it is one transaction is tried once", len(calls))
 
-    # Through the CLI: the raw passthrough declares only `create --graph` one transaction.
-    def passthrough(message, is_shared, *words):
-        calls, out, errors = [], io.StringIO(), io.StringIO()
+    # Through the CLI: the raw passthrough declares only `create --graph` (either spelling, before any `--`) one transaction.
+    def passthrough(message, is_shared, *words, stdout=""):  # (the bd calls it made, its exit code); the first call fails with `message`
+        calls = []
 
         def fake_run(command, **kwargs):
-            calls.append(command)
+            calls.append(command[1:])
             first = len(calls) == 1
-            return subprocess.CompletedProcess(command, 1 if first else 0, "", message if first else "")
+            return subprocess.CompletedProcess(command, 1 if first else 0, stdout, message if first else "")
 
         with patch.object(board.subprocess, "run", fake_run), patch.object(board, "ensure_server", lambda *a: None), patch.object(board, "bd_env", lambda: {}), \
-                patch.object(board.time, "sleep", lambda s: None), patch.object(board, "shared", SimpleNamespace() if is_shared else None), \
+                patch.object(board.time, "sleep", lambda s: None), patch.object(board, "BD_GLOBALS", []), \
+                patch.object(board, "find_shared", lambda *a: SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: None) if is_shared else None), \
                 patch.object(board.sys, "stdin", SimpleNamespace(isatty=lambda: False, read=lambda: "")), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
-            code = board.main(["bd", *words])
-        return len(calls), code
-    expect(passthrough("Error 1213 (40001)", False, "create", "--graph", "plan.json") == (2, 0), "the passthrough retries a create --graph 1213")
-    expect(passthrough("Error: foreign key conflicts", True, "update", "t-a", "--title", "x") == (1, 1), "the passthrough does not retry a foreign-key conflict")
-    expect(passthrough("Error 1213 (40001)", False, "update", "t-a", "--title", "x") == (1, 1), "the passthrough does not retry another write's 1213")
-    expect(passthrough("Error 1213 (40001)", False, "create", "t") == (1, 1), "the passthrough does not retry a plain create's 1213")
-    created = []
-    with patch.object(board.subprocess, "run", lambda command, **kw: created.append(command) or subprocess.CompletedProcess(command, 1 if len(created) == 1 else 0, '{"ids": {}}', "Error 1213 (40001)" if len(created) == 1 else "")), \
-            patch.object(board, "ensure_server", lambda *a: None), patch.object(board, "bd_env", lambda: {}), patch.object(board.time, "sleep", lambda s: None), \
-            patch.object(board, "shared", None), contextlib.redirect_stderr(io.StringIO()):
-        try:
-            board.create_plan({"nodes": [{"key": "a", "title": "t", "type": "change-request"}]}, None)
-        except board.BoardError:  # the fake's output carries no ids; only the attempts count here
-            pass
-    expect(len(created) == 2, "create_plan's opt-in (transaction=True) retries the graph create's 1213", len(created))
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = board.main(["bd", "--raw", "--yes", *words])
+        return calls, code
+    graph = ["create", "--graph", "plan.json"]
+    expect(passthrough("Error 1213 (40001)", False, *graph) == ([graph, graph], 0), "the passthrough retries a create --graph 1213")
+    expect(passthrough("Error 1213 (40001)", False, "create", "--graph=plan.json") == ([["create", "--graph=plan.json"]] * 2, 0), "--graph=<file> is the graph create too")
+    expect(passthrough("Error: foreign key conflicts", True, *graph) == ([graph, graph], 0), "the passthrough replays a graph create's foreign-key conflict on a shared board")
+    expect(passthrough("Error: foreign key conflicts", False, *graph) == ([graph], 1), "an unshared board does not replay a foreign-key conflict")
+    update = ["update", "t-a", "--title", "x"]
+    expect(passthrough("Error: foreign key conflicts", True, *update) == ([update], 1), "the passthrough does not retry another write's foreign-key conflict")
+    expect(passthrough("Error 1213 (40001)", False, *update) == ([update], 1), "the passthrough does not retry another write's 1213")
+    expect(passthrough("Error 1213 (40001)", False, "create", "t") == ([["create", "t"]], 1), "the passthrough does not retry a plain create's 1213")
+    after_dashes = ["create", "t", "--", "--graph"]
+    expect(passthrough("Error 1213 (40001)", False, *after_dashes) == ([after_dashes], 1), "--graph after `--` is text, not a graph create")
+    calls, code = passthrough("Error 1213 (40001)", False, "create", "--title", "x --graph")
+    expect(len(calls) == 1, "a title that mentions --graph is not a graph create", calls)
+
+    # `board create --graph` with a valid plan: the graph attempt that met 1213 is replayed and the command succeeds.
+    with tempfile.TemporaryDirectory() as directory:
+        plan = Path(directory) / "plan.json"
+        plan.write_text(json.dumps({"nodes": [{"key": "a", "title": "t", "type": "change-request", "description": "What and why."}]}), encoding="utf-8")
+        created, errs = [], io.StringIO()
+
+        def fake_create(command, **kwargs):
+            created.append(command[1:])
+            first = len(created) == 1
+            return subprocess.CompletedProcess(command, 1 if first else 0, "" if first else '{"ids": {"a": "fx-1"}}', "Error 1213 (40001)" if first else "")
+
+        with patch.object(board.subprocess, "run", fake_create), patch.object(board, "ensure_server", lambda *a: None), patch.object(board, "bd_env", lambda: {}), \
+                patch.object(board.time, "sleep", lambda s: None), patch.object(board, "find_shared", lambda *a: None), patch.object(board, "require_model", lambda: None), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errs):
+            code = board.main(["create", "--graph", str(plan)])
+        graphs = [call for call in created if call[:2] == ["create", "--graph"]]
+        expect(code == 0 and len(graphs) == 2, "board create --graph replays a 1213 and exits 0", (code, created, errs.getvalue()))
     expect(attempts("Error: other failure", False, stdout="issue text: Error 1213 (40001)")[0] == 1, "a 1213 marker in issue text on stdout is not retried")
     expect(attempts("", False, stdout='{"error": "graph create: sql commit (regular): Error 1213 (40001): serialization failure"}')[0] == 2, "bd's --json error on stdout is retried")
     calls = []

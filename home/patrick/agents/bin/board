@@ -124,8 +124,8 @@ WRITE_RETRIES = 4
 # Only a call that replays safely as a whole is retried, and only its caller knows that: bd() replays on this error, and on SERIALIZATION_ERROR
 # below, when the caller passes `transaction=True`, saying the call is one transaction (create --graph, a `bd batch`, an update of one id). Not
 # one that commits in steps: bd 1.3.4 `update` with several ids commits per id (cmd/update.go, a failing id `continue`s), `gate create` writes
-# the gate and then its wait in two transactions, a plain `create` has steps after its commit, and the raw passthrough knows only `create
-# --graph`; a replay would repeat what committed (an appended note twice, a second gate). The marker is matched on bd's message, not on issue
+# the gate and then its wait in two transactions, a plain `create` has steps after its commit, and the raw passthrough declares only `create
+# --graph` (1213 and, on a shared board, the foreign-key error); a replay would repeat what committed (an appended note twice, a second gate). The marker is matched on bd's message, not on issue
 # text in stdout.
 WRITE_RETRY_ERROR = 'foreign key conflicts'
 # bd's `create --graph` (board's one create path, create_plan) loses a race on the events journal's one counter row (bd_events_seq) to a parallel
@@ -6644,15 +6644,22 @@ def passthrough(argv: list[str]) -> int:
     return run_bd(argv if raw else ['--readonly', *argv], flags, command, rest, readonly=not raw)
 
 
+def graph_create(rest: list[str]) -> bool:
+    """Whether the arguments after `create` ask for bd's graph create (`--graph <file>` or `--graph=<file>`), one transaction; after `--` they are text."""
+    options = rest[:rest.index('--')] if '--' in rest else rest
+    return any(arg == '--graph' or arg.startswith('--graph=') for arg in options)
+
+
 def run_bd(argv: list[str], flags: set[str], command: str, rest: list[str], readonly: bool) -> int:
     """A child, not an exec: board still has to retry a write, start the wait and add its warning to a read-only refusal. A person's terminal
-    and --watch keep the terminal, without the retry: bd may prompt, and capturing would hide it. It retries only what its caller declares one
-    transaction: `create --graph`; any other write, a foreign-key conflict included, is tried once and reported."""
+    and --watch keep the terminal, without the retry: bd may prompt, and capturing would hide it. It retries only `create --graph`, one
+    transaction (`--graph <file>` or `--graph=<file>`, before any `--`): the 1213 error and, on a shared board, the sync's foreign-key error;
+    any other write is tried once and reported."""
     if sys.stdin.isatty() or flags & {'--watch', '-w'}:
         return subprocess.run(['bd', *argv], env=bd_env()).returncode
     reads_stdin = argv[:1] == ['batch'] or any(arg in ('-', '--stdin') or arg.endswith('=-') for arg in argv)
     result = bd(*argv, stdin=sys.stdin.read() if reads_stdin else None, server=command not in BD_NO_DATABASE, verb=command,
-             transaction=command == 'create' and '--graph' in rest)
+             transaction=command == 'create' and graph_create(rest))
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
     if readonly and result.returncode != 0 and 'read-only' in result.stdout + result.stderr:

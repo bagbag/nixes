@@ -56,4 +56,4 @@ Never run `bd dolt remote reset-data` (it deletes the remote's data and hung in
 
 Upgrade bd and Dolt together, agreed between everyone; one person migrates and
 pushes. At a person's terminal `agents board bd` keeps bd's prompts and doesn't
-retry: rerun a write failing with `foreign key conflicts` by hand only when the call is one transaction (one id, a `batch`, `create --graph`); a multi-id `update` or a `gate create` may have committed in part, so check the records first.
+retry: rerun a write failing with `foreign key conflicts` by hand only when the call is one transaction (a single-id `update`, a `batch`, `create --graph`); a multi-id `update` or a `gate create` may have committed in part, so check the records first.
