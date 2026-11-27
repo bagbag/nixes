@@ -116,7 +116,9 @@ def board_check_accept(ctx: Context, report: dict) -> str:
         elif [x for x in recs if question not in hit_items(checks, x, 'answers')]:
             problems.append(f"closes.{question}: no `answers` hit of {', '.join(x for x in recs if question not in hit_items(checks, x, 'answers'))}")
     if not problems and (closes or supersedes):
-        problems += board_targets(ctx, list(closes), [sup['old'] for sup in supersedes])
+        replaced = {sup['old'] for sup in supersedes if sup.get('partial') is None}
+        submitted = [question for question, recs in closes.items() if any(rid not in replaced for rid in recs)]  # the release carries no close only a replaced record answered
+        problems += board_targets(ctx, submitted, [sup['old'] for sup in supersedes])
     if problems:
         fail('board check: ' + '; '.join(problems))
     r['checks'] = checks
@@ -262,4 +264,4 @@ def scoped_accept(ctx: Context, report: dict) -> str:
     r['observed'].pop(command, None)
     r['scoped']['done'].append(command)  # once per release: a later revision does not re-arm the pair
     r['pending'] = None
-    return stopped or (stop(ctx, words.EMPTY_SET, []) if not in_set(ctx) else 'scoped')
+    return stopped or 'scoped'

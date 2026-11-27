@@ -69,7 +69,7 @@ def select_files(folder: Path, ids: list[str]) -> list[str]:
 def start_files(ctx: Context, folder: Path, ids: list[str]) -> None:
     """Starts a release on record files in `folder` (the session needs no board; one in a board repository does not use it)."""
     if ctx.away:
-        fail(f'only the person approves a release: {SWITCH_TO_SOLO}')
+        fail(f'only the person gives a release its go: {SWITCH_TO_SOLO}')
     folder = folder.resolve()
     if not folder.is_dir():
         fail(f'{folder} is no folder of records')

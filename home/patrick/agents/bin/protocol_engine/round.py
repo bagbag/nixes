@@ -82,5 +82,5 @@ ROUND = Protocol('round', [
     Step('ask', ask_text, ask_accept, ask_enter),
     Step('record', record_text, record_accept),
     Step('closed', closed_text, None, closed_enter),
-], after_ask='record')
+])
 PROTOCOLS['round'] = ROUND

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .base import BATCH, ProtocolError, TEXT_LIMIT, THINK_MORE, TITLE_MAX, cut, lines, recommended_suffix
 from . import words
-from .engine import Context, PROTOCOLS, by_id, clear_reading, fail, premise_status, questions
+from .engine import Context, by_id, clear_reading, fail, premise_status, questions
 from .questions import check_question
 from .told import first_time, report_hint
 from .render import render_batch
@@ -87,7 +87,7 @@ def hand_over(ctx: Context) -> str:
     if heard and not r['check'].get('challenged'):
         start_challenge(ctx, 'answers', heard)
         return 'check'
-    return PROTOCOLS[r['protocol']].after_ask
+    return 'record'
 
 
 def withdraw_away(ctx: Context) -> str:

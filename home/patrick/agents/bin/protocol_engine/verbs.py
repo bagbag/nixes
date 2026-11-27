@@ -415,7 +415,7 @@ RESTART_STEPS = ('related', 'check', 'ask', 'record')  # the steps after Stage, 
 def restart(ctx: Context, ids: list[str], quote: str, *, internal_think_more: bool = False) -> None:
     r = ctx.round
     if r and r['protocol'] == 'release' and r['step'] != 'closed':
-        fail('restart is a round verb: in a release, a criterion holds the set (answer Hold, or `protocol abandon`) '
+        fail('restart is a round verb: in a release, the go holds the set (it waits for /release-round, or `protocol abandon`) '
              'and the next round restarts it')
     if not r or r['step'] not in RESTART_STEPS:
         fail('restart needs an open round past Stage')

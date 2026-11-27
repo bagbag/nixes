@@ -2462,6 +2462,7 @@ def item_json(board: Board, issue: dict, **extra) -> dict:
     return {'id': issue['id'], 'type': issue.get('issue_type'), 'status': issue['status'], 'priority': issue.get('priority'),
             'holder': issue.get('assignee') or None, 'title': issue.get('title', ''), 'labels': issue.get('labels') or [],
             'blockedBy': board.release_holds(issue['id']) if issue['status'] == 'decided' else board.open_blockers(issue['id']),
+            **({'revisedBy': [r for r in board.revised_by(issue['id']) if board.is_open(r)]} if issue['status'] == 'decided' else {}),
             **extra}
 
 

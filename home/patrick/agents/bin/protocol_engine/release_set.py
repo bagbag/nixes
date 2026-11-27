@@ -36,10 +36,16 @@ def submission(ctx: Context) -> dict:
     """What the release submits, from the current state: the one owner Owners, Go and the release command read (nixes-rrnyt).
     `ids`: the carried and released records but those another of the set supersedes in full, which never release (nixes-2yhcl);
     `closes`: each answered question with the released records answering it (one only a replaced record answered stays open);
-    `replaced`: each record superseded in full, with its replacement."""
+    `replaced`: each record superseded in full, with its replacement: the engine's own supersedes, and the decided records a
+    live revision link of another submitted record replaces, which the board supersedes at the release and never releases
+    (r9-q33; `revisedBy`, read by settle_submission)."""
     r = ctx.round
     replaced = {sup['old']: sup['new'] for sup in r['supersedes'] if sup['partial'] is None}
     ids = [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'released') and rec['id'] not in replaced]
+    revisers = r.get('revisedBy') or {}
+    drafts = {rid: next(b for b in revisers[rid] if b in ids) for rid in ids if any(b in ids for b in revisers.get(rid, []))}
+    ids = [rid for rid in ids if rid not in drafts]
+    replaced |= drafts
     closes = {q: kept for q, recs in r['closes'].items() if (kept := [rid for rid in recs if rid in ids])}
     return {'ids': ids, 'closes': closes, 'replaced': replaced}
 
@@ -49,16 +55,18 @@ def settle_submission(ctx: Context) -> dict:
     item it does not release, and then releases none of the set, so such a record leaves for a round. A record waiting on one the
     set replaces leaves too (the current rule, a safe default while the user decides: it waits on the replaced record, which never
     comes into force; its supersede moves the wait to the replacement). A drop can free a replaced record or drop a dependent in
-    turn: the check runs until nothing waits."""
+    turn: the check runs until nothing waits. Reads the board's decided rows once: the waits, and the live revisions that make a
+    decided record a draft its reviser replaces."""
     blocked = None
+    if ctx.board is not None:
+        rows = view_rows(ctx.board.json('health', '--json', '--items', 'decided'), 'decided')
+        blocked = {item['id']: item.get('blockedBy') or [] for item in rows}
+        ctx.round['revisedBy'] = {item['id']: item['revisedBy'] for item in rows if item.get('revisedBy')}
     while True:
         found = submission(ctx)
         carried = [rid for rid in in_set(ctx) if rid in found['ids']]
         if ctx.board is None or not carried:
             return found
-        if blocked is None:
-            blocked = {item['id']: item.get('blockedBy') or []
-                       for item in view_rows(ctx.board.json('health', '--json', '--items', 'decided'), 'decided')}
         waiting = {rid: [b for b in blocked.get(rid, []) if b not in found['ids']] for rid in carried}
         waiting = {rid: blockers for rid, blockers in waiting.items() if blockers}
         if not waiting:
@@ -115,7 +123,7 @@ def start_release(ctx: Context, ids: list[str]) -> None:
     """The set (r4-q12, r13 q50): the named ids, else the decided records this session holds, minus the dropped. Ids
     another live session holds are refused; a gone session's hold is taken, unheld records are claimed."""
     if ctx.away:
-        fail(f'only the person approves a release: {SWITCH_TO_SOLO}')
+        fail(f'only the person gives a release its go: {SWITCH_TO_SOLO}')
     if ctx.board is None:
         fail('a release needs a board: run it in the repository whose board holds the records; '
              'records of a --no-board round: `protocol start release --no-board [<ids>]`')

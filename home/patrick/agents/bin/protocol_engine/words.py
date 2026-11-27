@@ -991,6 +991,10 @@ def stray_records(stray: list[str], now: dict) -> str:
             + '; settle them on the board, then `protocol step` with {}.')
 
 
+def owners_uncovered(rids: list[str]) -> str:
+    return f"Owners did not cover {', '.join(rids)}, which now release too: report the owners again for the whole submission."
+
+
 def board_exited(argv: list[str], returncode: int, output: str) -> str:
     return f"`board {' '.join(argv)}` exited {returncode}:\n" + output
 
@@ -1098,14 +1102,18 @@ def release_stamped(round_id: str) -> str:
     return f"Release {round_id}: the /release-round is the go; the release runs on once no record or question is left to decide."
 
 
-def go_waits(round_id: str, codex: bool = False) -> str:
+def go_ask(codex: bool) -> str:
     how = ('to type /release-round, then report their quoted words with `protocol pass --origin model-reported` '
            '(stdin: command release-round, quote)' if codex else 'to type or press /release-round')
-    return f"Release {round_id} waits for the user's go: ask them, as a plain ask, {how}; a `protocol step` cannot give it."
+    return f'ask them, as a plain ask, {how}; a `protocol step` cannot give it.'
+
+
+def go_waits(round_id: str, codex: bool = False) -> str:
+    return f"Release {round_id} waits for the user's go: {go_ask(codex)}"
 
 
 def go_text(round_id: str, codex: bool = False) -> str:
-    return f"Release {round_id} · Go: " + go_waits(round_id, codex).split(': ', 1)[1] + ' The release continues on its own once they do.'
+    return f"Release {round_id} · Go: {go_ask(codex)} The release continues on its own once they do."
 
 
 def release_abandoned(headline_line: str, messages: list[str], round_id: str, held: bool = True) -> str:

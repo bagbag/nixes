@@ -212,6 +212,10 @@ def release_enter(ctx: Context) -> str | None:
     ids, closes, fulls = found['ids'], found['closes'], list(found['replaced'])
     if not ids:
         return stop(ctx, words.EMPTY_SET, [])
+    uncovered = [rid for rid in ids if rid not in r['owners']]
+    if uncovered:  # the submission grew after Owners checked it: they cover every record that releases
+        ctx.messages.append(words.owners_uncovered(uncovered))
+        return 'owners'
     now = statuses(ctx, [*ids, *fulls, *closes])
     stray = [rid for rid in ids if now[rid] not in ('decided', 'in_force')]
     if stray:
@@ -225,7 +229,7 @@ def release_enter(ctx: Context) -> str | None:
         ctx.log('board-release', records=ids, closes=still, exit=result.returncode)
         if result.returncode != 0:
             ctx.messages.append(words.board_exited(argv, result.returncode, result.stderr.strip() or result.stdout.strip()))
-    for sup in r['supersedes']:
+    for sup in () if r['retry'] else r['supersedes']:  # a refused release leaves the old rulings in force until its replacement is
         key = f"{sup['old']}>{sup['new']}"
         if key in r['done'] or (sup['partial'] is None and now.get(sup['old']) == 'closed'):
             continue
@@ -251,7 +255,7 @@ def release_enter(ctx: Context) -> str | None:
         if sup['partial'] is None and after.get(sup['old']) == 'closed' and f"{sup['old']}>{sup['new']}" not in r['done']:
             r['done'].append(f"{sup['old']}>{sup['new']}")
     for rec in r['set']:
-        if rec['id'] in fulls and rec['state'] in ('set', 'revised') and after.get(rec['id']) == 'closed':
+        if rec['id'] in fulls and rec['state'] in ('set', 'revised', 'dropped') and after.get(rec['id']) == 'closed':  # a dropped draft its reviser superseded is replaced, not still decided
             rec['state'] = 'replaced'
     r['outcome'] = {'closed': [q for q in closes if after[q] == 'closed'], 'open': [q for q in closes if after[q] != 'closed'], 'by': closes}
     finished = not r['retry'] and all(after[rid] == 'in_force' or set_record(ctx, rid)['state'] == 'replaced' for rid in ids) and not r['outcome']['open'] \
@@ -302,7 +306,8 @@ ID_WORD = re.compile(r'^[A-Za-z][\w]*-[\w.]+$')
 
 
 def named_ids(text: str | None) -> list[str]:
-    return list(itertools.takewhile(ID_WORD.match, str(text or '').split()))
+    parts = (word.rstrip(',') for word in str(text or '').split())  # `fx-a, fx-b` names two ids
+    return list(itertools.takewhile(ID_WORD.match, parts))
 
 
 def stamp_release(ctx: Context, origin: str, args: str = '', quote: str | None = None) -> str:
@@ -310,7 +315,7 @@ def stamp_release(ctx: Context, origin: str, args: str = '', quote: str | None =
     release it starts, kept as the stamp until the Go step takes it; ordinary drops and corrections do not lapse it. Leading
     id-shaped words after the command name the set; the rest is the skill's focus."""
     if origin not in ('composer', 'bridge', 'press', 'model-reported'):
-        fail(f'release-round: only the person approves (origin composer, bridge, press or, in Codex, model-reported), not {origin}')
+        fail(f'release-round: only the person gives the go (origin composer, bridge, press or, in Codex, model-reported), not {origin}')
     if origin == 'model-reported' and not (quote or '').strip():
         fail("release-round: origin model-reported needs `quote`, the user's exact words")
     ids = named_ids(args)

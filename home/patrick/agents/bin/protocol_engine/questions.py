@@ -281,10 +281,11 @@ def waits_errors(ctx: Context) -> list[str]:
     """A question whose own rulings name another question of the round waits on it (nixes-2ue4j): its rulings are then written
     with that answer in, instead of changing after it."""
     live = {q['id'] for q in ctx.round['questions']}
+    pattern = rf"(?<![\w-])(?:{re.escape(ctx.round['id'])}-)?(q\d+)\b"  # r3-q7 in round r3 is q7
     errors = []
     for q in questions(ctx, 'draft', 'held', 'ready'):
         text = ' '.join(str(part) for ruling in q.get('rulings') or [] if isinstance(ruling, dict) for part in ruling.values())
-        for ref in dict.fromkeys(re.findall(r'(?<![\w-])q\d+\b', text)):
+        for ref in dict.fromkeys(re.findall(pattern, text)):
             if ref != q['id'] and ref in live and ref not in (q.get('waitsOn') or []):
                 errors.append(f"{q['id']} rulings rest on {ref}: add it to waitsOn")
     return errors

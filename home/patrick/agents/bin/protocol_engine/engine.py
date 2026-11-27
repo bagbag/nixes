@@ -15,9 +15,8 @@ class Step:
 
 
 class Protocol:
-    def __init__(self, name: str, steps: list[Step], after_ask: str | None = None):
-        """`after_ask`: the step Ask hands over to once no question waits (only a round asks)."""
-        self.name, self.steps, self.after_ask = name, {step.name: step for step in steps}, after_ask
+    def __init__(self, name: str, steps: list[Step]):
+        self.name, self.steps = name, {step.name: step for step in steps}
 
 
 class Context:
