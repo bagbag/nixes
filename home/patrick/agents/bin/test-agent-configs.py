@@ -5183,7 +5183,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 # Stale holds are rows: a cut inside their section names an offset that moves on, and following it reaches every later hold.
                 held_task = next(i for i in fixture if i["title"] == "Held task")
                 stale = fixture + [{**held_task, "id": f"fx-stale{n:03}", "assignee": f"{n + 1:08x}"} for n in range(500)]
-                for view in (["queue"], ["health"]):
+                for view in (["queue", "--limit", "0"], ["health", "--limit", "0"]):
                     seen, offset, pages = [], None, 0
                     while pages < 30:
                         argv = [*view, "--offset", str(offset)] if offset is not None else view
@@ -5198,6 +5198,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                         offset = int(more.group(1))
                     if pages < 2 or sorted(seen) != sorted({f"fx-stale{n:03}" for n in range(500)}):
                         raise ValueError(f"board {view[0]} must page every stale hold exactly once: {pages} pages, {len(seen)} rows, {len(set(seen))} distinct")
+                # --limit cuts the stale holds like any section: its rows and the count of the rest, whatever the budget.
+                for view in ("queue", "health"):
+                    cut = invoke([view, "--limit", "1"], Fake(stale), now="2026-10-30T15:30:00+00:00")[1]
+                    if not re.search(r"stale holds: 50\d\n  fx-stale000 .*\n  \.\.\. 50\d more\n$", cut):
+                        raise ValueError(f"board {view} --limit 1 must cut the stale holds to one row and say how many more:\n{cut[-500:]}")
                 if "... 194 more" not in invoke(["health", "--items", "ready", "--limit", "10"], Fake(many))[1]:
                     raise ValueError("board health --items must respect --limit")
                 for argv, hint in ((["queue", "review"], "board health --items review"), (["queue", "accept"], "board health --items accept"), (["queue", "nonsense"], None)):
@@ -5457,6 +5462,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                 code, output, errors = invoke(["unclaim", ids["Held task"], "--agreed", "the user said so"], lost, "lead0001")
                 if code == 0 or "'s hold:" in output:
                     raise ValueError(f"board unclaim printed a hold's evidence for a transfer that failed: {code} {output!r} {errors!r}")
+
+                # A later id's lost write leaves the earlier transfers made: each is printed as it changed hands and the error names them (the caller records them).
+                for verb, done in (("take", "took"), ("unclaim", "unclaimed")):
+                    partial = Fake(variant(**{"Released ruling": {"assignee": "cccc3333"}}), refuse={ids["Released ruling"]})
+                    code, output, errors = invoke([verb, ids["Held task"], ids["Released ruling"], "--agreed", "the user said so"], partial, "lead0001")
+                    if code == 0 or f"{done} {ids['Held task']} " not in output or f"before the failure, not undone: {ids['Held task']}" not in errors \
+                            or not any(w[:3] == ["comments", "add", ids["Held task"]] for w in partial.writes()):
+                        raise ValueError(f"board {verb} with a later id lost must print and name the transfers made: {code} {output!r} {errors!r} {partial.writes()}")
 
                 # Own work in progress (a worker's included) hands back blocked (board wait) or with its next action (--resume),
                 # never plainly; --resume is for that hand-back only. board claim shows the latest next action.
@@ -7453,6 +7466,36 @@ def test_board(root: Path, board_env, part: str) -> None:
                                     raise ValueError(f"{argv} must refuse a hold whose worktree path cannot be accessed, writing nothing: {code} {errors} {fake.writes()}")
                         finally:
                             os.chmod(Path(repo_root, ".worktrees"), 0o755)
+                        # show is the read-only look before a transfer: the worktree state of a work hold, an unreadable one as its fault, no write.
+                        (wt / "unsaved.txt").write_text("not committed\n", encoding="utf-8")
+                        fake = Fake(held_live)
+                        code, output, errors = invoke(["show", "a1"], fake, "lead0001")
+                        if code != 0 or fake.writes() or "hold: worktree" not in output or "1 uncommitted, 1 commits ahead of base" not in output:
+                            raise ValueError(f"show of a work-held CR must print its worktree state: {code} {output!r} {errors!r} {fake.writes()}")
+                        # A rebase stopped on the worktree detaches HEAD: the commits ahead are unknown, not the upstream's.
+                        rebase_dir = Path(git("rev-parse", "--absolute-git-dir", cwd=wt).strip(), "rebase-merge")
+                        rebase_dir.mkdir()
+                        try:
+                            code, output, errors = invoke(["show", "a1"], Fake(held_live), "lead0001")
+                            if "commits ahead of base unknown, a rebase in progress" not in output or "commits ahead of base," in output:
+                                raise ValueError(f"a worktree mid rebase must not count commits ahead of base: {output!r} {errors!r}")
+                        finally:
+                            rebase_dir.rmdir()
+                        # Reading the state takes no index lock or write: a stat-dirty index stays as it is.
+                        (wt / "a1.txt").touch()
+                        index = Path(git("rev-parse", "--absolute-git-dir", cwd=wt).strip(), "index")
+                        before = index.stat().st_mtime_ns
+                        invoke(["take", "a1", "--agreed", "the user said so"], Fake(held_live), "lead0001")
+                        if index.stat().st_mtime_ns != before:
+                            raise ValueError("a transfer's evidence read must not refresh the held worktree's index")
+                        # A checkout that cannot be located is no absent worktree: BEADS_DIR names the board from outside it.
+                        with tempfile.TemporaryDirectory() as outside, contextlib.chdir(outside):
+                            for argv in (["take", "a1", "--agreed", "the user said so"], ["unclaim", "a1", "--agreed", "the user said so"]):
+                                fake = Fake(held_live)
+                                code, _, errors = invoke(argv, fake, "lead0001")
+                                if code != 1 or fake.writes() or "cannot be located" not in errors:
+                                    raise ValueError(f"{argv} must refuse when the checkout cannot be located, writing nothing: {code} {errors} {fake.writes()}")
+                        (wt / "unsaved.txt").unlink()
                         # Independence: the session that handed a CR over cannot take its review; another session can.
                         fake = Fake(issues)
                         code, _, errors = invoke(["take", "a1"], fake, "cccc3333")
@@ -8519,7 +8562,7 @@ def test_board_liveness(board_env) -> None:
             for shared_board in (False, True):
                 with patch.object(board, "find_shared", lambda directory=None: stub if shared_board else None), patch.object(board.Board, "ended", lambda self: {"dead0001"}):
                     code, text, errors = invoke(view, Fake([*crowd, pruned]))
-                rows = text.split("\nstale holds:\n", 1)[1].split("\n\n")[0].splitlines() if "\nstale holds:\n" in text else []
+                rows = re.split(r"\nstale holds: \d+\n", text, maxsplit=1)[1].split("\n\n")[0].splitlines() if re.search(r"\nstale holds: \d+\n", text) else []
                 found = {r.split()[0]: r for r in rows if r.startswith("  ")}
                 with patch.object(board, "find_shared", lambda directory=None: stub if shared_board else None), patch.object(board.Board, "ended", lambda self: {"dead0001"}):
                     advice = invoke(["position"], Fake([*crowd, pruned]))[1]
@@ -9386,6 +9429,12 @@ elif args[:1] == ["claim"]:
         if item in config.get("held", []):
             print(f"{item}: already held by {os.environ.get('BEADS_ACTOR')}")
     sys.exit(1 if set(args[1:]) & set(config.get("refuse", [])) else 0)
+elif args[:1] == ["take"]:  # prints each hold as it changes hands; config "takeStops": the id whose write fails, the earlier ones stay taken
+    for item in args[1:]:
+        if item == config.get("takeStops"):
+            print(f"{item}: changed meanwhile", file=sys.stderr)
+            sys.exit(1)
+        print(f"took {item} from gone0001")
 elif args[:1] == ["show"]:
     # config "items": {id: {status, issue_type, title, assignee, description, dependencies}}; a missing id is an open item
     fields = [args[i + 1] for i, a in enumerate(args) if a == "--field"] or ["status"]
@@ -11604,6 +11653,24 @@ def test_protocol(root: Path, part: str) -> None:
             released = [c["args"] for c in calls() if c["args"][0] == "unclaim"]
             if made != [["take", "fx-gone"], ["claim", "fx-mine"]] or released != [["unclaim", "fx-gone", "fx-mine"]]:
                 raise ValueError(f"protocol Select must take a gone session's hold and release it with the round: {made} {released}")
+            # A take that fails at a later id leaves the earlier ones taken: the round still releases them.
+            for name, text in saved.items():
+                (session_dir / name).write_text(text)
+            more = {**row, "id": "fx-gone2", "title": "Gone too?", "holder": "gone0001"}
+            configure(health={"counts": counts, "items": {"questions": [{**row, "id": "fx-gone", "title": "Gone?", "holder": "gone0001"}, more]}},
+                      position={"held": [{"id": "fx-gone", "holder": "gone0001", "mark": "gone"}, {"id": "fx-gone2", "holder": "gone0001", "mark": "gone"}]},
+                      takeStops="fx-gone2")
+            proto("compacted", cwd=repo)
+            proto("start", "round", cwd=repo, prepass=False)
+            proto("scope", "--origin", "plugin", stdin={"command": "step-back", "pending": shown(cwd=repo)["pending"]["id"]}, cwd=repo)
+            proto("step", stdin={"pass": "step-back", "summary": "No change."}, cwd=repo)
+            proto("step", stdin={"classes": {"fx-gone": "user", "fx-gone2": "user"}}, cwd=repo)
+            calls()
+            proto("step", stdin={"select": ["fx-gone", "fx-gone2"]}, cwd=repo, ok=False)
+            proto("abandon", cwd=repo)
+            released = [c["args"] for c in calls() if c["args"][0] == "unclaim"]
+            if released != [["unclaim", "fx-gone"]]:
+                raise ValueError(f"protocol Select must release the holds a failed take batch did take: {released}")
             for name, text in saved.items():
                 (session_dir / name).write_text(text)
             configure()

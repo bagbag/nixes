@@ -94,8 +94,15 @@ def claim_items(ctx: Context, items: list[str]) -> None:
 def take_and_claim(ctx: Context, gone: list[str], free: list[str]) -> None:
     """Takes over the gone sessions' holds and claims the free items, both for the round to release."""
     if gone:
-        ctx.board.checked('take', *gone)
-        ctx.round['claimed'] = [*ctx.round.get('claimed', []), *gone]
+        result = ctx.board.run('take', *gone)
+        # A failed batch can have taken some holds (each is its own write): the round releases them too, as the board printed them.
+        took = [line.split()[1] for line in result.stdout.splitlines() if line.startswith('took ') and line.split()[1] in gone]
+        ctx.round['claimed'] = [*ctx.round.get('claimed', []), *took]
+        if result.returncode != 0:
+            if took:
+                ctx.store.save(ctx.state)  # a failed call saves nothing, and the holds taken would outlive the round
+                ctx.store.flush()
+            raise ProtocolError(f"`board take {' '.join(gone)}` failed: {(result.stderr or result.stdout).strip()}")
     if free:
         claim_items(ctx, free)
 
