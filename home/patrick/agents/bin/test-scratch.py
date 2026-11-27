@@ -29,7 +29,6 @@ parser.add_argument('--only', default='')
 parser.add_argument('--scratch', default=str(HERE / 'scratch'))
 OPTIONS = parser.parse_args()
 SCRATCH = OPTIONS.scratch
-SESSION = HERE / 'session'
 SESSION_ID = 'sess-0001-abcd1234'
 ACTOR = 'abcd1234'
 DAY = 86400
@@ -100,7 +99,7 @@ class Env:
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(('CODEX_', 'CLAUDE', 'BEADS_', 'XDG_', 'AGENT_', 'SCRATCH_', 'GIT_'))}
         env.update(HOME=self.home, XDG_STATE_HOME=self.state, AGENT_SESSION_STATE_DIR=self.sessions,
-                   AGENT_SESSION_COMMAND=str(SESSION), AGENT_BOARD_COMMAND=self.board, FAKE_BOARD_ITEMS=self.items,
+                   AGENT_BOARD_COMMAND=self.board, FAKE_BOARD_ITEMS=self.items,
                    GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
         if not self.background:
             env['SCRATCH_NO_BACKGROUND'] = '1'
@@ -549,10 +548,9 @@ def ready_is_idle_only_except_for_open_items(e: Env):
         e.make(f'{sessions}/{actor}', 'f.txt')
     Path(f'{e.sessions}/ended').write_text('endedone\n')
     e.make(e.scratch('dir', '--shared', 'fx', cwd=repo).stdout.strip(), 'f.txt')
-    blind = {'AGENT_SESSION_COMMAND': '/nonexistent'}  # readiness reads no session; the board only for an idle item entry
 
     def ready_at(days: int) -> dict:
-        found = rows(e.scratch('list', '--json', cwd=repo, SCRATCH_NOW=str(time.time() + days * DAY), **blind))
+        found = rows(e.scratch('list', '--json', cwd=repo, session=False, SCRATCH_NOW=str(time.time() + days * DAY)))  # readiness reads no session
         return {r['path']: r['ready'] for r in found if r['ready']}
 
     check(ready_at(13) == {}, f'nothing idle under 14 days is ready, whatever the owner state: {ready_at(13)}')

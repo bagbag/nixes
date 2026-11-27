@@ -18,7 +18,7 @@ only for an idle item entry, once per item, in the repository the folder belongs
 command or a gone repository keeps the entry; a repository without .beads has no board (time alone decides).
 The trash deletes after TRASH_DAYS; a trashed entry is restored from inside its repository.
 
-Test and tooling hooks: AGENT_SESSION_COMMAND, AGENT_BOARD_COMMAND (default: the files beside this one),
+Test and tooling hooks: AGENT_BOARD_COMMAND (default: the files beside this one),
 SCRATCH_NO_BACKGROUND=1 (no detached scan; the trash purge deletes in the foreground), SCRATCH_NOW=<epoch> (the clock).
 """
 from __future__ import annotations
@@ -38,6 +38,10 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # the registry module beside this file
+sys.dont_write_bytecode = True  # a bundle install keeps no .pyc of the registry module for uninstall to miss
+import session_registry  # noqa: E402
 
 IDLE_DAYS = 14  # an entry not written for this long is ready (q72)
 TRASH_DAYS = 7  # trash entries older than this are purged
@@ -175,8 +179,10 @@ def session_actor() -> str | None:
     <session>/<agent> uses the session part."""
     actor = os.environ.get('BEADS_ACTOR', '').strip()
     if not actor:
-        result = run([sibling('session', 'AGENT_SESSION_COMMAND'), 'actor'])
-        actor = result.stdout.strip() if result.returncode == 0 else ''
+        try:
+            actor = session_registry.actor(os.environ)
+        except session_registry.RegistryError:
+            actor = ''
     return actor.split('/', 1)[0] or None
 
 

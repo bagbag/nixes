@@ -143,6 +143,9 @@ let
         sed -i '1s|.*|#!${python}/bin/python3|' "$f"
       fi
     done
+    # Here, not in artifacts: the bundle's tools run on the user's python, which would not match these. Unchecked hashes:
+    # the store never changes, so the mtime check buys nothing.
+    ${python}/bin/python -m compileall -q --invalidation-mode unchecked-hash "$out/bin"
   '';
 
   # A tarball, since artifacts already ran the validator: a failing tree builds no bundle.
