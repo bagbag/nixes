@@ -5,7 +5,8 @@
 
 Everything runs in temp folders (HOME, XDG_STATE_HOME, the session registry and a fake board are all temp); the
 session variables of the running agent are removed from every child. --scratch runs the suite against a mutated
-copy (the break checks).
+copy (the break checks); scratch imports session_registry.py from beside itself, so the suite copies it beside a copy
+that lacks it.
 """
 from __future__ import annotations
 
@@ -29,6 +30,8 @@ parser.add_argument('--only', default='')
 parser.add_argument('--scratch', default=str(HERE / 'scratch'))
 OPTIONS = parser.parse_args()
 SCRATCH = OPTIONS.scratch
+if not (Path(SCRATCH).resolve().parent / 'session_registry.py').exists():
+    shutil.copy(HERE / 'session_registry.py', Path(SCRATCH).resolve().parent)
 SESSION_ID = 'sess-0001-abcd1234'
 ACTOR = 'abcd1234'
 DAY = 86400
