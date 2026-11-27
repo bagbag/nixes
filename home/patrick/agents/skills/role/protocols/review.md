@@ -42,6 +42,7 @@ steps 3-7.
    [Convention changes](../../shared/change-requests.md#change-requests). Triage the author's
    disclosed judgment calls; classify scope growth under
    [Expansion findings](#expansion-findings).
+   Judge each under [Judging findings](../../shared/acceptance.md#review-policy).
    Output: confirmed defects, risks and open questions with evidence.
 6. **Fix.** Unless the brief forbids assessor fixes, fix wording, doc,
    comment and local design findings yourself, and fix a code finding when

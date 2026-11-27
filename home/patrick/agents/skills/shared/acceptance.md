@@ -22,6 +22,9 @@ open), sized to stakes; a role protocol may tighten it.
   `deep-review` with that review's findings and evidence, not its verdict.
 - Select and brief reviewers under
   [Reviewers](../shared/reviewers.md#reviewers).
+- **Judging findings:** classify each under
+  [Concern classes](../shared/decision-protocol.md#concern-classes): an over-built
+  change blocks like a current blocker; accepted edges are notes in the verdict.
 - **Hidden and costly:** a concrete failure path the review could not settle
   (no test settles it: a race, real production data) through a
   [one-way door](../shared/decision-protocol.md#decision-authority): data

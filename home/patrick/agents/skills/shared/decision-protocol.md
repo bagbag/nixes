@@ -99,7 +99,8 @@ risk or scope trade-off.
 
 | Class | Definition | Handling |
 |---|---|---|
-| Current blocker | Violates committed behavior, an enduring current contract or realistic integrity under supported workloads. | Blocks acceptance. |
+| Current blocker | Violates committed behavior, an enduring current contract or realistic integrity under supported workloads; a failure path names its trigger and outcome. | Blocks acceptance. |
+| Accepted edge | A failure path whose trigger is unrealistic (a microsecond race, a broken setup, contrived input, the user's own concurrent action), or rare with an outcome that fails safe or closed and has a clean manual repair; never data lost beyond recovery, a leak or a trust-boundary breach. | A note in the review or verdict: neither built nor blocking. |
 | Deferred committed requirement | Later committed behavior, addable without replacing current architecture. | A deferred item with its revisit condition; keep out of current scope. |
 | Speculative concern | No committed consumer or plausible supported-workload failure. | Drop: neither report, build nor ask it. |
 

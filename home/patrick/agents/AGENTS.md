@@ -42,7 +42,9 @@ Apply all six as pass/fail tests to committed behavior:
 - **Realistic integrity:** plausible failures (bad input, partial failure,
   concurrency, retries) are handled or fail closed at trust boundaries and
   where data can be lost; nothing corrupts silently; no guards for states the
-  code cannot reach.
+  code cannot reach; a rare path that fails safe with a clean manual repair,
+  or an unrealistic one, needs no handling (Concern classes in
+  `$HOME/.agents/skills/shared/decision-protocol.md`).
 - **Stable boundaries:** public contracts change only for committed behaviour;
   internals change without breaking consumers.
 - **No known shortcuts:** no temporary workaround or semantically weaker route
