@@ -993,63 +993,103 @@ def sweep_skips_a_locked_repository_and_concurrent_scans_corrupt_nothing(e: Env)
         out = e.scratch('sweep', cwd=here)
     check(out.returncode == 0 and os.path.exists(f'{theirs}/old') and not os.path.exists(f'{mine}/old'),
           f'a repository under its scan lock is skipped, the others swept: {out.stdout}{out.stderr}')
-    # Two scans over the root, without the command's trash purge: on the test's skewed clock a concurrent command's purge
-    # takes a trash entry still being built (its wrapper looks weeks old), which is not what this test is about.
-    scan = ('import importlib.machinery as m, importlib.util as u, sys\n'
-            'spec = u.spec_from_loader("scratch", m.SourceFileLoader("scratch", sys.argv[1]))\n'
-            'module = u.module_from_spec(spec); spec.loader.exec_module(module); module.scan_all()')
-    runs = [subprocess.Popen([sys.executable, '-B', '-c', scan, SCRATCH], cwd=here, env=e.environ(), stdout=subprocess.PIPE,
+    # Two public sweeps at once, without the command's trash purge: on the test's skewed clock a purge takes a trash entry
+    # still being built (its wrapper has no time stored yet and looks weeks old), which is not what this test is about.
+    sweep = ('import importlib.machinery as m, importlib.util as u, sys\n'
+             'spec = u.spec_from_loader("scratch", m.SourceFileLoader("scratch", sys.argv[1]))\n'
+             'module = u.module_from_spec(spec); spec.loader.exec_module(module)\n'
+             'module.purge_trash = lambda: None\n'
+             'sys.exit(module.main(["sweep"]))')
+    runs = [subprocess.Popen([sys.executable, '-B', '-c', sweep, SCRATCH], cwd=here, env=e.environ(), stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True) for _ in range(2)]
     results = [r.communicate(timeout=60) + (r.returncode,) for r in runs]
-    check(all(r[2] == 0 for r in results), f'two scans together both exit 0: {results}')
+    check(all(r[2] == 0 for r in results), f'two sweeps together both exit 0: {results}')
     trash = [(repo, n) for repo in os.listdir(f'{e.root}/.trash') for n in os.listdir(f'{e.root}/.trash/{repo}')]
     check(len(trash) == 62 and len(set(trash)) == 62, f'every idle entry is trashed once: {len(trash)}')
+    incomplete = [t for t in trash if not os.path.exists(f'{e.root}/.trash/{t[0]}/{t[1]}/data/f.txt')
+                  or not all(os.path.getsize(f'{e.root}/.trash/{t[0]}/{t[1]}/{n}') for n in ('origin', 'trashed', 'size'))]
+    check(not incomplete, f'every trash entry holds its payload and complete records: {incomplete}')
     locks = [str(p) for p in Path(f'{e.root}/.cache').glob('*/scan.lock*')]
     check(not any(held(lock) for lock in locks) and all(Path(lock).name == 'scan.lock' for lock in locks),
           f'no scan lock stays held, none is left under another name: {locks}')
     check(os.path.exists(f'{theirs}/recent/f.txt') and os.path.exists(f'{theirs}/fresh.txt'), 'recent entries stay')
 
 
-def paused_purge(e: Env, scenario: str) -> tuple[str, str]:
-    """Purge A passes the age check of the expired trash entry `old` and pauses (a hook on trashed_at). Meanwhile, in the
-    scenario `purge`, another purge runs; in `restore`, `restore old` runs; then a command trashes a fresh `old` payload.
-    The commands start one after the other, each given two seconds to finish (a trash lock makes them wait for A); A then
-    resumes. Returns the trash folder and the fresh payload's origin, after every command ended."""
+# A command that leaves a marker file when it reaches the trash lock's wait, so a test knows it is about to block on it.
+COMPETITOR = ('import importlib.machinery as m, importlib.util as u, sys\n'
+              'spec = u.spec_from_loader("scratch", m.SourceFileLoader("scratch", sys.argv[1]))\n'
+              'module = u.module_from_spec(spec); spec.loader.exec_module(module)\n'
+              'marker, real = sys.argv[2], module.lock_file\n'
+              'def reaching(lock, wait=False):\n'
+              '    if wait:\n'
+              '        open(marker, "w").close()\n'
+              '    return real(lock, wait)\n'
+              'module.lock_file = reaching\n'
+              'sys.exit(module.main(sys.argv[3:]))')
+
+# Driver-side helpers: start a competitor, wait until it reached the lock, probe whether the lock is held.
+COMPETITOR_HELPERS = ('import fcntl, os, subprocess, sys, time\n'
+                      'def command(marker, *args):\n'
+                      '    return subprocess.Popen([sys.executable, "-B", "-c", COMPETITOR, sys.argv[1], marker, *args],\n'
+                      '                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)\n'
+                      'def reached(p, marker):\n'
+                      '    deadline = time.time() + 60\n'
+                      '    while not os.path.exists(marker) and p.poll() is None and time.time() < deadline:\n'
+                      '        time.sleep(0.01)\n'
+                      '    assert os.path.exists(marker), "the competitor ended or timed out before reaching the trash lock"\n'
+                      'def held(lock):\n'
+                      '    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)\n'
+                      '    try:\n'
+                      '        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+                      '        return False\n'
+                      '    except BlockingIOError:\n'
+                      '        return True\n'
+                      '    finally:\n'
+                      '        os.close(fd)\n')
+
+
+def paused_purge(e: Env, scenario: str) -> tuple[str, str, dict]:
+    """Purge A passes the age check of the expired trash entry `old` and pauses (a hook on trashed_at), holding the trash
+    lock. Meanwhile, in the scenario `purge`, another purge runs to its end (it skips: the lock is busy); in `restore`,
+    `restore old` starts and is awaited at the lock's wait; then a command trashes a fresh `old` payload, awaited the same
+    way; A then resumes. Returns the trash folder, the fresh payload's origin and the competitors' exit codes."""
     repo = e.repo('proj')
     mine = e.session_dir(repo)
     e.make(mine, 'old/f.txt', body='expired')
     entry = age_entry(e.scratch('trash', f'{mine}/old', cwd=repo).stdout.strip(), 8)
     e.make(mine, 'again/old/f.txt', body='fresh')  # trashed while A is paused, under the same name
-    drive = ('import importlib.machinery as m, importlib.util as u, subprocess, sys\n'
+    lock = f'{e.root}/.cache/.trash.lock'
+    drive = (COMPETITOR_HELPERS +
+             'import importlib.machinery as m, importlib.util as u, json\n'
              'spec = u.spec_from_loader("scratch", m.SourceFileLoader("scratch", sys.argv[1]))\n'
              'module = u.module_from_spec(spec); spec.loader.exec_module(module)\n'
-             'real, paused, started = module.trashed_at, [], []\n'
-             'def command(*args):\n'
-             '    p = subprocess.Popen([sys.executable, "-B", sys.argv[1], *args], stdout=subprocess.PIPE,\n'
-             '                         stderr=subprocess.PIPE)\n'
-             '    started.append(p)\n'
-             '    try:\n'
-             '        p.wait(2)\n'
-             '    except subprocess.TimeoutExpired:\n'
-             '        pass\n'
+             'scenario, fresh, lock, marks = sys.argv[2:6]\n'
+             'real, paused, started = module.trashed_at, [], {}\n'
              'def hook(entry):\n'
-             '    held = real(entry)\n'
+             '    held_time = real(entry)\n'
              '    if not paused:\n'
              '        paused.append(1)\n'
-             '        if sys.argv[2] == "purge":\n'
-             '            module.purge_trash()\n'
+             '        assert held(lock), "the purge decides under the trash lock"\n'
+             '        if scenario == "purge":\n'
+             '            started["purge"] = command(marks + "/purge", "list")  # a purge never waits: it ends\n'
+             '            started["purge"].wait(60)\n'
              '        else:\n'
-             '            command("restore", "old")\n'
-             '        command("trash", sys.argv[3])\n'
-             '    return held\n'
+             '            started["restore"] = command(marks + "/restore", "restore", "old")\n'
+             '            reached(started["restore"], marks + "/restore")\n'
+             '        started["trash"] = command(marks + "/trash", "trash", fresh)\n'
+             '        reached(started["trash"], marks + "/trash")\n'
+             '    return held_time\n'
              'module.trashed_at = hook\n'
              'module.purge_trash()\n'
-             'for p in started:\n'
-             '    p.communicate(timeout=30)')
-    out = subprocess.run([sys.executable, '-B', '-c', drive, SCRATCH, scenario, f'{mine}/again/old'], cwd=repo,
-                         env=e.environ(), capture_output=True, text=True, timeout=120)
-    check(out.returncode == 0, f'the driven commands end cleanly: {out.stderr}')
-    return os.path.dirname(entry), f'{mine}/again/old'
+             'print(json.dumps({k: [*p.communicate(timeout=60), p.returncode] for k, p in started.items()}))')
+    marks = f'{e.tmp}/marks'
+    os.makedirs(marks)
+    out = subprocess.run([sys.executable, '-B', '-c', f'COMPETITOR = {COMPETITOR!r}\n' + drive, SCRATCH, scenario,
+                          f'{mine}/again/old', lock, marks], cwd=repo, env=e.environ(), capture_output=True, text=True,
+                         timeout=120)
+    check(out.returncode == 0, f'the driven commands end cleanly: {out.stdout}{out.stderr}')
+    codes = json.loads(out.stdout.splitlines()[-1]) if out.returncode == 0 else {}
+    return os.path.dirname(entry), f'{mine}/again/old', codes
 
 
 def fresh_payloads(trash: str) -> list[str]:
@@ -1059,15 +1099,18 @@ def fresh_payloads(trash: str) -> list[str]:
 
 @test
 def a_purge_paused_after_its_age_check_never_deletes_a_reused_trash_name(e: Env):
-    trash, _ = paused_purge(e, 'purge')
+    trash, _, codes = paused_purge(e, 'purge')
+    check({k: v[2] for k, v in codes.items()} == {'purge': 0, 'trash': 0}, f'the competitors end cleanly: {codes}')
     check('fresh' in fresh_payloads(trash), f'the payload trashed after the age check survives: {os.listdir(trash)}')
 
 
 @test
 def a_restore_while_a_purge_is_paused_never_frees_its_name_for_reuse(e: Env):
-    trash, origin = paused_purge(e, 'restore')
-    # Restore and trash both wait for A's lock and take it in either order: restore may take the fresh entry back.
+    trash, origin, codes = paused_purge(e, 'restore')
+    # Restore and trash both wait for A's lock and take it in either order: restore finds no `old` (A deleted it: exit 2)
+    # or, after the trash, takes the fresh entry back (exit 0).
     back = os.path.exists(f'{origin}/f.txt') and Path(f'{origin}/f.txt').read_text() == 'fresh'
+    check(codes['trash'][2] == 0 and codes['restore'][2] == (0 if back else 2), f'the competitors end as their order says: {codes}')
     check('fresh' in fresh_payloads(trash) or back, f'the payload trashed after the age check survives: {os.listdir(trash)}')
 
 
@@ -1080,39 +1123,32 @@ def a_restore_holds_its_trash_name_from_selection_to_wrapper_removal(e: Env):
     e.make(mine, 'old/f.txt', body='expired')
     entry = e.scratch('trash', f'{mine}/old', cwd=repo).stdout.strip()
     e.make(mine, 'again/old/f.txt', body='fresh')
-    drive = ('import fcntl, importlib.machinery as m, importlib.util as u, json, os, subprocess, sys, time\n'
+    drive = (COMPETITOR_HELPERS +
+             'import importlib.machinery as m, importlib.util as u, json\n'
              'spec = u.spec_from_loader("scratch", m.SourceFileLoader("scratch", sys.argv[1]))\n'
              'module = u.module_from_spec(spec); spec.loader.exec_module(module)\n'
-             'scratch, entry, fresh, lock = sys.argv[1:5]\n'
+             'entry, fresh, lock, marks = sys.argv[2:6]\n'
              'real, outcome = os.rename, {}\n'
-             'def command(*args):\n'
-             '    return subprocess.Popen([sys.executable, "-B", scratch, *args], stdout=subprocess.PIPE,\n'
-             '                            stderr=subprocess.PIPE, text=True)\n'
-             'def held():\n'
-             '    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)\n'
-             '    try:\n'
-             '        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
-             '        return False\n'
-             '    except BlockingIOError:\n'
-             '        return True\n'
-             '    finally:\n'
-             '        os.close(fd)\n'
              'def hook(source, target):\n'
              '    real(source, target)\n'
              '    if str(source) == entry + "/data" and "purge" not in outcome:\n'
              '        open(entry + "/trashed", "w").write(f"{time.time() - 8 * 86400}\\n")  # expired from here on\n'
-             '        purge = command("list")\n'
-             '        outcome["purge"] = purge.communicate(timeout=30)[1], purge.returncode\n'
-             '        outcome["trash"] = command("trash", fresh)\n'
-             '        if not held():  # nothing orders the trash after this restore: it runs to its end now\n'
-             '            outcome["trash"].wait(30)\n'
+             '        assert held(lock), "restore holds the trash lock"\n'
+             '        purge = command(marks + "/purge", "list")  # a purge never waits: it ends\n'
+             '        outcome["purge"] = purge.communicate(timeout=60)[1], purge.returncode\n'
+             '        outcome["trash"] = command(marks + "/trash", "trash", fresh)\n'
+             '        reached(outcome["trash"], marks + "/trash")\n'
+             '        if not held(lock):  # nothing orders the trash after this restore: it runs to its end now\n'
+             '            outcome["trash"].wait(60)\n'
              'os.rename = hook\n'
              'code = module.main(["restore", os.path.basename(entry)])\n'
              'os.rename = real\n'
-             'out, err = outcome["trash"].communicate(timeout=30)\n'
+             'out, err = outcome["trash"].communicate(timeout=60)\n'
              'print(json.dumps({"restore": code, "purge": outcome["purge"], "trash": [out.strip(), err, outcome["trash"].returncode]}))')
-    out = subprocess.run([sys.executable, '-B', '-c', drive, SCRATCH, entry, f'{mine}/again/old', f'{e.root}/.cache/.purge.lock'],
-                         cwd=repo, env=e.environ(), capture_output=True, text=True, timeout=120)
+    marks = f'{e.tmp}/marks'
+    os.makedirs(marks)
+    out = subprocess.run([sys.executable, '-B', '-c', f'COMPETITOR = {COMPETITOR!r}\n' + drive, SCRATCH, entry,
+                          f'{mine}/again/old', f'{e.root}/.cache/.trash.lock', marks], cwd=repo, env=e.environ(), capture_output=True, text=True, timeout=120)
     check(out.returncode == 0, f'the driven commands end cleanly: {out.stdout}{out.stderr}')
     result = json.loads(out.stdout.splitlines()[-1])  # after restore's own line
     check(result['restore'] == 0 and Path(f'{mine}/old/f.txt').read_text() == 'expired', f'restore brings the old payload back: {result}')
@@ -1128,7 +1164,7 @@ def a_trash_lock_that_cannot_be_opened_is_reported_not_skipped_silently(e: Env):
     mine = e.session_dir(repo)
     e.make(mine, 'f/f.txt')
     check(e.scratch('trash', f'{mine}/f', cwd=repo).returncode == 0, 'trashed')
-    lock = f'{e.root}/.cache/.purge.lock'
+    lock = f'{e.root}/.cache/.trash.lock'
     os.remove(lock)
     os.mkdir(lock)  # a directory cannot be opened as the lock file
     out = e.scratch('list', cwd=repo)

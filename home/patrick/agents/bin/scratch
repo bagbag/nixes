@@ -8,7 +8,7 @@ Layout under ${XDG_STATE_HOME:-~/.local/state}/agents/scratch/:
   <repo folder>/shared/<name>/      data shared across sessions or items
   .trash/<repo folder>/<name>[-N]/{origin,trashed,size,data}
   .cache/<repo folder>/{cache.json,scan.lock}   .cache/.scanned.json: when the root was last scanned
-  .cache/.purge.lock                the trash purge's lock
+  .cache/.trash.lock                the lock of the trash's names (trash, restore and purge)
 
 Entries expire on their own: the hourly scan (started by dir and status, one per scratch root; `scratch sweep` runs it
 now) goes over every repository folder, each under its own lock, and trashes every top-level entry unchanged (mtime and
@@ -370,7 +370,7 @@ def trash_lock(wait: bool = True):
     so no name is freed and reused between a purge's age check and its rename, or between restore's selection and its
     wrapper removal. Yields False when wait is off and another holds it. Waiting is brief: holders only rename, create or
     remove wrappers (restore's payload move is a rename too)."""
-    path = root() / '.cache' / '.purge.lock'
+    path = root() / '.cache' / '.trash.lock'
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = lock_file(path, wait)
@@ -533,8 +533,8 @@ def trash_size() -> tuple[int, int]:
 
 def purge_trash() -> None:
     """Rename entries older than TRASH_DAYS to .purging-<name> and delete them in the background. The deciding and the
-    renaming run under the purge lock, so a purge never renames an entry another purge's deletion has since replaced
-    under the same name; a purge finding the lock held skips (the holder is purging)."""
+    renaming run under the trash lock, so a purge never renames an entry another purge's deletion has since replaced
+    under the same name; a purge finding the lock busy skips (trash, restore or another purge holds it)."""
     if not (root() / '.trash').is_dir():
         return  # nothing trashed yet: a read-only command creates nothing
     try:
