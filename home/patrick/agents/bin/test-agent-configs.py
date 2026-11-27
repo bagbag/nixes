@@ -2326,16 +2326,45 @@ def test_shared_board(root: Path) -> None:
         board.bd("create", "t")
         plain = len(calls)
         calls.clear()
-        board.bd("--json", "create", "--graph", "plan.json", verb="create")
+        board.bd("create", "--graph", "plan.json")
     expect(plain == 1, "a plain create failing with 1213 is not replayed (the retry covers the graph create's one sql commit only)", plain)
-    expect(len(calls) == 2, "a graph create behind a global flag (the raw passthrough names the verb) is retried", len(calls))
+    expect(len(calls) == 1, "a graph create whose caller does not say it is one transaction is tried once", len(calls))
+
+    # Through the CLI: the raw passthrough declares only `create --graph` one transaction.
+    def passthrough(message, is_shared, *words):
+        calls, out, errors = [], io.StringIO(), io.StringIO()
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            first = len(calls) == 1
+            return subprocess.CompletedProcess(command, 1 if first else 0, "", message if first else "")
+
+        with patch.object(board.subprocess, "run", fake_run), patch.object(board, "ensure_server", lambda *a: None), patch.object(board, "bd_env", lambda: {}), \
+                patch.object(board.time, "sleep", lambda s: None), patch.object(board, "shared", SimpleNamespace() if is_shared else None), \
+                patch.object(board.sys, "stdin", SimpleNamespace(isatty=lambda: False, read=lambda: "")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
+            code = board.main(["bd", *words])
+        return len(calls), code
+    expect(passthrough("Error 1213 (40001)", False, "create", "--graph", "plan.json") == (2, 0), "the passthrough retries a create --graph 1213")
+    expect(passthrough("Error: foreign key conflicts", True, "update", "t-a", "--title", "x") == (1, 1), "the passthrough does not retry a foreign-key conflict")
+    expect(passthrough("Error 1213 (40001)", False, "update", "t-a", "--title", "x") == (1, 1), "the passthrough does not retry another write's 1213")
+    expect(passthrough("Error 1213 (40001)", False, "create", "t") == (1, 1), "the passthrough does not retry a plain create's 1213")
+    created = []
+    with patch.object(board.subprocess, "run", lambda command, **kw: created.append(command) or subprocess.CompletedProcess(command, 1 if len(created) == 1 else 0, '{"ids": {}}', "Error 1213 (40001)" if len(created) == 1 else "")), \
+            patch.object(board, "ensure_server", lambda *a: None), patch.object(board, "bd_env", lambda: {}), patch.object(board.time, "sleep", lambda s: None), \
+            patch.object(board, "shared", None), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            board.create_plan({"nodes": [{"key": "a", "title": "t", "type": "change-request"}]}, None)
+        except board.BoardError:  # the fake's output carries no ids; only the attempts count here
+            pass
+    expect(len(created) == 2, "create_plan's opt-in (transaction=True) retries the graph create's 1213", len(created))
     expect(attempts("Error: other failure", False, stdout="issue text: Error 1213 (40001)")[0] == 1, "a 1213 marker in issue text on stdout is not retried")
     expect(attempts("", False, stdout='{"error": "graph create: sql commit (regular): Error 1213 (40001): serialization failure"}')[0] == 2, "bd's --json error on stdout is retried")
     calls = []
     with patch.object(board.subprocess, "run", lambda command, **kw: calls.append(command) or subprocess.CompletedProcess(command, 1, "", "Error 1213 (40001)")), \
             patch.object(board, "ensure_server", lambda *a: None), patch.object(board, "bd_env", lambda: {}), patch.object(board.time, "sleep", lambda s: None), \
             patch.object(board, "shared", None), contextlib.redirect_stderr(io.StringIO()):
-        board.bd("create", "--graph", "plan.json")
+        board.bd("create", "--graph", "plan.json", transaction=True)
     expect(len(calls) == board.WRITE_RETRIES + 1, "the 1213 retry stops after WRITE_RETRIES", len(calls))
 
     # What a command reports, and the reachable state of the wait's locks and files.
