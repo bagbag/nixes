@@ -284,8 +284,10 @@ class _Lock:
             os.close(self.fd)  # releases the lock
 
     def require(self) -> None:
+        if self.fd is None:  # the lock file could not be opened: no wait was spent
+            raise RegistryError(f'the registry is not writable ({self.path})')
         if not self.held:
-            raise RegistryError(f'the registry is locked or not writable ({self.path})')
+            raise RegistryError(f'the registry is locked by another writer ({self.path})')
 
 
 def _ps(env, *arguments: str) -> tuple[int, str]:

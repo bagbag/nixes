@@ -10257,15 +10257,14 @@ def test_session_prune(root: Path) -> None:
         run("activate", "solo").check_returncode()
         if Path(state, "aaaa0000-lstd0014.json").exists() or "lstd0014" not in run("ended").stdout.split():
             raise ValueError("activate must prune the idle ended registration")
-        # An unwritable state dir makes a registration write fail at once, with a message, not spin.
+        # An unwritable state dir makes a registration write fail at once, with a message, not spin: a spin ends as the lock refusal.
         Path(state).chmod(0o555)
         try:
-            started = time.time()
             refused = subprocess.run([str(registry), "set-workers", "aaaa0000-live0005", "--workers", "4"], env=env,
                                      capture_output=True, text=True, timeout=HANG_GUARD)
         finally:
             Path(state).chmod(0o755)
-        if refused.returncode == 0 or time.time() - started > 8:  # the registry waits 10 s for the lock: a spin ends after that, not before
+        if refused.returncode == 0 or not refused.stderr or "locked by another writer" in refused.stderr:
             raise ValueError(f"a registration write in a read-only state dir must fail at once: {refused!r}")
         # The prune judges the registrations under the lock: one that registered again while the activation waited for the lock stays.
         register("aaaa0000-back0011", old, 2_000_000_000, "Mon Jan 1 00:00:00 2018")
