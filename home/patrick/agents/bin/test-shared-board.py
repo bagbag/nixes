@@ -438,6 +438,30 @@ def t_child_ids() -> None:
     check(rc == 0 and status_of(newer) == 'in_force' and all(status_of(old) == 'closed' and linked(old, newer, 'supersedes') for old in (first, second)),
           'record --replaces: releasing the set supersedes both drafts', (rc, err, out))
 
+    # A question waiting on a draft closes on the draft's replacement: the supersede hands the wait on, and the close reads it fresh.
+    premise, question = decision('draft a question rests on'), create('a', 'question on the draft', kind='decision')
+    run('a', 'ruling', 'record', premise, str(draft))
+    waited = run('a', 'wait', question, '--on', premise, '--for', 'its premise')[0]
+    replacement = decision('replacement the question closes on')
+    run('a', 'ruling', 'record', replacement, str(draft), '--replaces', premise)
+    rc, out, err, _ = run('a', 'ruling', 'release', replacement, '--closes', f'{question}={replacement}')
+    check(waited == 0 and rc == 0 and status_of(replacement) == 'in_force' and status_of(premise) == 'closed' and status_of(question) == 'closed',
+          'release --closes: a question waiting on the draft its answer replaces closes', (waited, rc, err, out))
+
+    # A planned ruling takes one partial supersede per rule: a first one leaves the next rule supersedable.
+    planned = decision('planned ruling with two rules')
+    run('a', 'ruling', 'record', planned, str(draft))
+    run('a', 'ruling', 'release', planned)
+    closed = run('a', 'close', planned, '--reason', 'planned in the test items')[0]
+    firsts, seconds = decision('revises rule one'), decision('revises rule two')
+    for new, rule in ((firsts, 'Rule 1'), (seconds, 'Rule 2')):
+        run('a', 'ruling', 'record', new, str(draft))
+        run('a', 'ruling', 'release', new)
+    one = run('a', 'ruling', 'supersede', planned, '--with', firsts, '--partial', 'Rule 1')
+    two = run('a', 'ruling', 'supersede', planned, '--with', seconds, '--partial', 'Rule 2')
+    check(closed == 0 and one[0] == 0 and two[0] == 0 and linked(planned, firsts, 'supersedes') and linked(planned, seconds, 'supersedes'),
+          'supersede --partial: a planned ruling takes a second partial supersede of another rule', (closed, one, two))
+
     # Resume a release stopped after its status write and one of its supersedes.
     first, second, third = decision('first old ruling b'), decision('second old ruling b'), decision('third old ruling b')
     for old in (first, second, third):

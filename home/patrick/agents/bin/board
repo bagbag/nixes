@@ -7793,11 +7793,17 @@ def replaceable_refusal(board: Board, old: str) -> BoardError | None:
 
 
 def partial_refusal(board: Board, old: str, rule: str | None) -> BoardError | None:
-    """tracks.partial: a partial revision supersedes a rule in force; a decided record has none, so its one-rule change corrects the record."""
-    if rule is not None and board.by_id.get(old, {}).get('status') == 'decided':
+    """tracks.partial: a partial revision supersedes one rule of a ruling in force (in force, or closed once planned). A decided record has
+    none in force, so its one-rule change corrects the record; any other record (a question, one dropped or replaced whole) has no rule to supersede."""
+    issue = board.by_id.get(old)
+    if rule is None or issue is None:
+        return None
+    if issue['status'] == 'in_force' or (issue['status'] == 'closed' and meta(issue).get('outcome') == 'planned'):
+        return None
+    if issue['status'] == 'decided':
         return refuse('tracks.partial', f'{old}: decided, not yet in force: a partial revision supersedes a rule in force; '
                       f'correct the record with agents board ruling record {old}')
-    return None
+    return refuse('tracks.partial', f"{old}: {issue['status']}, not a ruling in force: a partial revision supersedes a rule in force")
 
 
 def one_revision_refusal(carried: set[tuple[str, str | None]], new: str) -> BoardError | None:
@@ -8336,7 +8342,7 @@ def release(board: Board, args) -> int:
         metadata = issue.get('metadata') if isinstance(issue.get('metadata'), dict) else {}
         for old in board.revises(issue['id']):
             failed += supersede_chain(board, old, issue['id'], metadata.get(REVISES_RULE), actor, {issue['id']})
-    left = close_answered(board, closes, set(args.ids))
+    left = close_answered(Board.load('all'), closes, set(args.ids))  # the supersedes' carried waits are in the snapshot
     return 1 if failed or left else 0
 
 
@@ -8526,7 +8532,7 @@ def supersede(board: Board, args) -> int:
     actor = caller()
     if args.old not in board.by_id:
         raise bad_input(f'unknown {args.old}')
-    if args.partial is not None and (refusal := replaceable_refusal(board, args.old) or partial_refusal(board, args.old, args.partial)):
+    if refusal := partial_refusal(board, args.old, args.partial):
         raise refusal
     if args.partial is None:
         require_open(board, [args.new])  # a full replacement blocks items on the new record until it is planned
