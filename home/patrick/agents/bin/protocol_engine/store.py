@@ -71,11 +71,10 @@ class Store:
 
 
 def refuse_old_release(r: dict | None) -> None:
-    """An open release saved before nixes-2ue4j has `approval`/`conditional`, the retired Approval or Ask step, or a partial
-    supersedes row: its checks ran on a set or rows the engine no longer has, so it is abandoned and started again."""
+    """An open release saved before nixes-2ue4j has `approval`/`conditional` and the retired Approval or Ask step: its checks ran on a set
+    and supersedes the engine no longer computes, so it is abandoned and started again."""
     if r and r.get('protocol') == 'release' and r.get('step') != 'closed' \
-            and ('approval' in r or 'conditional' in r or r.get('step') in ('approval', 'ask')
-                 or any(sup.get('partial') is not None for sup in r.get('supersedes') or [])):
+            and ('approval' in r or 'conditional' in r or r.get('step') in ('approval', 'ask')):
         raise ProtocolError('an open release from before nixes-2ue4j: `protocol abandon`, then start the release again '
                             '(the records stay decided; ones it already put in force stay in force, and its pending closes or supersedes are finished by hand)')
 

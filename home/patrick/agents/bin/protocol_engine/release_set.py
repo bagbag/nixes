@@ -15,7 +15,7 @@ from . import release_files as files
 
 
 # Release: decide.md Release run like a round (r3-q7): the engine sequences the steps, takes the go only from a
-# person origin, checks the owners, and runs board ruling release with the supersedes and the answered closes. The reports carry
+# person origin, checks the owners, and runs board ruling release with the answered closes. The reports carry
 # the judgment. The run uses the round slot (state['round']) with the next run id (r4-q17).
 
 HIT_CLASSES = {
@@ -32,24 +32,21 @@ def in_set(ctx: Context) -> list[str]:
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised')]
 
 
-def release_args(ctx: Context, ids: list[str], closes: dict[str, list[str]]) -> list[str]:
-    """`board ruling release <ids> --closes … --supersedes …`: the submitted records, the questions they answer and the explicit
-    supersedes rows of those records."""
-    return ['ruling', 'release', *ids, *(arg for q, recs in closes.items() for arg in ('--closes', f"{q}={','.join(recs)}")),
-            *(arg for sup in ctx.round['supersedes'] if sup['new'] in ids for arg in ('--supersedes', f"{sup['old']}={sup['new']}"))]
+def release_args(ids: list[str], closes: dict[str, list[str]]) -> list[str]:
+    """`board ruling release <ids> --closes …`: the submitted records and the questions they answer. What they replace the board reads
+    from their revision links (Board check's supersedes are recorded as such, record_replaces)."""
+    return ['ruling', 'release', *ids, *(arg for q, recs in closes.items() for arg in ('--closes', f"{q}={','.join(recs)}"))]
 
 
 def board_plan(ctx: Context, ids: list[str], closes: dict[str, list[str]]) -> dict:
-    """The board's answer for release_args: what it would release, supersede instead (`drafts`) or by the rows, and close, and what
-    it refuses, every check and no write. The board owns these rules; the engine reads them."""
-    return ctx.board.json(*release_args(ctx, ids, closes), '--dry-run', '--json')
+    """The board's answer for release_args: what it would release, supersede instead (`drafts`) and close, and what it refuses, every
+    check and no write. The board owns these rules; the engine reads them."""
+    return ctx.board.json(*release_args(ids, closes), '--dry-run', '--json')
 
 
 def candidates(ctx: Context) -> list[str]:
-    """The carried and released records, but those the explicit supersedes replace."""
-    r = ctx.round
-    replaced = {sup['old'] for sup in r['supersedes']}
-    return [rec['id'] for rec in r['set'] if rec['state'] in ('set', 'revised', 'released') and rec['id'] not in replaced]
+    """The carried and released records."""
+    return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised', 'released')]
 
 
 def closes_of(ctx: Context, ids: list[str]) -> dict[str, list[str]]:
@@ -61,16 +58,15 @@ def settle_submission(ctx: Context) -> dict:
     """What the release submits, from the current state and the board's answer: the one owner Board check, Go, Owners and the
     release command read (nixes-rrnyt, nixes-mph93). The board plans the candidates; the decided ones it supersedes instead
     (`drafts`, r9-q33) leave the submission, and it plans the rest exactly as submitted. A record it refuses leaves for a
-    round with the board's reason, and both plans run again until nothing leaves: board ruling release refuses the whole set otherwise. Returns {ids, closes, replaced (each record
-    superseded, with its replacement), refused (the board's refusals no record's leaving settles: a close or a supersedes row it
-    refuses, or the waits the closes hand on)}."""
+    round with the board's reason, and both plans run again until nothing leaves: board ruling release refuses the whole set otherwise. Returns {ids, closes, replaced (each draft
+    superseded, with its replacement), refused (the board's refusals no record's leaving settles: a close it refuses, or the waits the
+    closes and supersedes hand on)}."""
     r = ctx.round
-    explicit = {sup['old']: sup['new'] for sup in r['supersedes']}
     while True:
         ids = candidates(ctx)
         if ctx.board is None or not [rid for rid in in_set(ctx) if rid in ids]:  # a resumed release whose records are in force: the saved drafts still count
             r['submitted'] = ids
-            return {'ids': ids, 'closes': closes_of(ctx, ids), 'replaced': {**r['drafts'], **explicit}, 'refused': []}
+            return {'ids': ids, 'closes': closes_of(ctx, ids), 'replaced': dict(r['drafts']), 'refused': []}
         whole = board_plan(ctx, ids, closes_of(ctx, ids))
         drafts = {row['id']: row for row in whole['drafts']}
         submitted = [rid for rid in ids if rid not in drafts]
@@ -84,7 +80,7 @@ def settle_submission(ctx: Context) -> dict:
         # kept past this plan (a rerun no longer sees a closed draft), but one that releases now is no draft
         r['drafts'] = {rid: by for rid, by in r['drafts'].items() if rid not in submitted} | {rid: row['by'] for rid, row in drafts.items()}
         r['submitted'] = submitted
-        return {'ids': submitted, 'closes': closes_of(ctx, submitted), 'replaced': {**r['drafts'], **explicit},
+        return {'ids': submitted, 'closes': closes_of(ctx, submitted), 'replaced': dict(r['drafts']),
                 'refused': [row['reason'] for row in exact['refused'] if row['id'] not in ids]}
 
 

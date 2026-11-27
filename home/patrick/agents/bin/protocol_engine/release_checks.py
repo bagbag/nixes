@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import copy
+import tempfile
+from pathlib import Path
 
-from .base import SCOPED_PASSES, lines
+from .base import REVISES, SCOPED_PASSES, lines
 from . import schema, words
 from .boards import statuses
 from .engine import Context, fail
@@ -104,6 +106,8 @@ def board_check_accept(ctx: Context, report: dict) -> str:
     for index, sup in enumerate(supersedes):
         if not isinstance(sup, dict) or schema.problems(schema.Supersede, sup):
             problems.append(f'supersedes[{index}]: {{"old", "new"}}')
+        elif extra := sorted(set(sup) - {'old', 'new'}):  # an earlier form's `partial`: a ruling is superseded whole now
+            problems.append(f"supersedes[{index}]: takes only old and new, not {', '.join(extra)}: " + words.WHOLE_SUPERSEDE)
         elif sup['new'] not in current:
             problems.append(f"supersedes[{index}]: {sup['new']} is not in the set")
         elif sup['old'] not in hit_items(checks, sup['new'], 'revises'):
@@ -118,7 +122,7 @@ def board_check_accept(ctx: Context, report: dict) -> str:
     if problems:
         fail('board check: ' + '; '.join(problems))
     r['checks'] = checks
-    r['supersedes'] = [{'old': sup['old'], 'new': sup['new']} for sup in supersedes]  # the board judges them with the set below (settle_submission)
+    r['supersedes'] = [{'old': sup['old'], 'new': sup['new']} for sup in supersedes]
     r['closes'] = {question: list(dict.fromkeys(recs)) for question, recs in closes.items()}
     ctx.log('board-checked', supersedes=len(supersedes), closes=sorted(closes))
     stopped = apply_changes(ctx, report.get('changed') or {}, 'changed', every=False)
@@ -128,12 +132,40 @@ def board_check_accept(ctx: Context, report: dict) -> str:
         waiting = sorted(hit_items(checks, rid, 'premise'))
         if waiting:
             drop(ctx, rid, words.premise_waits(waiting))
+    record_replaces(ctx)
     found = settle_submission(ctx)  # a record the board refuses leaves before its own rulings are asked; Go, Owners and Release settle it again
     if found['refused']:  # a close the board refuses: the report can still change
         fail('board check: ' + words.board_refusals(found['refused']))
     if not in_set(ctx):
         return stop(ctx, words.EMPTY_SET, [])
     return 'own-rulings'
+
+
+def record_replaces(ctx: Context) -> None:
+    """A supersede the check finds is a replacement by the new record, which is revised in place until its release (decide.md Round 8):
+    the record is recorded again with `--replaces` naming what it already replaces and the new olds, so the board judges each and writes
+    its revision link, and the release supersedes them through the links it walks. A record that links them all already is done (a rerun).
+    A refusal fails the report, which can still change."""
+    olds: dict[str, list[str]] = {}
+    for sup in ctx.round['supersedes']:  # the rows of records still in the set (drop removes the others)
+        olds.setdefault(sup['new'], []).append(sup['old'])
+    if not olds:
+        return
+    rows = ctx.board.json('show', *olds, '--json', '--field', 'description', '--field', 'dependencies')
+    for rid, named in olds.items():
+        row = rows.get(rid) or {}
+        linked = [dep['depends_on_id'] for dep in row.get('dependencies') or [] if dep.get('issue_id') == rid and dep.get('type') == REVISES]
+        if set(named) <= set(linked):
+            continue
+        replaces = ','.join(dict.fromkeys([*linked, *named]))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / f'{rid}.md'
+            path.write_text(row.get('description') or '', encoding='utf-8')
+            result = ctx.board.run('ruling', 'record', rid, str(path), '--replaces', replaces)
+        if result.returncode != 0:
+            fail(f"board check: supersedes of {rid}: `agents board ruling record {rid} <its record> --replaces {replaces}` exited "
+                 f"{result.returncode}: " + (result.stderr.strip() or result.stdout.strip()))
+        ctx.log('replaces-recorded', record=rid, replaces=named)
 
 
 def session_rulings(ctx: Context) -> dict[str, dict]:

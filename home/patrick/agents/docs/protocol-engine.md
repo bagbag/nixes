@@ -413,7 +413,11 @@ session's records`), one run per session, on a board only:
   report lists the revised records with their change (a correction of the
   session's rationale or evidence is a listing, a new clause a question in a
   round: nixes-ylqad). The board check names supersedes and answered questions; a premise hit drops
-  the record.
+  the record. A supersede it names is a replacement by the new record, revised in place until its
+  release (decide.md Round 8): the engine records it again (`agents board ruling record <id>
+  <its record> --replaces <what it already replaces>,<old>`), so the board judges the old record and
+  writes the revision link, and a refusal fails the report. A row takes only `old` and `new`: an
+  earlier form's `partial` is refused, as a ruling is superseded whole.
 - Own rulings mark each ruling sure or not; a record with a ruling not sure
   leaves the set for a round (its reason shows at the next round's Stage), as a
   record leaving at Re-check does (nixes-8pl6d). The release asks no question:
@@ -432,7 +436,7 @@ session's records`), one run per session, on a board only:
   (`release_set.settle_submission`), from the current state, at the board check, Go,
   Owner writes and Release, so a resumed release submits what a
   fresh one would (nixes-rrnyt). The board owns the rules (nixes-mph93): the
-  engine asks `board ruling release <ids> --closes … --supersedes … --dry-run --json` for the
+  engine asks `board ruling release <ids> --closes … --dry-run --json` for the
   candidates, leaves out the drafts it supersedes instead (r9-q33: a record
   another of the set supersedes in full is never released, nixes-2yhcl: it
   writes no owner and closes no question), and asks again for exactly that
@@ -441,19 +445,17 @@ session's records`), one run per session, on a board only:
   nothing leaves. The plan applies every check the real call does and writes
   nothing: it refuses a close whose question has an unsettled blocker outside
   the call and its other closes, a close answered only by a draft the call
-  replaces, a hold on any record the supersede chain reaches, a `--supersedes`
-  row the board would refuse, and two replacements of one record in one
-  release (`tracks.one-per-release`). A compare-and-set
+  replaces, a hold on any record the supersede chain reaches, a wait a
+  supersede hands on that a wait rule refuses (a cycle), and two replacements
+  of one record in one release (`tracks.one-per-release`). A compare-and-set
   failure after a link removal inside the call stays a printed repair. So a record waiting on a dropped record leaves
   too, and, by the released ruling (nixes-hwrj3), one waiting on a record the set
   replaces in full (the supersede moves its wait to the replacement). A close
   stays only on the records that release. A close the board refuses fails the
-  board check report, as a refused supersedes row does; at Release it holds the step, writing nothing.
-  The board check's supersedes rows go to the release as `--supersedes`: their olds leave the candidates. The state keeps
+  board check report; at Release it holds the step, writing nothing. The state keeps
   an early `/release-round` as `stamp` and the go in effect as `go` (the Log
   says `go`); an open release saved before nixes-2ue4j (the retired Approval or
-  Ask step, or a partial supersedes row) is refused: `protocol abandon`, then
-  start it again.
+  Ask step) is refused: `protocol abandon`, then start it again.
 
   Known conservative behaviour (the release guards against mistakes; these
   edges fail safe and get no code): a record dropped at Board check for a
@@ -466,9 +468,10 @@ session's records`), one run per session, on a board only:
   board root, absolute and `~` as written; installed files as rendered),
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending
   items are open, and the record's `## Rule owner` names each written path.
-- Release runs `agents board ruling release` with the answered closes and the
-  supersedes rows, one call the board judges and writes whole; it reads statuses
-  first and reruns the call after a failure, the board skipping what is done.
+- Release runs `agents board ruling release` with the answered closes, one call
+  the board judges whole before its first write; it reads statuses first and
+  reruns the call after a failure, the board skipping what is done and walking
+  the same links on to what is left.
 
 When a batch's answers release held questions (every `waitsOn` answered), the
 round continues with them instead of recording (so do questions an edit added or

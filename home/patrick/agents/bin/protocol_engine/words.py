@@ -791,6 +791,7 @@ def log_text(event: dict) -> str | None:
         # a clean release without closes is "released <ids>" (release-done) alone
         'board-release': f"board ruling release {ids('records')}" + (f" closing {ids('closes')}" if e.get('closes') else '') + (f": exit {e.get('exit')}" if e.get('exit') else '')
         if e.get('exit') or e.get('closes') else None,
+        'replaces-recorded': f"recorded {e.get('record')} again: replaces {ids('replaces')}",
         'superseded': f"superseded {e.get('old')} by {e.get('new')}", 'release-done': f"released {ids('records')}", 'selected': f"selected {ids('selected')}", 'staged': f"staged {ids('questions')}",
         'related': f"{e.get('question')}: {len(e.get('hits') or [])} related items",
         'pass': f"{pass_label(e)}: {pass_words(e)}{summary}", 'classified': classified_words(e),
@@ -1144,7 +1145,10 @@ def not_closed(rid: str, items: list[str]) -> str:
             'record it changes at Re-check (relate) or replace it (supersedes).')
 
 
-BOARD_CHECK_NAMES = ('Name the supersedes and the answered questions: the release supersedes those records and closes those questions '
+WHOLE_SUPERSEDE = 'a ruling is superseded whole (a change to one rule restates the ruling in the new record)'
+
+BOARD_CHECK_NAMES = ('Name the supersedes and the answered questions: the engine records each new record again with `--replaces` (its '
+                     'revision links), its release supersedes those records, and the release closes those questions '
                      '("Answered by released <record>"); every other action is yours. A ruling the check changes '
                      f'goes under `changed` with its reach and, when contained, what it {TOUCHES_HINT}')
 

@@ -737,6 +737,8 @@ def run(apply: bool) -> tuple[int, list[str]]:
             for what, _ in todo:
                 if what in FAILED:
                     print(f'  not converted: {what}: {FAILED[what]}')
+            if phase is partial_supersedes and (stuck := [what for what, _ in todo if what in FAILED]):  # outcomes would read the edge as a whole supersede
+                raise Stop(f"{'; '.join(f'{what}: {FAILED[what]}' for what in stuck)}; nothing after it ran: settle it and run --apply again")
         found += len([what for what, _ in todo if what not in FAILED])
     return found, list(dict.fromkeys(left))
 
