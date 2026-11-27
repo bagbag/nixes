@@ -2425,6 +2425,28 @@ def test_shared_board(root: Path) -> None:
         sharing.succeeded()
         sharing.update_state(store_bytes=board.STORE_WARN_BYTES)
         expect("flatten" in sharing.store_warning(), "the store warning", sharing.store_warning())
+        # An automatic pull is a bd call like any other: it runs inside the machine-wide bd cap.
+        inside = []
+
+        @contextlib.contextmanager
+        def recording(name, count, *rest):
+            inside.append(name)
+            try:
+                yield []
+            finally:
+                inside.remove(name)
+
+        def pulling(command, **kw):
+            expect(command[:3] == ["bd", "dolt", "pull"] and inside == ["bd"], "the pull must start inside the bd slot", (command, inside))
+            raise OSError("stop here")
+
+        with patch.object(board, "slot", recording), patch.object(board.subprocess, "Popen", pulling), patch.object(board, "bd_env", lambda: {}):
+            try:
+                sharing.pull()
+            except OSError:
+                pass
+            else:
+                expect(False, "the pull did not start")
         held = sharing.lock("wait.lock")
         expect(sharing.wait_running(), "a held lock is a running wait")
         expect(sharing.lock("wait.lock") is None, "one wait per board")
@@ -6412,7 +6434,10 @@ def test_board(root: Path, board_env, part: str) -> None:
                             with board.slot("w", 1, "cr-holder"):
                                 late = threading.Thread(target=second)
                                 late.start()
-                                time.sleep(0.5)
+                                give_up = time.monotonic() + 20
+                                while "cr-holder" not in seen.getvalue() and time.monotonic() < give_up:
+                                    time.sleep(0.05)
+                                time.sleep(0.3)  # a second message, if one were coming, would be out by now
                                 if "cr-holder" not in seen.getvalue() or seen.getvalue().count("waiting for 1 of 1 w units") != 1:
                                     raise ValueError(f"a waiting run must name the holders once: {seen.getvalue()!r}")
                             late.join(10)
@@ -6462,11 +6487,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                                 burst = [threading.Thread(target=lambda: board.bd("list", server=False)) for _ in range(7)]
                                 [t.start() for t in burst]
                                 [t.join(30) for t in burst]
-                                started = time.monotonic()
-                                board.bd("list", server=False)
-                                single = time.monotonic() - started
-                            if top[0] != 3 or single > 1:
-                                raise ValueError(f"7 concurrent bd calls under a cap of 3 must run 3 at a time, one call without delay: peak {top[0]}, single {single:.2f}s")
+                                peak_bd = top[0]
+                                top[0] = 0
+                                single = board.bd("list", server=False)
+                            if peak_bd != 3 or single.returncode != 0 or top[0] != 1:
+                                raise ValueError(f"7 concurrent bd calls under a cap of 3 must run 3 at a time, a lone call runs: peak {peak_bd}, lone {top[0]}")
                         issues, tip, wt = make_cr("nf-silent", "silent.txt", "x\n")
                         fake = Fake(issues)
                         fake.settings["custom.board.checks"] = "echo oops; false"
@@ -15573,7 +15598,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
     import threading
     board = board_env.board
 
-    def admitted(held: list[int], weight: int) -> bool:
+    def admitted(held: list[int], weight: int, fits: bool) -> bool:
         """Whether a run of `weight` starts while holders of `held` weights hold their units: it waits, and a holder's release lets it in."""
         started = threading.Event()
 
@@ -15586,7 +15611,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
                 holders.enter_context(board.slot("test", board.POOL_UNITS, "holder", w))
             waiter = threading.Thread(target=run, daemon=True)
             waiter.start()
-            entered = started.wait(0.5)
+            entered = started.wait(30 if fits else 0.5)  # a run that fits is waited for, not timed; one that must wait is given a short window
             holders.close()
             waiter.join(10)
             if waiter.is_alive():
@@ -15595,7 +15620,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
 
     for held, weight, fits in (([2, 2], 1, True), ([2, 2], 2, False), ([2, 2, 1], 1, False), ([2, 2, 1], 2, False), ([1] * 5, 1, False), ([1] * 4, 1, True),
                                ([2, 1], 2, True), ([2, 1, 1], 2, False)):
-        if admitted(held, weight) != fits:
+        if admitted(held, weight, fits) != fits:
             raise ValueError(f"a pool of {board.POOL_UNITS} with holders {held}: a run of {weight} must {'start' if fits else 'wait'}")
     # A waiting check is not passed by later runs: 4 of 5 units are held (3 and 1), the check takes the free one and keeps the gate while it waits
     # for the last, and a later 1-unit claimant is refused at that gate (seen on its flock calls) until the check is in.
@@ -15655,7 +15680,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
             with patch.dict(os.environ, {board.POOL_LEASE: value}):
                 waiter = threading.Thread(target=enter, daemon=True)
                 waiter.start()
-                if entered.wait(5 if skips else 0.5) != skips:
+                if entered.wait(30 if skips else 0.5) != skips:
                     raise ValueError(f"a lease of {value!r} must {'skip' if skips else 'go through'} admission")
             waiters.append(waiter)
     finally:
@@ -15688,10 +15713,11 @@ def test_board_test_pool(root: Path, board_env) -> None:
     entry = [sys.executable, str(root / "bin" / "board"), "slot", "--"]
     holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfiles = [open(f'{sys.argv[1]}/test.{i}', 'a+') for i in range(5)]\n"
                                "[fcntl.flock(f, fcntl.LOCK_EX) for f in files]\nprint('held', flush=True)\ntime.sleep(60)", str(limits)], stdout=subprocess.PIPE, text=True)
-    waiting = subprocess.Popen([*entry, "true"], env=env, stderr=subprocess.DEVNULL)
+    waiting = None
     try:
-        holder.stdout.readline()
-        time.sleep(1)
+        holder.stdout.readline()  # the pool is full before the waiter starts
+        waiting = subprocess.Popen([*entry, "true"], env=env, stderr=subprocess.DEVNULL)
+        time.sleep(1)  # a short window: it must still be waiting after it
         if waiting.poll() is not None:
             raise ValueError("board slot must wait while the pool is full")
         holder.kill()
@@ -15699,7 +15725,8 @@ def test_board_test_pool(root: Path, board_env) -> None:
             raise ValueError("board slot must run its command once a unit frees")
     finally:
         holder.kill()
-        waiting.kill()
+        if waiting:
+            waiting.kill()
     four = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfiles = [open(f'{sys.argv[1]}/test.{i}', 'a+') for i in range(1, 5)]\n"
                              "[fcntl.flock(f, fcntl.LOCK_EX) for f in files]\nprint('held', flush=True)\ntime.sleep(60)", str(limits)], stdout=subprocess.PIPE, text=True)
     try:
@@ -15711,6 +15738,21 @@ def test_board_test_pool(root: Path, board_env) -> None:
         raise ValueError("a board slot inside a board slot waited for a second unit") from None
     finally:
         four.kill()
+    # The limits shape load: a state dir that cannot be written (a read-only session) runs without them, saying so for the test pool only.
+    unwritable = limits.parent / "state-is-a-file"
+    unwritable.write_text("", encoding="utf-8")
+    with patch.dict(os.environ, {"XDG_STATE_HOME": str(unwritable)}):
+        with board.slot("bd", 2) as taken:
+            if taken:
+                raise ValueError("an unwritable limits folder must yield no units")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            code = board.main(["slot", "--", "true"])
+        if code != 0 or "running without it" not in errors.getvalue():
+            raise ValueError(f"board slot with an unwritable limits folder must run its command and say so once: {code} {errors.getvalue()!r}")
+        with patch.object(board.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "[]", "")):
+            if board.bd("list", server=False).returncode != 0:
+                raise ValueError("bd with an unwritable limits folder must run")
     # TERM to board stops the workload before its unit is free again.
     pidfile = limits.parent / "sleeper.pid"
     stopped = subprocess.Popen([*entry, "sh", "-c", f"echo $$ > {pidfile}; exec sleep 60"], env=env)

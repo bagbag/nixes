@@ -326,9 +326,19 @@ def slot(name: str, count: int, label: str | None = None, weight: int = 1) -> It
     A waiter with a label says once, from the gate, who holds the units it could not take (each holder writes its label and pid into its files
     before it leaves the gate)."""
     folder = limits_folder()
-    folder.mkdir(parents=True, exist_ok=True)
-    files = [(folder / f'{name}.{i}').open('a+') for i in range(count)]
-    gate = (folder / f'{name}.gate').open('a+')
+    opened: list = []
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for path in (*(folder / f'{name}.{i}' for i in range(count)), folder / f'{name}.gate'):
+            opened.append(path.open('a+'))
+    except OSError as error:  # a read-only state dir (a sandboxed session): the limits only shape load, so run without them
+        for file in opened:
+            file.close()
+        if label:
+            print(f'board: no {name} limit ({error}); running without it', file=sys.stderr)
+        yield []
+        return
+    *files, gate = opened
     taken: list = []
     try:
         told = False
@@ -1212,16 +1222,17 @@ class Shared:
             self.check_store()
 
     def pull(self) -> None:
-        child = subprocess.Popen(['bd', 'dolt', 'pull', '--remote', self.remote], cwd=self.root, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True, env=bd_env())
-        try:
-            output, _ = child.communicate(timeout=PULL_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(OSError):
-                os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
-            self.failed(f'a pull took over {PULL_TIMEOUT} s')
-            return
+        with slot('bd', BD_SLOTS):
+            child = subprocess.Popen(['bd', 'dolt', 'pull', '--remote', self.remote], cwd=self.root, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True, env=bd_env())
+            try:
+                output, _ = child.communicate(timeout=PULL_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+                self.failed(f'a pull took over {PULL_TIMEOUT} s')
+                return
         if child.returncode == 0:
             self.succeeded()
             self.check_moved()
