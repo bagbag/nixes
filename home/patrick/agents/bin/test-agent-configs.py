@@ -6459,7 +6459,10 @@ def test_board(root: Path, board_env, part: str) -> None:
 
                         # r26: checks pass when no (file, code) failure count rises from the base to the tip (q241); the base is run once per base commit.
                         commit(repo_root, "failures.txt", "a.ts E1\nb.ts E2\n", "baseline failures")
-                        checks_cmd = "cat failures.txt; test ! -s failures.txt"
+                        # board-checks.sh keeps a failed suite's full output and names it on stderr (nixes-2aetg); the verdict names it with the failing tests (nixes-a9cpj).
+                        kept = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"), "suite.out")
+                        kept.write_text("FAILED x.py::test_a - boom\nFAILED x.py::test_b\nFAIL scan_c\nFAILED: d e; f\nFAILED groups: window\n  FAIL indented\n", encoding="utf-8")
+                        checks_cmd = f'cat failures.txt; echo "board-checks: c.ts failed (exit 1); its full output: {kept}" >&2; test ! -s failures.txt'
                         for name, text, passes, compared in (("nf-same", "a.ts E1\nb.ts E2\n# a note\n", True, True), ("nf-fewer", "a.ts E1\n", True, True),
                                                              ("nf-new", "a.ts E1\nb.ts E2\nc.ts E3\n", False, True), ("nf-more", "a.ts E1\na.ts E1\nb.ts E2\n", False, True),
                                                              ("nf-green", "", True, False)):
@@ -6472,14 +6475,9 @@ def test_board(root: Path, board_env, part: str) -> None:
                                     or (not passes and ("new failures" not in output or ("c.ts E3" if name == "nf-new" else "a.ts E1") not in output)) \
                                     or (compared and "check_new=" not in flat) or (not compared and "check_new" in flat and "unset" not in flat and "check_new=" in flat):
                                 raise ValueError(f"check rule {name}: {code} {errors}\n{output}\n{fake.writes()}")
-                        # A rising suite of board-checks.sh is named with its kept output and the failing tests the suite printed (nixes-a9cpj).
-                        with tempfile.TemporaryDirectory() as kept_dir:
-                            kept = Path(kept_dir, "suite.out")
-                            kept.write_text("FAILED x.py::test_a - boom\nFAILED x.py::test_b\nFAIL scan_c\nFAILED: d e; f\nFAILED groups: window\n  FAIL indented\n", encoding="utf-8")
-                            named = board.failed_tests(f"board-checks: x.py failed (exit 1); its full output: {kept}\n", "x.py")
-                            if named != f" (kept output {kept}: x.py::test_a, x.py::test_b, scan_c, +2 more)" \
-                                    or board.failed_tests("board-checks: y.py failed (exit 1); its full output: /none\n", "x.py") != "":
-                                raise ValueError(f"a failed suite must be named with its kept output and a few failing tests: {named!r}")
+                            named = f"c.ts E3: 0 -> 1 (kept output {kept}: x.py::test_a, x.py::test_b, scan_c, +2 more)"
+                            if (name == "nf-new" and named not in output) or (name == "nf-more" and "kept output" in output):  # only the failing suite named in the output is given its kept output
+                                raise ValueError(f"check rule {name} must name the kept output and failing tests of the suite that rose, and only that suite: {output}")
                         # The base run is cached per project (in the common git dir) by base commit and settings, and run once for concurrent users.
                         cache = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "board-base-checks"
                         if len([f for f in cache.iterdir() if not f.name.endswith(".lock")]) != 1:
@@ -10129,13 +10127,14 @@ def test_session_prune(root: Path) -> None:
         holder.wait()
         if run("set-workers", "aaaa0000-live0005", "--workers", "2").returncode != 0:
             raise ValueError("a lock whose holder was killed must be free")
-        holder = hold(2)
+        holder = hold(HANG_GUARD)  # held until released below, however slow the waiter starts
         waiting = subprocess.Popen(["bash", str(registry), "set-workers", "aaaa0000-live0005", "--workers", "3"], env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         time.sleep(0.6)  # absence check: the write must still be waiting for the lock
         held = waiting.poll() is None and json.loads(Path(state, "aaaa0000-live0005.json").read_text(encoding="utf-8")).get("worker_cap") == 2
-        waiting.communicate(timeout=HANG_GUARD)
+        holder.kill()
         holder.wait()
+        waiting.communicate(timeout=HANG_GUARD)
         if not held or waiting.returncode != 0 or json.loads(Path(state, "aaaa0000-live0005.json").read_text(encoding="utf-8")).get("worker_cap") != 3:
             raise ValueError("a registration write must wait for a live holder's lock and then go through")
         # An activity write does not wait for the lock; neither does list.
@@ -10174,13 +10173,14 @@ def test_session_prune(root: Path) -> None:
             raise ValueError(f"a registration write in a read-only state dir must fail at once: {refused!r}")
         # The prune judges the registrations under the lock: one that registered again while the activation waited for the lock stays.
         register("aaaa0000-back0011", old, 2_000_000_000, "Mon Jan 1 00:00:00 2018")
-        holder = hold(2)
+        holder = hold(HANG_GUARD)
         activating = subprocess.Popen(["bash", str(registry), "activate", "solo"], env={**env, "CLAUDE_CODE_SESSION_ID": "bbbb0000-actv0099"},
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         time.sleep(0.6)  # absence check: the activation must still be waiting for the lock
         register("aaaa0000-back0011", recent, os.getpid(), live_started)  # the session registered again while the lock was held
-        activating.communicate(timeout=HANG_GUARD)
+        holder.kill()
         holder.wait()
+        activating.communicate(timeout=HANG_GUARD)
         if activating.returncode != 0 or not Path(state, "aaaa0000-back0011.json").exists() or "back0011" in run("ended").stdout.split():
             raise ValueError("a registration rewritten before the prune took the lock must stay, and its actor stay out of ended")
         # Waiters take turns: none is inside the critical section together with another, none gives up.
@@ -15850,7 +15850,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
         if waiting:
             waiting.kill()
     four = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nfiles = [open(f'{sys.argv[1]}/test.{i}', 'a+') for i in range(1, 5)]\n"
-                             "[fcntl.flock(f, fcntl.LOCK_EX) for f in files]\nprint('held', flush=True)\ntime.sleep(60)", str(limits)], stdout=subprocess.PIPE, text=True)
+                             "[fcntl.flock(f, fcntl.LOCK_EX) for f in files]\nprint('held', flush=True)\ntime.sleep(3600)", str(limits)], stdout=subprocess.PIPE, text=True)
     try:
         four.stdout.readline()
         nested = subprocess.run([*entry, *entry, "true"], env=env, timeout=HANG_GUARD, capture_output=True)
@@ -15921,7 +15921,7 @@ def test_board_test_pool(root: Path, board_env) -> None:
         with contextlib.suppress(ProcessLookupError):
             os.kill(workload, 9)
     # A stop is a stop: TERM to board fails the run whatever the workload returns (its trap exits 0), and what ignores TERM is killed after a grace.
-    stopping = subprocess.Popen([*entry, "sh", "-c", "trap 'exit 0' TERM; sh -c 'trap \"\" TERM; echo $$; exec sleep 30' & wait"], env=env,
+    stopping = subprocess.Popen([*entry, "sh", "-c", "trap 'exit 0' TERM; sh -c 'trap \"\" TERM; echo $$; exec sleep 300' & wait"], env=env,
                                 stdout=subprocess.PIPE, text=True)
     ignorer = int(stopping.stdout.readline())
     try:
@@ -17134,7 +17134,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
 
 
 TEST_LIMIT = 600  # seconds per test; the slowest takes under a minute alone
-CALL_LIMIT = 60  # seconds for one protocol call (each takes a few): a hang ends with every thread's stack instead of the test's limit
+CALL_LIMIT = HANG_GUARD  # seconds for one protocol call (each takes a few): a hang ends with every thread's stack instead of the test's limit
 TEST_DEADLINE = [None]  # monotonic deadline of the test's limit, re-armed after each call's own
 
 

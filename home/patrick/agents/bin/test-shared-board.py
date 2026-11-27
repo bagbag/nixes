@@ -594,7 +594,7 @@ def t_window() -> None:
     check(len(waits()) == 1, 'one wait for the board', waits())
     check(commits('a') == before, 'writes stay uncommitted during the window')
     started = close_window()
-    if not wait_until(lambda: commits('a') > before and not waits()):
+    if not wait_until(lambda: commits('a') > before and not waits(), options.seconds + HANG_GUARD):
         check(False, 'the wait synced and ended', commits('a'))
     elapsed = time.time() - started
     check(elapsed >= options.seconds - 1, f'sync waited for the window ({elapsed:.1f} s of {options.seconds} s)')

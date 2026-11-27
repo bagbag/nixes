@@ -934,6 +934,8 @@ def scan_lock_and_hourly_rule(e: Env):
     wait_for(lambda: json.loads(Path(cache_path(e, repo)).read_text()).get('total_entries') != 9)
     check(json.loads(Path(cache_path(e, repo)).read_text())['total_entries'] == 3, 'a stale root marker is rescanned in the background')
     wait_idle(e, repo)
+    # the scan writes the marker after it releases the lock: wait for the refreshed one before removing it
+    wait_for(lambda: json.loads(Path(marker).read_text()).get('scanned_at', 0) > time.time() - 3600)
     os.unlink(cache_path(e, repo))
     os.unlink(marker)
     e.scratch('status', '--line', cwd=repo)
