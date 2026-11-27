@@ -5516,7 +5516,8 @@ def claim_cr(board: Board, cr: dict, actor: str, kind: str, agreed: bool = False
 
 
 def open_item_refusal(board: Board, cr: dict) -> BoardError | None:
-    """status.items-closed: move's guard items-closed, and the check handover, land_core and prepare_land make before their checks run."""
+    """status.items-closed: move's guard items-closed, and the check handover, land_core and prepare_land make before their checks run
+    (handover again after its check, for an item filed while it ran)."""
     items = board.cr_items(cr['id'])
     return refuse('status.items-closed', f"{cr['id']}: items still open: {', '.join(i['id'] for i in items)}; close them (agents board close {' '.join(i['id'] for i in items)} --reason \"<sha>: …\"), or the planner moves one out (agents board move <item> --to <change request>)") if items else None
 

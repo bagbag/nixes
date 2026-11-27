@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -5422,7 +5423,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         return super().__call__(command, **kwargs)
 
                 fake = FilesDuringCheck(variant(**ready_cr, **done_item))
-                fake.settings["custom.board.checks"] = f"touch {filed}"
+                fake.settings["custom.board.checks"] = f"touch {shlex.quote(str(filed))}"
                 code, _, errors = invoke(["handover", "fx-ovo.c2", "ok"], fake, "aaaa1111")
                 filed.unlink()
                 if code != 1 or "items still open" not in errors or any(args[0] in ("comments", "close") or args[:4] == ["update", "fx-ovo.c2", "--status", "in_review"] for args in fake.writes()):
