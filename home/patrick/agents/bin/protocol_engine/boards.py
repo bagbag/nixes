@@ -104,13 +104,15 @@ def take_and_claim(ctx: Context, gone: list[str], free: list[str]) -> None:
 
 
 def keep_holds(ctx: Context, output: str, verb: str, items: list[str]) -> None:
-    """Records each hold the board printed (`took <id>`, `claimed <id>`) for the round's release the moment it prints, in the saved round
+    """Records each hold the board reported (`took <id>`, `claimed <id>` in its output) for the round's release as soon as the call returns, in the saved round
     too: a refused step saves nothing, yet a batch that fails part way (each id is its own write) or a later failed read leaves the holds
     taken. Only these ids are added to the saved round, nothing of the rejected report."""
     held = [line.split()[1] for line in output.splitlines() if line.startswith(f'{verb} ') and line.split()[1] in items]
+    if not held:
+        return
     ctx.round['claimed'] = [*ctx.round.get('claimed', []), *held]
     saved = ctx.store.load()
-    if held and saved.get('round'):
+    if saved.get('round'):
         saved['round']['claimed'] = [*saved['round'].get('claimed', []), *(item for item in held if item not in saved['round'].get('claimed', []))]
         ctx.store.save(saved)
 

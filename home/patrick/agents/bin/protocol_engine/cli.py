@@ -291,8 +291,8 @@ def cli(argv: list[str]) -> int:
         return 1
     except Exit:
         raise
-    except Exception as error:  # a defect: nothing was saved; say so instead of a stack trace
-        message = f'internal error ({type(error).__name__}: {error}); nothing was saved'
+    except Exception as error:  # a defect: the report was not saved; say so instead of a stack trace
+        message = f'internal error ({type(error).__name__}: {error}); the report was not saved'
         _call.get().stderr.append(f'protocol: {message}\n')
         log_refusal(args, ProtocolError(message))
         return 1

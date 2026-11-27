@@ -272,7 +272,7 @@ A round:
   pass report is accepted only after an observed console run of that pass since its
   last report; invoking a model Skill alone does not mark a run. A report
   applies whole: a refused one, at any step, changes nothing, lists every error
-  and leaves the run open for the resend, except that each hold the board took or claimed (`took <id>`, `claimed <id>`) is saved to the round as the board prints it, so a lost claim or a failed later read never strands one. A legacy question over the text limit gets
+  and leaves the run open for the resend, except that each hold the board took or claimed (`took <id>`, `claimed <id>`) is saved to the round as soon as the board's call returns, so a lost claim or a failed later read never strands one. A legacy question over the text limit gets
   one engine-queued focused step-back sequence, started by the console; if it
   remains too long after that sequence, the model asks the user to shorten it.
   Other invalid questions are reported for a user-directed fix. `protocol edit` (stdin `{"updates", "quote"}`) applies a change the
