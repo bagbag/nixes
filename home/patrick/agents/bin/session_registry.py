@@ -527,9 +527,14 @@ def prune(env) -> int:
 def _write_lines(path: str, lines: list[str]) -> None:
     import tempfile
     handle, pending = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.ended.')
-    with os.fdopen(handle, 'w', encoding='utf-8') as out:
-        out.write(''.join(f'{line}\n' for line in lines))
-    os.replace(pending, path)
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as out:
+            out.write(''.join(f'{line}\n' for line in lines))
+        os.replace(pending, path)
+    except BaseException:
+        if os.path.exists(pending):
+            os.unlink(pending)
+        raise
 
 
 def find(env, fragment: str) -> list[str]:
@@ -632,7 +637,7 @@ def _run(env, command: str, positional: str, pulls: str | None, without: str, wo
     elif command in ('get', 'show'):
         if not positional:
             raise RegistryError(f'{command} needs a session id')
-        entry = show(env, positional, times=True)
+        entry = show(env, positional, times=command == 'show')
         if command == 'show':
             print(_dump(entry))
         elif os.path.isfile(f'{state_dir(env)}/{positional}.json'):  # a session without a registration has no role to print
