@@ -8342,7 +8342,8 @@ def release(board: Board, args) -> int:
         metadata = issue.get('metadata') if isinstance(issue.get('metadata'), dict) else {}
         for old in board.revises(issue['id']):
             failed += supersede_chain(board, old, issue['id'], metadata.get(REVISES_RULE), actor, {issue['id']})
-    left = close_answered(Board.load('all'), closes, set(args.ids))  # the supersedes' carried waits are in the snapshot
+    superseding = closes and any(board.revises(issue['id']) for issue in rulings)
+    left = close_answered(Board.load('all') if superseding else board, closes, set(args.ids))  # the waits a supersede handed on are read
     return 1 if failed or left else 0
 
 
