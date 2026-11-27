@@ -9461,6 +9461,8 @@ elif args[:1] == ["claim"]:
     for item in args[1:]:
         if item in config.get("held", []):
             print(f"{item}: already held by {os.environ.get('BEADS_ACTOR')}")
+        elif item not in config.get("refuse", []):
+            print(f"claimed {item} (task): {item}")  # as the board: each claimed id prints, a refused one fails the call
     sys.exit(1 if set(args[1:]) & set(config.get("refuse", [])) else 0)
 elif args[:1] == ["take"]:  # prints each hold as it changes hands; config "takeStops": the id whose write fails, the earlier ones stay taken
     for item in args[1:]:
@@ -11743,6 +11745,26 @@ def test_protocol(root: Path, part: str) -> None:
             released = [c["args"] for c in calls() if c["args"][0] == "unclaim"]
             if released != [["unclaim", "fx-g1"]]:
                 raise ValueError(f"a take that succeeded before a failing claim must be released by the abandon: {released}")
+            for name, text in saved.items():
+                (session_dir / name).write_text(text)
+
+            # The board's printed holds are saved as they print: a claim batch that loses an id keeps the claimed ones, and a read that
+            # fails after a take keeps the taken one, each in the saved round (not only for the abandon).
+            gone_items["fx-free2"] = {"issue_type": "decision", "status": "open", "title": "free2"}
+            point = stage_round(refuse=["fx-free2"])
+            proto("step", stdin=staged(point, "fx-free", "fx-free2"), cwd=repo, ok=False)
+            kept = json.loads((session_dir / "state.json").read_text())["round"]["claimed"]
+            if kept != ["fx-free"]:
+                raise ValueError(f"a claim batch that loses an id must keep the ones it claimed in the saved round: {kept}")
+            proto("abandon", cwd=repo)
+            for name, text in saved.items():
+                (session_dir / name).write_text(text)
+            point = stage_round(fail=["show fx-g1 --json --field dependencies"])
+            proto("step", stdin=staged(point, "fx-g1"), cwd=repo, ok=False)
+            kept = json.loads((session_dir / "state.json").read_text())["round"]["claimed"]
+            if kept != ["fx-g1"]:
+                raise ValueError(f"a failed read after a take must keep the taken hold in the saved round: {kept}")
+            proto("abandon", cwd=repo)
             for name, text in saved.items():
                 (session_dir / name).write_text(text)
             configure()

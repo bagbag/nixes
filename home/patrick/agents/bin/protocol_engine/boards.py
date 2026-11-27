@@ -85,38 +85,33 @@ def held_decided(board: Board, found: dict | None = None) -> list[str]:
 
 def claim_items(ctx: Context, items: list[str]) -> None:
     """Claims items for the round. A hold the session had before (a decided record awaiting release, `board claim`'s
-    "already held" line) stays the session's: the round releases only what it claimed itself."""
-    output = ctx.board.checked('claim', *items)
-    before = {line.split(':', 1)[0] for line in output.splitlines() if ': already held by ' in line}
-    ctx.round['claimed'] = [*ctx.round.get('claimed', []), *(item for item in items if item not in before)]
+    "already held" line) prints no `claimed` line and stays the session's: the round releases only what it claimed itself."""
+    result = ctx.board.run('claim', *items)
+    keep_holds(ctx, result.stdout, 'claimed', items)
+    if result.returncode != 0:
+        raise ProtocolError(f"`board claim {' '.join(items)}` failed: {(result.stderr or result.stdout).strip()}")
 
 
 def take_and_claim(ctx: Context, gone: list[str], free: list[str]) -> None:
-    """Takes over the gone sessions' holds and claims the free items, both for the round to release. A failure part way leaves what the
-    board did take recorded for the round's release (`keep_taken`), whatever else the failed call would have saved."""
-    took: list[str] = []
-    try:
-        if gone:
-            result = ctx.board.run('take', *gone)
-            # A failed batch can have taken some holds (each is its own write): the round releases them too, as the board printed them.
-            took = [line.split()[1] for line in result.stdout.splitlines() if line.startswith('took ') and line.split()[1] in gone]
-            ctx.round['claimed'] = [*ctx.round.get('claimed', []), *took]
-            if result.returncode != 0:
-                raise ProtocolError(f"`board take {' '.join(gone)}` failed: {(result.stderr or result.stdout).strip()}")
-        if free:
-            claim_items(ctx, free)
-    except ProtocolError:
-        if took:
-            keep_taken(ctx, took)
-        raise
+    """Takes over the gone sessions' holds and claims the free items, both for the round to release."""
+    if gone:
+        result = ctx.board.run('take', *gone)
+        keep_holds(ctx, result.stdout, 'took', gone)
+        if result.returncode != 0:
+            raise ProtocolError(f"`board take {' '.join(gone)}` failed: {(result.stderr or result.stdout).strip()}")
+    if free:
+        claim_items(ctx, free)
 
 
-def keep_taken(ctx: Context, took: list[str]) -> None:
-    """A refused call saves nothing, yet the holds it took outlive the round unless they are recorded: add them to the saved round's
-    release list, and nothing of the rejected report."""
+def keep_holds(ctx: Context, output: str, verb: str, items: list[str]) -> None:
+    """Records each hold the board printed (`took <id>`, `claimed <id>`) for the round's release the moment it prints, in the saved round
+    too: a refused step saves nothing, yet a batch that fails part way (each id is its own write) or a later failed read leaves the holds
+    taken. Only these ids are added to the saved round, nothing of the rejected report."""
+    held = [line.split()[1] for line in output.splitlines() if line.startswith(f'{verb} ') and line.split()[1] in items]
+    ctx.round['claimed'] = [*ctx.round.get('claimed', []), *held]
     saved = ctx.store.load()
-    if saved.get('round'):
-        saved['round']['claimed'] = [*saved['round'].get('claimed', []), *(item for item in took if item not in saved['round'].get('claimed', []))]
+    if held and saved.get('round'):
+        saved['round']['claimed'] = [*saved['round'].get('claimed', []), *(item for item in held if item not in saved['round'].get('claimed', []))]
         ctx.store.save(saved)
 
 
