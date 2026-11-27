@@ -10636,7 +10636,6 @@ def test_protocol(root: Path, part: str) -> None:
             return json.loads(config.read_text(encoding="utf-8"))["items"][rid]["status"]
 
         texts, codex = {"session": "0000-texts001"}, {"session": "0000-cdx00001"}  # the sessions the texts parts drive
-        anchor = "approved-dependencies-settlement-and-retry--implementation-pending"  # a heading slug the release parts name as a rule owner
         def texts_round(word):
             found = re.search(r"(pt\d+) \[pasted\]", proto("start", "round", "--no-board", stdin={"points": [word]}, **texts).stdout)[1]
             proto("step", stdin={"classes": {found: "user"}}, **texts)
@@ -10647,13 +10646,6 @@ def test_protocol(root: Path, part: str) -> None:
         def report(command="", updates=None, observe=True):
             command = command or shown(**texts)["pending"]["command"]
             return proto("step", **texts, observe=observe, stdin={"pass": command, "updates": updates or [], "checked": ["q"]})
-
-        def lens_round(word):
-            """A round whose Step Back and confirmation have converged."""
-            found = texts_round(word)
-            while shown(**texts)["step"] == "check":
-                report()
-            return found
 
         if part == "rounds-a":
             # No open round (R-B3): the null shape, `pending` null, exit 0.
@@ -12100,6 +12092,7 @@ def test_protocol(root: Path, part: str) -> None:
             configure()
 
         if part == "release-b":
+            anchor = "approved-dependencies-settlement-and-retry--implementation-pending"  # a heading slug the release parts name as a rule owner
             # R: a release run (r3-q7, r4-q12..q19): the default set (the session's held decided records), refusals, a contained
             # drop that lapses the typed approval into a dialog, owner checks, a resumable release, spreads, Codex.
             docs = repo / "docs"
@@ -13814,6 +13807,13 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"the Think more goal ends when the question goes out again: {pending_now()}")
             proto("abandon", **texts)
         if part == "texts-c":
+            def lens_round(word):
+                """A round whose Step Back and confirmation have converged."""
+                found = texts_round(word)
+                while shown(**texts)["step"] == "check":
+                    report()
+                return found
+
             # The edit verb: the user's requested change, quoted from a relayed message, applied without a pass or a check rerun.
             qid = lens_round("Edit?")
             before = shown(**texts)
@@ -15427,7 +15427,7 @@ BOARD_RULES_PARTS = (*(f"cases-{shard}" for shard in range(BOARD_RULES_SHARDS)),
 
 @pytest.mark.board
 @pytest.mark.parametrize("phase", BOARD_RULES_PARTS)
-def test_board_rules(root: Path, phase: str) -> None:
+def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     """model.md Write rules as tests (nixes-jczod, nixes-fmf56). Both tables are parsed: every cell reads `runs` or `n/a` outside the open gaps;
     every parser write verb and every non-verb writer has a verb row, and every row a verb; every cell is named by a row or is writer-less; and
     every (verb, input form, kind, cell) of the verb table has a registered case here, none more. A case runs the verb in-process against a
@@ -15737,7 +15737,7 @@ def test_board_rules(root: Path, phase: str) -> None:
         return check
 
     def plan_file(nodes, edges=()):
-        path = Path(tempfile.mkdtemp()) / "plan.json"
+        path = Path(tempfile.mkdtemp(dir=tmp_path)) / "plan.json"
         path.write_text(json.dumps({"nodes": nodes, **({"edges": list(edges)} if edges else {})}), encoding="utf-8")
         return str(path)
 
@@ -15750,7 +15750,7 @@ def test_board_rules(root: Path, phase: str) -> None:
     def holding(item_id, actor):
         return {item_id.replace("-", "_"): {"assignee": actor}}
 
-    body = Path(tempfile.mkdtemp()) / "body.md"
+    body = Path(tempfile.mkdtemp(dir=tmp_path)) / "body.md"
     body.write_text("## Question\nq\n## Alternatives Considered\na\n## Decision\nd\n## Rationale\nr\n## Rule owner\nx\n## Reversal\nrevert\n", encoding="utf-8")
     long_text = "x" * (board.FIELD_LIMIT + 1)
     with_comment = lambda argv, item: lambda writes, fake: any(w[:3] == ["comments", "add", item] for w in writes)
@@ -15830,9 +15830,9 @@ def test_board_rules(root: Path, phase: str) -> None:
         if ready:
             raise ValueError(f"a status snapshot readies {sorted(ready)} whose item waits on an unknown record")
 
-    desc = Path(tempfile.mkdtemp()) / "desc.md"
+    desc = Path(tempfile.mkdtemp(dir=tmp_path)) / "desc.md"
     desc.write_text("d\n", encoding="utf-8")
-    long_file = Path(tempfile.mkdtemp()) / "long.md"
+    long_file = Path(tempfile.mkdtemp(dir=tmp_path)) / "long.md"
     long_file.write_text(long_text, encoding="utf-8")
     CREATE = ["create", "T", "--description-file", str(desc)]
     stub = types.SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: None)
@@ -15841,7 +15841,7 @@ def test_board_rules(root: Path, phase: str) -> None:
     update_has = lambda *words: lambda writes, fake: any(w[:1] == ["update"] and all(word in " ".join(w) for word in words) for w in writes)
     queued = lambda **ids: {key: {"labels": [f"queue:{who}"]} for key, who in ids.items()}
     items_closed = {key: {"status": "closed", "metadata": {"outcome": "done"}} for key in ("r_item", "r_item2")}
-    hand_dir = Path(tempfile.mkdtemp())
+    hand_dir = Path(tempfile.mkdtemp(dir=tmp_path))
     handover_git = ((board, "cr_worktree", lambda main, cid: hand_dir), (board, "cr_base", lambda *a: ("main", None)), (board, "no_own_commits", lambda *a: False),
                     (board, "checked_sync", lambda *a, **k: {"code": 0, "tip": "t1", "baseTip": "b1", "oldTip": "t1", "oldBase": "b1", "output": ""}))
 
@@ -16576,10 +16576,10 @@ def test_board_rules(root: Path, phase: str) -> None:
                     check()
                 except Exception as error:
                     failures.append(f"{name}: {str(error)[:600]}")
-            if phase == "rest":
-                failures += rule_sequences()
-        if failures:
-            raise ValueError(f"{len(failures)} of {sum(ran.values()) + (len(repros) if phase == 'rest' else 0)} write-rule cases and repros fail:\n  " + "\n  ".join(failures))
+            sequence_failures = rule_sequences() if phase == "rest" else []
+        if failures or sequence_failures:
+            raise ValueError(f"{len(failures)} of {sum(ran.values()) + (len(repros) if phase == 'rest' else 0)} write-rule cases and repros fail"
+                             + (f", {len(sequence_failures)} randomized sequences fail" if sequence_failures else "") + ":\n  " + "\n  ".join(failures + sequence_failures))
     os.chdir(previous_cwd)
     scratch_repo.cleanup()
     print(f"board rules {phase}: {sum(ran.values())} of {len(registered)} cases ({ran['run']} run, {ran['static']} static reach, {ran['gap']} open gap) over {len(kinds_run)} cells")
