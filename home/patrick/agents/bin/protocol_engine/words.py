@@ -959,10 +959,6 @@ def board_refuses(reason: str) -> str:
     return f'board ruling release refuses it: {reason}'
 
 
-def partial_draft(by: str, rule: str) -> str:
-    return f"{by} revises its rule{f' {rule}' if rule else ''}: the release supersedes that rule and leaves the record decided"
-
-
 def board_refusals(reasons: list[str]) -> str:
     return 'board ruling release refuses: ' + '; '.join(reasons)
 

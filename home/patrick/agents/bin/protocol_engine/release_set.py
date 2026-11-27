@@ -54,9 +54,8 @@ def closes_of(ctx: Context, ids: list[str]) -> dict[str, list[str]]:
 def settle_submission(ctx: Context) -> dict:
     """What the release submits, from the current state and the board's answer: the one owner Board check, Go, Owners and the
     release command read (nixes-rrnyt, nixes-mph93). The board plans the candidates; the decided ones it supersedes instead
-    (`drafts`, r9-q33) leave the submission, and it plans the rest exactly as submitted. A record it refuses, or a draft it
-    revises one rule of (it stays decided), leaves for a round with the board's reason, and both plans run again until
-    nothing leaves: board ruling release refuses the whole set otherwise. Returns {ids, closes, replaced (each record
+    (`drafts`, r9-q33) leave the submission, and it plans the rest exactly as submitted. A record it refuses leaves for a
+    round with the board's reason, and both plans run again until nothing leaves: board ruling release refuses the whole set otherwise. Returns {ids, closes, replaced (each record
     superseded in full, with its replacement), refused (the board's refusals no record's leaving settles: a close it refuses,
     or the waits the closes hand on)}."""
     r = ctx.round
@@ -72,14 +71,12 @@ def settle_submission(ctx: Context) -> dict:
         exact = board_plan(ctx, submitted, closes_of(ctx, submitted)) if submitted != ids else whole
         refused = {row['id']: row['reason'] for row in [*whole['refused'], *exact['refused']] if row['id']}
         leaving = [(rid, words.board_refuses(refused[rid])) for rid in in_set(ctx) if rid in ids and rid in refused]
-        leaving += [(rid, words.partial_draft(drafts[rid]['by'], drafts[rid]['rule'])) for rid in in_set(ctx)
-                    if rid in drafts and drafts[rid]['rule'] is not None and rid not in refused]
         for rid, reason in leaving:
             drop(ctx, rid, reason)
         if leaving:
             continue
         # kept past this plan (a rerun no longer sees a closed draft), but one that releases now is no draft
-        r['drafts'] = {rid: by for rid, by in r['drafts'].items() if rid not in submitted} | {rid: row['by'] for rid, row in drafts.items() if row['rule'] is None}
+        r['drafts'] = {rid: by for rid, by in r['drafts'].items() if rid not in submitted} | {rid: row['by'] for rid, row in drafts.items()}
         r['submitted'] = submitted
         return {'ids': submitted, 'closes': closes_of(ctx, submitted), 'replaced': {**r['drafts'], **explicit},
                 'refused': [row['reason'] for row in exact['refused'] if row['id'] not in ids]}

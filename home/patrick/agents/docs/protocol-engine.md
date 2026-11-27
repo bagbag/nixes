@@ -437,9 +437,14 @@ session's records`), one run per session, on a board only:
   another of the set supersedes in full is never released, nixes-2yhcl: it
   writes no owner and closes no question), and asks again for exactly that
   submission. A record the board refuses leaves for a round with the board's
-  reason ("board ruling release refuses it: …"), as does a draft it revises one
-  rule of (that rule is superseded, the record stays decided); both plans run
-  again until nothing leaves. So a record waiting on a dropped record leaves
+  reason ("board ruling release refuses it: …"); both plans run again until
+  nothing leaves. The plan applies every check the real call does and writes
+  nothing: it refuses a close whose question has an unsettled blocker outside
+  the call and its other closes, a close answered only by a draft the call
+  replaces, and a hold on any record the supersede chain reaches. Drafts are
+  whole replacements only: the board refuses a partial revision of a decided
+  record, whose one-rule change corrects the record instead. A compare-and-set
+  failure after a link removal inside the call stays a printed repair. So a record waiting on a dropped record leaves
   too, and, by the released ruling (nixes-hwrj3), one waiting on a record the set
   replaces in full (the supersede moves its wait to the replacement). A close
   stays only on the records that release. A close the board refuses fails the

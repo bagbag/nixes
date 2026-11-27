@@ -4144,16 +4144,16 @@ def test_board(root: Path, board_env, part: str) -> None:
                 plan = planned(draft_of, store, reviser)
                 if plan["release"] != [reviser] or plan["drafts"] != [{"id": store, "by": reviser, "rule": None}] or plan["refused"]:
                     raise ValueError(f"a release dry run must name the whole revision's draft, superseded instead of released: {plan}")
-                partial_of = variant(**{"Open cache question": {"status": "decided", "metadata": {"board.revises_rule": "Rule 2"}, "dependencies": [
-                    {"issue_id": reviser, "depends_on_id": store, "type": "tracks"}]}})
-                plan = planned(partial_of, store, reviser)
-                if plan["release"] != [reviser] or plan["drafts"] != [{"id": store, "by": reviser, "rule": "Rule 2"}]:
-                    raise ValueError(f"a release dry run must name a partial revision's draft, which stays decided, with its rule: {plan}")
                 closing = variant(**{"Open cache question": {"status": "decided", "dependencies": [{"issue_id": reviser, "depends_on_id": store, "type": "tracks"}]},
                                      "Loose item": {"issue_type": "decision"}})
                 plan = planned(closing, store, "--closes", f"{ids['Loose item']}={store}")
                 if plan["release"] or [row["id"] for row in plan["refused"]] != [store] or "revises it" not in plan["refused"][0]["reason"]:
                     raise ValueError(f"a release dry run must refuse a draft released without its reviser, with the board's reason: {plan}")
+                # A close answered only by a draft the call replaces is refused, naming the replacement, before any write.
+                fake = Fake(closing)
+                code, _, errors = invoke(["ruling", "release", store, reviser, "--closes", f"{ids['Loose item']}={store}"], fake, "lead0001")
+                if code != 1 or reviser not in errors or fake.writes():
+                    raise ValueError(f"a close answered only by a replaced draft must refuse before any write: {code} {errors!r} {fake.writes()}")
                 plan = planned(closing, reviser, "--closes", f"{ids['Loose item']}={reviser}")
                 if plan["closes"] != {ids["Loose item"]: [reviser]} or plan["refused"] or plan["drafts"] != [{"id": store, "by": reviser, "rule": None}]:
                     raise ValueError(f"a release dry run must name its closes, and a draft outside the call its reviser supersedes: {plan}")
@@ -4207,7 +4207,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or "does not wait" in errors or f"{in_force_peer} waits on" in output:
                     raise ValueError(f"a release's supersede must not make an in-force ruling wait on the new one: {code} {errors!r} {fake.calls}\n{output}")
                 # --closes: answered questions close after the release in dependency order, forced only past rulings of
-                # this release and questions closed before them here (the gjfh4 case); another open blocker leaves one open.
+                # this release and questions closed before them here (the gjfh4 case); another open blocker outside the call refuses it.
                 cache, spike, loose, ready = ids["Open cache question"], ids["Spike perf"], ids["Loose item"], ids["Ready task"]
 
                 def blocks(item, *blockers):
@@ -4217,16 +4217,20 @@ def test_board(root: Path, board_env, part: str) -> None:
                                        "Spike perf": {"issue_type": "decision", "dependencies": blocks(spike, cache, store)},
                                        "Loose item": {"issue_type": "decision", "dependencies": blocks(loose, ready)}})
                 fake = Fake(answering)
-                code, output, errors = invoke(["ruling", "release", store, "--closes", f"{spike}={store}", "--closes", f"{cache}={store}", "--closes", f"{loose}={store}"],
+                code, output, errors = invoke(["ruling", "release", store, "--closes", f"{spike}={store}", "--closes", f"{cache}={store}"],
                                               fake, "lead0001")
                 closes = [args for args in fake.writes() if args[0] == "close"]
-                if code != 1 or closes != [["close", cache, "--reason", f"Answered by released {store}", "--force"],
+                if code != 0 or closes != [["close", cache, "--reason", f"Answered by released {store}", "--force"],
                                            ["close", spike, "--reason", f"Answered by released {store}", "--force"]] \
                         or [w[:3] for w in fake.writes() if w[0] != "comments"][:2] != [["update", store, "--status"], ["batch", "-m", f"board: {ids['Wire caller']} waits on {store}"]] \
-                        or f"{loose}: left open, blocked by {ready}" not in errors \
                         or sum("outcome=superseded" in w for w in fake.writes() if w[0] == "update") != 2 \
                         or f"closed {cache}: answered by released {store}" not in output:
                     raise ValueError(f"board ruling release --closes: {fake.writes()}\n{output}\n{errors}")
+                # A close whose question another open blocker holds outside the call is refused whole before any write (the dry run says the same).
+                fake = Fake(answering)
+                code, _, errors = invoke(["ruling", "release", store, "--closes", f"{loose}={store}"], fake, "lead0001")
+                if code != 1 or fake.writes():
+                    raise ValueError(f"a close blocked outside the call must refuse before any write: {code} {fake.writes()}\n{errors}")
                 # A released ruling outside the release does not leave the answered question open; bd still needs the force.
                 fake = Fake(variant(**{"Open cache question": {"dependencies": blocks(cache, store, ids["Released ruling"])}}))
                 code, _, errors = invoke(["ruling", "release", store, "--closes", f"{cache}={store}"], fake, "lead0001")
@@ -12876,8 +12880,7 @@ def test_protocol(root: Path, part: str) -> None:
             if shown(cwd=repo)["round"] is not None:
                 raise ValueError(f"the release must finish once Owners cover the whole submission: {shown(cwd=repo)['step']}")
             patch_config(health=health_before)
-            # nixes-mph93: the board's plan decides. A partial revision's draft stays decided: it leaves for a round with the board's word,
-            # and the reviser releases alone.
+            # nixes-mph93: the board's plan decides what the release submits.
             def planned_release(*ids, owners):
                 proto("start", "release", *ids, cwd=repo)
                 proto("pass", "--origin", "press", stdin={"command": "release-round", "args": " ".join(ids), "pending": None}, cwd=repo)
@@ -12886,15 +12889,6 @@ def test_protocol(root: Path, part: str) -> None:
                 proto("step", stdin={"rulings": []}, cwd=repo)
                 calls()
                 return proto("step", stdin={"owners": {rid: [{"none": {"reason": "no rule"}}] for rid in owners}}, cwd=repo).stdout
-            patch_config(items={**json.loads(config.read_text())["items"],
-                                "fx-p1": {"status": "decided", "issue_type": "decision", "title": "P1", "assignee": "lead0001"},
-                                "fx-p2": {"status": "decided", "issue_type": "decision", "title": "P2", "assignee": "lead0001"}},
-                         releasePlan={"drafts": [{"id": "fx-p2", "by": "fx-p1", "rule": "Rule 2"}]})
-            out = planned_release("fx-p1", "fx-p2", owners=["fx-p1"])
-            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
-            if made != [["ruling", "release", "fx-p1"]] or "- dropped fx-p2 (fx-p1 revises its rule Rule 2: the release supersedes that rule and leaves the record decided)" not in out \
-                    or shown(cwd=repo)["round"] is not None:
-                raise ValueError(f"a partial revision's draft must leave with the board's word, the reviser releasing alone: {made}\n{out}")
             # A whole draft whose reviser's release failed (its supersede not written) stays out of the submission on the retry, which reruns
             # the release until the board has superseded it.
             patch_config(items={**json.loads(config.read_text())["items"],
@@ -17387,6 +17381,10 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                          ("ruling record", "answers"): refused([*RECORD, "--unratified", "--answers", "r-q"], "cycle", actor=lead,
                                                                issues=W(("r-t", "r-q", "blocks"), ("r-dec", "r-rule", "blocks"), ("r-rule", "r-t", "blocks")))})
     add("blocks.pair", {("ruling record", "waits-on"): wrote([*RECORD, "--waits-on", "r-q"], batch_has("dep remove r-dec r-q"), issues=W(("r-dec", "r-q", "relates-to")), actor=lead)})
+    add("status.release-closes", {("ruling release", "any"): refused(["ruling", "release", "r-dec", "--closes", "r-q=r-dec"], "neither releases", issues=W(("r-q", "r-t", "blocks")), actor=lead)})
+    add("tracks.partial", {("ruling revise", "partial"): refused(["ruling", "revise", "r-dec", "--title", "t", "--body-file", str(body), "--holds", "none", "--partial", "Rule 2"],
+                                                                 "ruling record", actor=lead),
+                           ("ruling supersede", "partial"): refused(["ruling", "supersede", "r-dec", "--with", "r-rule", "--partial", "Rule 2"], "ruling record", actor=lead)})
     add("status.release-holds", {("ruling record", "waits-on"): refused([*RECORD, "--unratified", "--waits-on", "r-q"], "r-q", actor=lead)})
     add("tracks.revisable", {("ruling revise", "any"): refused(["ruling", "revise", "r-q", "--title", "t", "--body-file", str(body), "--holds", "none"], "not yet a ruling", actor=lead),
                              ("ruling record", "replaces"): refused(["ruling", "record", "r-dec", str(body), "--replaces", "r-q"], "not decided or released", actor=lead)})
