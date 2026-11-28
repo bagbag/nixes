@@ -498,9 +498,15 @@ def partial_supersedes(b: Board, left: list[str]) -> list[Step]:
     for issue in b.issues.values():
         marked = {m.group(1) for c in issue.get('comments') or [] if (m := PARTIAL_COMMENT.match(str(c.get('text') or '').strip()))}
         for target, kind in edges(issue):
-            if kind == 'supersedes' and (target in marked or REVISES_RULE in meta(b.issues.get(target, {}))):
+            if kind != 'supersedes':
+                continue
+            if target in marked or REVISES_RULE in meta(b.issues.get(target, {})):
                 steps.append((f"{issue['id']}: the partial supersedes {target} becomes relates-to (a ruling is superseded whole)",
                               Lines(issue['id'], f"dep remove {issue['id']} {target}", f"dep add {issue['id']} {target} relates-to")))
+            elif PLANNED_REASON.match(str(issue.get('close_reason') or '')) and 'outcome' not in meta(issue):
+                left.append(f"{issue['id']}: a planned ruling superseded by {target} with no partial mark: kept as a whole replacement (outcome planned); "
+                            f"if {target} revised only one of its rules, relink it: agents board bd --raw --yes dep remove {issue['id']} {target}, "
+                            f"then agents board bd --raw --yes dep add {issue['id']} {target} relates-to")
     return steps
 
 
@@ -518,8 +524,9 @@ def revision_rules(b: Board, left: list[str]) -> list[Step]:
                for old in b.issues.values()):
             continue
         if issue['status'] != 'closed' and any(kind == TRACKS for _, kind in edges(issue)):
-            left.append(Blocks(f'{item_id}: a pending revision of rule "{rule}" only; a revision replaces the ruling whole: restate the whole ruling '
-                               f'(agents board ruling record {item_id} <file>), then agents board bd --raw --yes update {item_id} --unset-metadata {REVISES_RULE}'))
+            left.append(Blocks(f'{item_id}: a pending revision of rule "{rule}" only; a revision replaces the ruling whole: '
+                               f'agents board bd --raw --yes update {item_id} --unset-metadata {REVISES_RULE}, then right after --mark restate the '
+                               f'whole ruling (agents board ruling record {item_id} <file>)'))
             continue
         steps.append((f'{item_id}: the partial rule "{rule}" dropped', update(item_id, '--unset-metadata', REVISES_RULE)))
     return steps
@@ -554,6 +561,57 @@ def revisions(b: Board, left: list[str]) -> list[Step]:
     return steps
 
 
+def session_states() -> list[tuple[str, dict]]:
+    """This machine's protocol session states (the engine's state folder), for the forms an engine before nixes-2ue4j kept there."""
+    root = Path(BOARD_MODULE.session_registry.state_dir(os.environ))
+    found = []
+    for path in sorted(root.glob('*.protocol/state.json')):
+        try:
+            found.append((path.parent.name.removesuffix('.protocol'), json.loads(path.read_text(encoding='utf-8'))))
+        except (OSError, ValueError) as error:
+            raise Stop(f'unreadable protocol state {path}: {error}') from None
+    return found
+
+
+def legacy_settles(b: Board, left: list[str]) -> list[Step]:
+    """An engine before nixes-2ue4j kept the questions a decided record settles in its session state (`settles`: record -> questions);
+    the release closes what the record's `answers` names now. The open ones merge into a decided record's answers."""
+    settled: dict[str, list[str]] = {}
+    for _, state in session_states():
+        for rid, items in (state.get('settles') if isinstance(state.get('settles'), dict) else {}).items():
+            if isinstance(items, list):
+                settled.setdefault(rid, []).extend(item for item in items if isinstance(item, str))
+    steps = []
+    for rid, items in settled.items():
+        issue = b.issues.get(rid, {})
+        if issue.get('issue_type') != 'decision' or issue.get('status') != 'decided':
+            continue
+        try:
+            stored = json.loads(meta(issue).get('answers') or '[]')
+        except ValueError:
+            stored = None
+        if not isinstance(stored, list):
+            left.append(Blocks(f"{rid}: its answers metadata is no JSON list ({meta(issue).get('answers')!r}); fix it by hand, then run --apply again"))
+            continue
+        new = [item for item in dict.fromkeys(items) if item not in stored and b.issues.get(item, {}).get('status') == 'open']
+        if new:
+            steps.append((f"{rid}: the questions its session state settles ({', '.join(new)}) join its answers",
+                          update(rid, '--set-metadata', f"answers={json.dumps([*stored, *new])}")))
+    return steps
+
+
+def old_releases(b: Board, left: list[str]) -> list[Step]:
+    """A release left open by an engine before nixes-2ue4j (no `staged`, or the retired Approval or Ask step) would send its old Board
+    check rows as Go's inputs: listed until its session abandons it."""
+    for session, state in session_states():
+        r = state.get('round') if isinstance(state.get('round'), dict) else {}
+        if r.get('protocol') == 'release' and r.get('step') != 'closed' \
+                and ('staged' not in r or 'approval' in r or 'conditional' in r or r.get('step') in ('approval', 'ask')):
+            left.append(Blocks(f"session {session}: an open release from before nixes-2ue4j ({r.get('id')}, step {r.get('step')}, {r.get('repo') or 'no board'}): "
+                               f"protocol abandon --session {session}, then restart the release after --mark (its records stay decided)"))
+    return []
+
+
 PLANNED_REASON = re.compile(r'\s*planned\b', re.IGNORECASE)  # "Planned in …", "Planned: carried into …": planning closes the ruling it claimed
 DROPPED_REASON = re.compile(r'\s*dropped\b', re.IGNORECASE)
 
@@ -561,9 +619,11 @@ DROPPED_REASON = re.compile(r'\s*dropped\b', re.IGNORECASE)
 def decision_outcome(issue: dict) -> str | None:
     """A closed decision's outcome from what the record says; None when it says none of the three (the agent settles it, nothing is guessed)."""
     why = str(issue.get('close_reason') or '')
+    if PLANNED_REASON.match(why):
+        return 'planned'  # a replaced planned ruling keeps its close and gets only the edge (model.md supersedes.row)
     if any(kind == 'supersedes' for _, kind in edges(issue)) or SUPERSEDED_REASON.match(why):
         return 'superseded'
-    return 'planned' if PLANNED_REASON.match(why) else 'dropped' if DROPPED_REASON.match(why) else None
+    return 'dropped' if DROPPED_REASON.match(why) else None
 
 
 def outcomes(b: Board, left: list[str]) -> list[Step]:
@@ -726,7 +786,7 @@ def retired_metadata(b: Board, left: list[str]) -> list[Step]:
     return steps
 
 
-PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, authors, dates, partial_supersedes, revision_rules, revisions, outcomes, links, ratifications, human_gates, rulings)  # kinds first: an item is a task in a change request
+PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, authors, dates, partial_supersedes, revision_rules, revisions, legacy_settles, old_releases, outcomes, links, ratifications, human_gates, rulings)  # kinds first: an item is a task in a change request
 
 
 def check_status_custom() -> None:

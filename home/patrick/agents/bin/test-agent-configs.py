@@ -4579,6 +4579,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                     if code or [w[0] for w in fake.writes()] != ["update", "update", "close", "batch"] or closed(fake) != ["fx-d1"] \
                             or edges_of(fake) != [f"dep add fx-d1 {question} supersedes\n"]:
                         raise ValueError(f"board ruling record --replaces must supersede a decided record at once: {code} {errors!r} {fake.calls}")
+                    # A waiter of the draft that the replacement already waits on: handing its wait over would close a cycle, so Record refuses
+                    # before any close; the waiter is never skipped (its premise would be dropped).
+                    fake = Fake(replacing(dec("fx-d1", "decided"), dec("fx-w", "open", ("fx-w", "fx-d1", "blocks")),
+                                          **{"Open cache question": {"dependencies": [{"issue_id": question, "depends_on_id": "fx-w", "type": "blocks"}]}}))
+                    code, output, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1"], fake, "lead0001")
+                    if code != 1 or "cycle" not in errors or closed(fake):
+                        raise ValueError(f"a draft's waiter the replacement waits on must refuse the replacement, not be skipped: {code} {errors!r} {fake.writes()}")
                     away = ["--unratified"]
                     fake = Fake(replacing(dec("fx-d1", "decided")))
                     code, output, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1", *away], fake, "lead0001")
@@ -8250,6 +8257,20 @@ def test_board(root: Path, board_env, part: str) -> None:
                         if code == 0 or "changed during the check" not in errors or any(a.startswith("check_") for a in flat(moved_fake)):
                             raise ValueError(f"a CR changed while its gate ran must store nothing: {code} {errors} {moved_fake.writes()}")
                         git("reset", "-q", "--hard", tip3, cwd=wt3)
+                        # An item filed in the CR while its gate runs refuses the result too (nixes-zzyhw #15).
+                        view_of("ed3", issues3)
+                        filed_fake = Fake(json.loads(json.dumps(issues3)))
+
+                        def filing_gate(cwd, command):
+                            filed_fake.issues.append({"id": "ed3.9", "title": "late", "status": "open", "issue_type": "task", "metadata": {},
+                                                      "dependencies": [{"issue_id": "ed3.9", "depends_on_id": "ed3", "type": "parent-child"}]})
+                            return real_shell(cwd, command)
+                        with patch.object(board, "run_shell_full", filing_gate), open(Path(wt3).parent / "ed3-lock", "w") as lock_file, \
+                                patch.dict(board._write_lock, {"handle": lock_file}):
+                            code, _, errors = invoke(["cr", "edits", "ed3", "--tip", tip3, "--commit", "-m", "Fix", "--gate", "true"], filed_fake, "lead0001")
+                        if code == 0 or "open items ed3.9" not in errors or any(a.startswith("check_") for a in flat(filed_fake)):
+                            raise ValueError(f"an item filed while the gate ran must refuse the result: {code} {errors} {filed_fake.writes()}")
+                        git("reset", "-q", "--hard", tip3, cwd=wt3)
                         # Without a gate flag the full checks run (r11-q38); a Return commits with --no-gate, which stores no check at all.
                         view_of("ed3", issues3)
                         code, output, errors, fake = edits("ed3", tip3, "--commit", "-m", "Edit", issues=issues3)
@@ -10757,6 +10778,34 @@ def test_board_model(root: Path) -> None:
         failed = converter.apply_grouped([("good", converter.Update("ok1", "--set-metadata", "k=v")), ("worse", converter.Update("bad", "--set-metadata", "k=v"))])
         if list(failed) != ["worse"] or "cycle" not in failed["worse"] or [call[0][1:3] for call in sent if call[0][0] == "update"] != [("ok1", "bad"), ("ok1", "--set-metadata"), ("bad", "--set-metadata")]:
             raise ValueError(f"a grouped call that fails must be retried per record, naming the record bd refuses: {failed} {sent}")
+    # A planned ruling with a supersedes edge and no partial mark keeps outcome planned, its edge, and is listed without blocking --mark (nixes-amxmc).
+    dep = lambda a, b, kind: {"issue_id": a, "depends_on_id": b, "type": kind}
+    rows = {"old": {"id": "old", "issue_type": "decision", "status": "closed", "close_reason": "planned in x-cr", "dependencies": [dep("old", "new", "supersedes")]},
+            "new": {"id": "new", "issue_type": "decision", "status": "in_force", "dependencies": []},
+            "d1": {"id": "d1", "issue_type": "decision", "status": "decided", "metadata": {"answers": '["q0"]'}, "dependencies": []},
+            "d2": {"id": "d2", "issue_type": "decision", "status": "in_force", "dependencies": []},
+            **{q: {"id": q, "issue_type": "decision", "status": status, "dependencies": []} for q, status in (("q0", "open"), ("q1", "open"), ("q2", "closed"), ("q3", "open"))}}
+    with patch.object(converter, "snapshot", lambda: json.loads(json.dumps(rows))):
+        deck, left = converter.Board(), []
+        steps = converter.partial_supersedes(deck, left)
+        if converter.decision_outcome(rows["old"]) != "planned" or steps or len(left) != 1 or isinstance(left[0], converter.Blocks) \
+                or "dep add old new relates-to" not in left[0]:
+            raise ValueError(f"an unmarked supersedes on a planned ruling stays whole, outcome planned, listed with its relink: {steps} {left}")
+        # An older engine's session state: its settles join a decided record's answers (the open questions only), and an open release of
+        # its form blocks --mark until abandoned (nixes-bdvj9, nixes-cugoi).
+        states = Path(tempfile.mkdtemp())
+        for session, state in (("s-old", {"settles": {"d1": ["q1", "q2"], "d2": ["q3"]}, "round": {"protocol": "release", "id": "r4", "step": "approval"}}),
+                               ("s-new", {"settles": {}, "round": {"protocol": "release", "id": "r9", "step": "go", "staged": {}}})):
+            (states / f"{session}.protocol").mkdir()
+            (states / f"{session}.protocol" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        with patch.dict(os.environ, {"AGENT_SESSION_STATE_DIR": str(states)}):
+            left = []
+            settled = converter.legacy_settles(deck, left)
+            converter.old_releases(deck, left)
+        if [what for what, _ in settled] != ["d1: the questions its session state settles (q1) join its answers"] \
+                or settled[0][1].flags != ("--set-metadata", 'answers=["q0", "q1"]') \
+                or len(left) != 1 or not isinstance(left[0], converter.Blocks) or "protocol abandon --session s-old" not in left[0]:
+            raise ValueError(f"legacy settles join a decided record's answers; an old open release blocks the mark: {settled} {left}")
     # The marker is the model version bin/board owns; a converter older than the board's marker refuses and writes nothing.
     if converter.MODEL != board.MODEL or converter.MODEL_KEY != board.MODEL_KEY:
         raise ValueError("convert-stored-forms.py must take MODEL and MODEL_KEY from bin/board")
@@ -12923,7 +12972,7 @@ def test_protocol(root: Path, part: str) -> None:
             # the close refusal failed wrote it already, so the report sent again finds it done.
             logged = calls()
             refused("step", stdin={**board_check, "supersedes": [{"old": "fx-old", "new": "fx-r1", "partial": "Rule 2"}]},
-                    needle="takes only old and new, not partial", cwd=repo)  # an earlier form's partial row: refused before any write
+                    needle="takes only old and new, not partial", cwd=repo)  # a row with another key: refused before any write
             logged += calls()
             proto("step", stdin=board_check, cwd=repo)
             logged += calls()
@@ -13625,18 +13674,6 @@ def test_protocol(root: Path, part: str) -> None:
             if releases() != [["ruling", "release", "fx-cn"]] or shown(cwd=repo)["round"] is not None:
                 raise ValueError("a resumed release sends no close of a record that does not release")
             edit_state(lambda document: document.update(dropReasons={}))
-            # An open release saved before nixes-2ue4j (`approval`/`conditional`, the retired Approval or Ask step) is refused with the way
-            # out; `protocol abandon` still works and a fresh release starts.
-            for rid, old_form in (("fx-ua", dict(approval=None, conditional=None, step="ask")),):
-                fresh(rid)
-                stamped_release(rid)
-                edit_state(lambda document: document["round"].update(**old_form))
-                for command in (("show",), ("step",)):
-                    refused(*command, stdin={} if command == ("step",) else None, needle="an open release from before nixes-2ue4j: `protocol abandon`", cwd=repo)
-                proto("abandon", cwd=repo)
-                if shown(cwd=repo)["round"] is not None:
-                    raise ValueError("abandon must close a refused old release")
-                edit_state(lambda document: document.update(dropReasons={}))
             configure()
 
 
@@ -16076,7 +16113,7 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"a later pass corrects the explored ideas: {comments}")
             proto("step", stdin={"records": {}}, **away)
 
-            # An acted rule question closes what it settles at once, and its reversal reopens them (r31-q143); they are not unclaimed afterwards.
+            # An acted rule question closes what it settles at once; its reversal is a revision, not a reopen (nixes-aquas); they are not unclaimed afterwards.
             configure(related={}, newIds=["fx-rule"])
             patch_config(health={"counts": counts, "items": {"questions": [
                 {"id": rid, "status": "open", "type": "decision", "title": f"{rid}?", "priority": 1, "blockedBy": []} for rid in ("fx-a", "fx-b")]}})
@@ -16095,9 +16132,9 @@ def test_protocol(root: Path, part: str) -> None:
             recording = [args for args in acted if args[:2] == ["ruling", "record"]]  # one call records it and closes what it answers (nixes-ymay1)
             if len(recording) != 1 or recording[0][-2:] != ["--answers", "fx-a,fx-b"] or "--unratified" not in recording[0] \
                     or any(args[:1] in (["close"], ["wait"]) for args in acted) \
-                    or "`agents board reopen fx-a fx-b`" not in reversal \
+                    or "`agents board ruling revise <this record's id>`" not in reversal or "agents board reopen" in reversal \
                     or any(args[0] == "unclaim" and ("fx-a" in args or "fx-b" in args) for args in acted):
-                raise ValueError(f"an away ruling closes what it settles, and its reversal reopens them:\n{acted}\n{reversal}")
+                raise ValueError(f"an away ruling closes what it settles, and its reversal names a revision:\n{acted}\n{reversal}")
 
             # E (nixes-9cbib, nixes-rzfij): an away ruling comes into force only on settled premises. fx-c waits on the open question fx-p:
             # a rule question settling fx-c stays an open question waiting on fx-p with its answer kept; with fx-p acted in the same Record,
@@ -17115,14 +17152,6 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                 raise ValueError(f"must write it: board {argv} as {actor}: {code} {err.strip()[-400:]!r} {fake.writes()}")
         return check
 
-    def no_write_of(argv, text, issues, actor):
-        """The call writes nothing that contains `text` (it may be refused or end early)."""
-        def check(case_cell=None):
-            *_, fake = run(argv, issues, actor)
-            if wrong := [x for x in fake.calls if text in (x[1] or "") or text in " ".join(x[0])]:
-                raise ValueError(f"board {argv} wrote {text!r}: {wrong}")
-        return check
-
     def contributors(issues, expected):
         unlocks = board.Board(issues).unlocks
         if set(unlocks.impact) != expected:
@@ -17590,13 +17619,23 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                   ("ruling revise", "any"): refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"], "already replaced by r-q",
                                                                    issues=revises(("r-q", "r-rule")), actor=lead),
                                   ("ruling release", "any"): refused([*RELEASE, "--inputs", inputs({"r-dec": {"replaces": ["r-rule"]}})], "replaced by", issues=revises(("r-q", "r-rule")), actor=lead),
-                                  ("ruling supersede", "any"): refused(SUPERSEDE, "already replaced by r-q", issues=revises(("r-q", "r-rule"), **held_new), actor=solo)})
+                                  ("ruling supersede", "any"): refused(SUPERSEDE, "already replaced by r-q", issues=revises(("r-q", "r-rule"), **held_new), actor=solo),
+                                  # a dropped draft keeps its sets: reopened while another live record replaces the same record, it would be a second claim (nixes-mnnfk)
+                                  **{("reopen", "any", kind): refused(["reopen", "r-q2x"], "would be a second replacer", issues=revises(("r-q", "r-rule"), ("r-q2x", "r-rule")), actor=None)
+                                     if kind == "decision" else None for kind in ("task", "decision", "gate", "milestone")}})
     # Rule 2: a question closes once, by every live record answering it, in one release.
     add("answers.one-release", {("ruling release", "any"): refused(RELEASE, "release them together", actor=lead,
                                                                   issues=[*answering(("r-dec", "r-q")), record("r-dec2", "decision", status="decided", metadata={"answers": '["r-q"]'})])})
     # Go's inputs carry the go's stamp: a record edited since is refused (the engine asks for the go again).
     add("status.release-inputs", {("ruling release", "any"): refused([*RELEASE, "--inputs", inputs({"r-dec": {"approved": {"text": "0" * 64, "replaces": [], "answers": []}}})],
                                                                      "changed after the go", actor=lead)})
+
+    def malformed_inputs():
+        """A malformed field of Go's inputs is bad input before any write, not a crash at use."""
+        for given in ({"text": 5}, {"approved": {"text": "0" * 64, "replaces": [["r-rule"]], "answers": []}}):
+            code, _, err, fake = run([*RELEASE, "--inputs", inputs({"r-dec": given})], None, lead)
+            if code != 1 or "records.r-dec" not in err or "Traceback" in err or fake.writes():
+                raise ValueError(f"--inputs {given} must be refused as bad input before any write: {code} {err[-300:]!r} {fake.writes()}")
     add("status.row", {("ruling supersede", "any"): refused(SUPERSEDE, None, actor=solo)})  # the replacement must be the caller's
     add("status.release-done", {("claim", "any"): refused(["claim", "r-rule"], "release is not done", issues=revises(("r-rule", "r-dec")), actor=planner),
                                 ("take", "any"): refused(["take", "r-rule"], "release is not done", issues=revises(("r-rule", "r-dec")), actor=agent),
@@ -17656,7 +17695,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     # Rule cases still static (review-deep-pzbhv F8: outside the fix pass nixes-7mj0n); any other rule cell's case must run the verb.
     static_left = {("bd", "any", "raw.door"), ("close", "conflict", "blocks.no-dropped-close"), ("cr request-review", "any", "comments.size"),
                    ("create", "for", "queue.attended"), *(("field apply", "any", cell) for cell in ("content.export", "content.hold", "content.size", "held-record.write")),
-                   ("gate create", "any", "blocks.cycle"), ("gate create", "any", "blocks.target"), ("reopen", "any", "supersedes.row"),
+                   ("gate create", "any", "blocks.cycle"), ("gate create", "any", "blocks.target"), ("reopen", "any", "supersedes.row"), ("reopen", "any", "replaces.one-replacer"),
                    *(("return", "finding", cell) for cell in ("labels.form", "parent-child.item-create", "parent-child.kind-fit", "parent-child.open-parent", "parent-child.work-needs-cr", "queue.route")),
                    ("share", "any", "held-record.write"), ("share", "any", "queue.owner")}
     registered, ran, kinds_run = {}, collections.Counter(), collections.Counter()
@@ -17887,9 +17926,10 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                     issues=[*answering(("r-dec", "r-q"), ("r-dec", "r-q2")), record("r-q2", "decision", waits=["r-q"])], actor=lead),
                 "N2 a stopped record reruns to the end": lambda case_cell=None: record_rerun_after_stop(),
                 "R1 record stops before superseding when a replaced record's waiter cannot be moved": lambda case_cell=None: record_stops_on_failed_transfer(),
-                "P4 release leaves a question it cannot close, and its waiters, alone": no_write_of(
-                    RELEASE, "dep add r-t r-dec",
-                    [*answering(("r-dec", "r-q2"), edges=(("r-t", "r-q2", "blocks"),)), record("r-q2", "decision", waits=["r-q"])], lead),
+                "malformed --inputs are bad input before any write": lambda case_cell=None: malformed_inputs(),
+                "P4 release refuses a question it cannot close, before any write (its waiters stay)": refused(
+                    RELEASE, "r-q2", cell="status.release-closes", actor=lead,
+                    issues=[*answering(("r-dec", "r-q2"), edges=(("r-t", "r-q2", "blocks"),)), record("r-q2", "decision", waits=["r-q"])]),
                 # P3: the premise and the carried wait are one edge check (R waits on P, which waits on the question R answers: a cycle)
                 "P3 record refuses a premise that waits on the question it answers": refused(
                     ["ruling", "record", "r-dec", str(body), "--unratified", "--waits-on", "r-rule", "--answers", "r-q"], "cycle", cell="blocks.cycle", actor=lead, issues=W(("r-rule", "r-q", "blocks"))),

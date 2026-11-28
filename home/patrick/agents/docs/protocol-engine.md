@@ -319,7 +319,8 @@ A round:
   solo` for a person who is back. `act` takes the recommendation as the answer
   (origin `away`, which no verb accepts from a caller, so no person origin can pass as
   it): Record then asks `reversal` beside the rationale and rule owner, writes a
-  `## Reversal` section, runs `agents board ruling record … --unratified`, which releases the
+  `## Reversal` section (ending in its one undo, `agents board ruling revise`: a reopened answered question would leave
+  the release unfinished), runs `agents board ruling record … --unratified`, which releases the
   ruling and files a related `Confirm or revise` question, and the
   record's source line reads `Away round (autopilot took the recommendation; no
   person answered), <date>: "<option>"`. `park` leaves the question an open, unassigned
@@ -458,8 +459,8 @@ session's records`), one run per session, on a board only:
   Phase 0 replaces the draft first, handing its waiters to the replacement, which the same call brings into force). The release step runs the release until the dry run has nothing left to
   write and refuses nothing (the done rule, `status.release-done`). The state keeps
   an early `/release-round` as `stamp`, the go in effect as `go`, the staged texts as `staged` and
-  the go's stamps as `approved` (the Log says `go`); an open release saved before nixes-2ue4j (no
-  `staged`, or the retired Approval or Ask step) is refused: `protocol abandon`, then restart the release.
+  the go's stamps as `approved` (the Log says `go`); an open release saved before nixes-2ue4j is
+  /board-migrate's to settle (`--mark` refuses while one is open).
 
   Known conservative behaviour (the release guards against mistakes; these
   edges fail safe and get no code): a late drop can leave a blocked record in a
@@ -475,7 +476,7 @@ session's records`), one run per session, on a board only:
   writes left; it then asks the dry run again, and the release is done only when
   nothing is left to write and nothing is refused, so a rerun after a stop
   finishes from the board (the engine keeps no completion logic of its own). The
-  closing report names the supersedes from the board's write lists.
+  closing report names the supersedes from the board's stored edges.
 
 When a batch's answers release held questions (every `waitsOn` answered), the
 round continues with them instead of recording (so do questions an edit added or

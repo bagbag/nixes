@@ -621,7 +621,7 @@ MOVES = (
     Move('unclaim', 'milestone', ('open',), '=', '*', '-', FREE_HOLD),
     Move('close', 'milestone', ('open',), 'closed', '*', '-', ATTENDED_CLOSE, ('reason',), ('accepted',)),
     Move('reopen', 'milestone', ('closed',), 'open', '*', '-', ATTENDED_CLOSE),
-    Move('reopen', 'decision', ('closed',), 'open', '*', '-', DECIDING_CLOSE, ('not-superseded', 'no-dropped-target')),
+    Move('reopen', 'decision', ('closed',), 'open', '*', '-', DECIDING_CLOSE, ('not-superseded', 'one-replacer', 'no-dropped-target')),
     Move('close', 'gate', ('open',), 'closed', '*', '-', ('attended', 'user'), ('reason',), ('resolved',)),
     Move('reopen', 'gate', ('closed',), 'open', '*', '-', ('attended', 'user')),
 )
@@ -883,6 +883,9 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
         lambda keys: f"unlink them ({'; '.join(dep_fix(w, b) for _, w, b in keys)}), wait on the record that keeps the work, or close them in the same call")),
     'no-dropped-target': ('blocks.reopen', lambda issue, board, reason, outcome, together, who: board and guard_problems(
         board, issue, together, lambda record: {'status': 'open', 'metadata': {k: v for k, v in meta(record).items() if k != 'outcome'}}, None)),
+    'one-replacer': ('replaces.one-replacer', lambda issue, board, reason, outcome, together, who: board and '; '.join(
+        f"{old}: already replaced by {', '.join(rivals)}, a live record; reopened, {issue['id']} would be a second replacer: file the draft "
+        f"again, or drop {old} from {', '.join(rivals)} first" for old in ruling_ids(issue, REPLACES) if (rivals := board.replacer(old)))),
     'not-superseded': ('supersedes.row', lambda issue, board, reason, outcome, together, who: f'it is superseded by {", ".join(found)}: record a revision to put it back in force (agents board ruling revise {issue["id"]})' if board and (found := superseding(board, issue['id'])) else None),
     'release-done': ('status.release-done', lambda issue, board, reason, outcome, together, who: board and issue['status'] == 'in_force' and (left := board.release_left(issue['id'])) and
                      f"its release is not done ({', '.join(write['id'] for write in left)} left): finish it first: agents board ruling release {issue['id']}"),
@@ -1077,7 +1080,7 @@ def board_write_lock(blocking: bool = True, start: Path | None = None) -> Iterat
 
 @contextlib.contextmanager
 def write_lock_released() -> Iterator[None]:
-    """Frees the held write lock around tests, setup and prompts (never held across them), then takes it again; what the command
+    """Frees the held write lock around tests and setup (never held across them), then takes it again; what the command
     writes after them rests on its compare-and-sets, as any write from a stale read does."""
     if not _write_lock:
         yield
@@ -1093,22 +1096,25 @@ def write_lock_released() -> Iterator[None]:
 @contextlib.contextmanager
 def cr_lock_released(cr: dict) -> Iterator[None]:
     """write_lock_released around a change request's check or setup, with its row read under the lock before and after: what follows
-    stores a result, refreshes or lands on what the check saw, so a change meanwhile to its status, holder or review state refuses it.
-    The baseline is the row as it stands, the command's own earlier writes included (the snapshot dict may lag them)."""
+    stores a result, refreshes or lands on what the check saw, so a change meanwhile to its status, holder, review state or open items
+    refuses it. The baseline is the row as it stands, the command's own earlier writes included (the snapshot dict may lag them)."""
     if not _write_lock:  # not held (no local board): nothing is released, nothing to read again
         yield
         return
 
     def row() -> dict:
         found = next(iter(bd_show([cr['id']], comments=False)), {})
-        return {'status': found.get('status'), 'holder': found.get('assignee') or '', 'review': opened_tip(found)} if found else {}
+        items = sorted(i['id'] for i in json.loads(bd_checked('list', '--parent', cr['id'], '--brief', '--json', '--limit', '0') or '[]')
+                       if i.get('status') != 'closed')
+        return {'status': found.get('status'), 'holder': found.get('assignee') or '', 'review': opened_tip(found), 'items': items} if found else {}
     seen = row()
     with write_lock_released():
         yield
     now = row()
     if now != seen:
         raise fault(f"{cr['id']}: changed during the check (now {now.get('status') or 'gone'}"
-                    f"{', held by ' + now['holder'] if now.get('holder') else ''}): run it again")
+                    f"{', held by ' + now['holder'] if now.get('holder') else ''}"
+                    f"{', open items ' + ' '.join(now['items']) if now.get('items') != seen.get('items') and now.get('items') else ''}): run it again")
 
 
 def read_mark(beads: Path) -> dict | None:
@@ -8444,10 +8450,11 @@ def load_inputs(path: str | None) -> dict[str, dict]:
     for rid, given in records.items():
         approved = given.get('approved') if isinstance(given, dict) else None
         lists = [given.get(key, []) for key in (REPLACES, ANSWERS)] if isinstance(given, dict) else []
+        id_list = lambda ids: isinstance(ids, list) and all(isinstance(one, str) for one in ids)
         if not isinstance(given, dict) or set(given) - {'text', REPLACES, ANSWERS, 'approved'} \
-                or not all(isinstance(ids, list) and all(isinstance(one, str) for one in ids) for ids in lists) \
+                or not isinstance(given.get('text') or '', str) or not all(map(id_list, lists)) \
                 or (approved is not None and not (isinstance(approved, dict) and isinstance(approved.get('text'), str)
-                                                  and all(isinstance(approved.get(key), list) for key in (REPLACES, ANSWERS)))):
+                                                  and all(id_list(approved.get(key)) for key in (REPLACES, ANSWERS)))):
             raise bad_input(f'--inputs {path}: records.{rid}: {INPUTS_FORM}')
         text = None
         if given.get('text'):
@@ -8528,6 +8535,7 @@ def release_plan(board: Board, ids: list[str], actor: str, inputs: dict[str, dic
     if problems:
         return plan_result(writes, skipped, problems)
     texts: dict[str, str] = {}
+    sets: dict[str, tuple[list[str], list[str]]] = {}  # each inputs write's replaces and answers, as checked here
     for rid, given in inputs.items():  # Phase 0: what the go approved, written once; a record edited since goes back to the go
         issue = board.by_id[rid]
         target, approved = input_target(board, rid, given)
@@ -8551,6 +8559,7 @@ def release_plan(board: Board, ids: list[str], actor: str, inputs: dict[str, dic
             continue
         writes.append({'write': 'inputs', 'id': rid})
         texts[rid] = given['text'] if given['text'] is not None else issue.get('description') or ''
+        sets[rid] = (target[1], target[2])
         staged = post_state(staged, {rid: {'description': texts[rid], 'metadata': with_sets(staged.by_id[rid], target[1], target[2])}})
     for rid in ids:  # every text has its sections before anything is written; a corrected one fails the inputs, not its record
         if staged.by_id[rid]['status'] == 'decided' and (missing := missing_sections(staged.by_id[rid].get('description') or '')):
@@ -8625,11 +8634,12 @@ def release_plan(board: Board, ids: list[str], actor: str, inputs: dict[str, dic
         else:
             pending.append((question, records))
     found, refused = close_plan(staged, pending, actor)
-    return plan_result(writes + found, skipped, problems + refused, texts)
+    return plan_result(writes + found, skipped, problems + refused, texts, sets)
 
 
-def plan_result(writes: list[dict], skipped: list[str], problems: list[tuple[str | None, BoardError]], texts: dict[str, str] | None = None) -> dict:
-    return {'writes': [] if problems else writes, 'skipped': skipped, 'problems': problems, 'texts': texts or {},
+def plan_result(writes: list[dict], skipped: list[str], problems: list[tuple[str | None, BoardError]], texts: dict[str, str] | None = None,
+                sets: dict[str, tuple[list[str], list[str]]] | None = None) -> dict:
+    return {'writes': [] if problems else writes, 'skipped': skipped, 'problems': problems, 'texts': texts or {}, 'sets': sets or {},
             'refused': [{'id': item_id, 'reason': str(error), 'cell': error.cell} for item_id, error in problems]}
 
 
@@ -8750,7 +8760,6 @@ def release(board: Board, args) -> int:
     if plan['problems']:
         problems = [error for _, error in plan['problems']]
         raise combined(problems, 'release refused:\n  ' + '\n  '.join(str(problem) for problem in problems))
-    plan['sets'] = {rid: input_target(board, rid, inputs[rid])[0][1:] for rid in inputs}
     releasing = {write['id'] for write in plan['writes'] if write['write'] == 'release'}
     for rid in ids:
         if rid not in releasing:
@@ -8864,10 +8873,11 @@ def replace_one(board: Board, old: str, new: str, actor: str) -> None:
 
 def supersede_waiters(board: Board, old: str, new: str) -> list[str]:
     """The items a supersede of `old` makes wait on `new`: the new record restates the whole rule, so the old record's open items wait for
-    its planning (an in-force ruling waits only for its planning; a relates-to link to `new` gives way)."""
+    its planning (an in-force ruling waits only for its planning; its relates-to link to `new` gives way, another link from it to `new` stays;
+    a link from `new` to it is no reason to skip it: a wait that would close a cycle is refused)."""
     return sorted(i for i in board.related.get(old, set()) | set(board.dependents.get(old, []))
                   if i != new and board.is_open(i) and not (board.by_id[i].get('issue_type') == 'decision' and board.by_id[i]['status'] == 'in_force')
-                  and all(kind == 'relates-to' for _, _, kind in board.between(i, new)))
+                  and all(start != i or kind == 'relates-to' for start, _, kind in board.between(i, new)))
 
 
 def supersede(board: Board, args) -> int:
@@ -9122,7 +9132,8 @@ def setup(args) -> int:
             raise bad_input('this project already has a board: drop --prefix')
         os.chdir(beads.parent)
         if args.server and mode == 'embedded':
-            to_server(beads)
+            with board_write_lock(start=beads.parent):  # no board write lands between the backup and the swap
+                to_server(beads)
         else:
             print(f'this project already has a board ({mode} mode); applying the current settings')
     server = json.loads((beads / 'metadata.json').read_text(encoding='utf-8')).get('dolt_mode') == 'server'

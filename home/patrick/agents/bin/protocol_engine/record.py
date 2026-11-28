@@ -124,9 +124,8 @@ def record_file(q: dict, fields: dict, topic: str | None = None) -> str:
                + '\n\n' if q.get('rulings') else '')
             + ('## Earlier rulings\n' + '\n'.join(f"- {x['ruling'].strip()}: {x['verdict']}. {x['why'].strip()}" for x in q['priorRulings']) + '\n\n' if q.get('priorRulings') else '')
             + f"## Rule owner\n{fields['ruleOwner'].strip()}\n"
-            + (f"\n## Reversal\n{fields['reversal'].strip()}\n" if q['origin'] == AWAY else '')
-            + (f"Reopen the questions it closed: `agents board reopen {' '.join(board_keys(q.get('settles')))}`.\n"
-               if q['origin'] == AWAY and board_keys(q.get('settles')) else ''))
+            + (f"\n## Reversal\n{fields['reversal'].strip()}\n"
+               "A reversal is a revision of this record: `agents board ruling revise <this record's id>`.\n" if q['origin'] == AWAY else ''))
 
 
 def record_tag(ctx: Context, q: dict) -> str:

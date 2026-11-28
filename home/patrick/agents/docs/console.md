@@ -78,7 +78,7 @@ the round during one (a release run the same way), with Solo beside the passes
 while autopilot (and alone, `Autopilot · away`, with no run open), and with no run open the
 recommended suggestion (the row's first line `·` with Start, `M records
 decided ·` with Release Round, or Compact), nothing when nothing is offered (an open dialog does not hide it, r2-q10). Start runs `/start-round <n>` (bare: row 1) without a
-stamp: the press is the go-ahead, like `/release-round` for a release. A row
+stamp: the press is the go-ahead (a release's go is `/release-round`, which is stamped). A row
 that compacts first compacts (keeping the proposal's title in the summary), then
 starts, whether pressed or typed (a `/start-round` hook answers the typed command
 and compacts on a later tick: the host refuses a compaction inside the hook); a

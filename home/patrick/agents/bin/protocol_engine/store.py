@@ -35,7 +35,7 @@ class Store:
             fcntl.flock(handle, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
             yield
 
-    def load(self, abandoning: bool = False) -> dict:
+    def load(self) -> dict:
         try:
             state = json.loads((self.dir / 'state.json').read_text(encoding='utf-8'))
         except FileNotFoundError:
@@ -45,8 +45,6 @@ class Store:
             raise ProtocolError(f'unreadable protocol state {self.dir / "state.json"}: {error}') from None
         if state.get('version') != VERSION:
             raise ProtocolError(f"protocol state version {state.get('version')} is not {VERSION}: {self.dir}")
-        if not abandoning:  # the way out of an old release
-            refuse_old_release(state.get('round'))
         return state
 
     def save(self, state: dict) -> None:
@@ -68,15 +66,6 @@ class Store:
                 out.writelines(json.dumps(event, ensure_ascii=False) + '\n' for event in self.pending)
             self.written += self.pending
             self.pending = []
-
-
-def refuse_old_release(r: dict | None) -> None:
-    """An open release saved before nixes-2ue4j (no `staged`, Go's inputs; or the retired Approval or Ask step): its Board check wrote
-    links the board no longer reads, so it is abandoned and started again; Go then runs on the new form."""
-    if r and r.get('protocol') == 'release' and r.get('step') != 'closed' \
-            and ('staged' not in r or 'approval' in r or 'conditional' in r or r.get('step') in ('approval', 'ask')):
-        raise ProtocolError('an open release from before nixes-2ue4j: `protocol abandon`, then restart the release (the records stay decided; '
-                            'ones it already put in force stay in force, and its pending closes or supersedes are finished by hand)')
 
 
 def new_round(**fields) -> dict:

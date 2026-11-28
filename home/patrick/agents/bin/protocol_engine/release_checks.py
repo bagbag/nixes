@@ -106,8 +106,8 @@ def board_check_accept(ctx: Context, report: dict) -> str:
     for index, sup in enumerate(supersedes):
         if not isinstance(sup, dict) or schema.problems(schema.Supersede, sup):
             problems.append(f'supersedes[{index}]: {{"old", "new"}}')
-        elif extra := sorted(set(sup) - {'old', 'new'}):  # an earlier form's `partial`: a ruling is superseded whole now
-            problems.append(f"supersedes[{index}]: takes only old and new, not {', '.join(extra)}: " + words.WHOLE_SUPERSEDE)
+        elif extra := sorted(set(sup) - {'old', 'new'}):  # schema.problems admits unknown keys
+            problems.append(f"supersedes[{index}]: takes only old and new, not {', '.join(extra)}")
         elif sup['new'] not in current:
             problems.append(f"supersedes[{index}]: {sup['new']} is not in the set")
         elif sup['old'] not in hit_items(checks, sup['new'], 'revises'):

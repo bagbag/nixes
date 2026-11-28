@@ -254,7 +254,7 @@ def cli(argv: list[str]) -> int:
         store = Store(session)
         write = args.command not in ('show', 'pending', 'status')  # `scope` persists its one-time told mark; `next` saves the board's release count
         with store.locked(write):
-            state = store.load(abandoning=args.command == 'abandon')
+            state = store.load()
             scope_snapshot = copy.deepcopy(state) if args.command == 'scope' else None
             open_round = state.get('round') if (state.get('round') or {}).get('step') not in (None, 'closed') else None
             if open_round:

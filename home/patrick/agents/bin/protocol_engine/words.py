@@ -791,7 +791,6 @@ def log_text(event: dict) -> str | None:
         # a clean release without closes is "released <ids>" (release-done) alone
         'board-release': f"board ruling release {ids('records')}" + (f" closing {ids('closes')}" if e.get('closes') else '') + (f": exit {e.get('exit')}" if e.get('exit') else '')
         if e.get('exit') or e.get('closes') else None,
-        'replaces-recorded': f"recorded {e.get('record')} again: replaces {ids('replaces')}",
         'superseded': f"superseded {e.get('old')} by {e.get('new')}", 'go-lapsed': 'go lapsed: a record changed after it', 'release-done': f"released {ids('records')}", 'selected': f"selected {ids('selected')}", 'staged': f"staged {ids('questions')}",
         'related': f"{e.get('question')}: {len(e.get('hits') or [])} related items",
         'pass': f"{pass_label(e)}: {pass_words(e)}{summary}", 'classified': classified_words(e),
@@ -1141,8 +1140,6 @@ def go_again(edited: list[str]) -> str:
 def staged_row(rid: str, path: str) -> str:
     return f'{rid}: read its corrected text from {path}: Board check staged it for the release, which writes it; the board still holds the older text.'
 
-
-WHOLE_SUPERSEDE = 'a ruling is superseded whole (a change to one rule restates the ruling in the new record)'
 
 BOARD_CHECK_NAMES = ('Name the supersedes and the answered questions: Board check writes nothing; with the go they become the release\'s '
                      'inputs, which add them to each record\'s `replaces` and `answers`, so the release supersedes those records and closes those '
