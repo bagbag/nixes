@@ -109,16 +109,19 @@ def settle_submission(ctx: Context) -> dict:
         leaving = [] if edited or any(not row['id'] for row in stands) else [(rid, words.board_refuses(refused[rid])) for rid in in_set(ctx) if rid in refused]
         for rid, reason in leaving:
             drop(ctx, rid, reason)
-        replaced = [rid for rid in in_set(ctx) if rid in plan['skipped']]  # a draft another record replaces: its replacement's release supersedes it
+        if leaving:  # plan again first: a refused plan has no writes, so no `draft` write names a replaced record's replacer
+            continue
+        # A draft another record replaces: its replacement's release supersedes it. Only from a plan that stands, whose writes name the
+        # replacer.
+        replaced = [rid for rid in in_set(ctx) if rid in plan['skipped']] if not plan['refused'] else []
         for rid in replaced:
             set_record(ctx, rid)['state'] = 'replaced'
             hand_scope(ctx, rid, next((w['by'] for w in plan['writes'] if w['write'] == 'draft' and w['id'] == rid), None))
             ctx.log('record-replaced', record=rid)
-        if replaced and not leaving:
+        if replaced:
             continue
-        if not leaving:
-            r['submitted'] = ids
-            return {'ids': ids, 'writes': plan['writes'], 'refused': [row['reason'] for row in stands], 'edited': edited}
+        r['submitted'] = ids
+        return {'ids': ids, 'writes': plan['writes'], 'refused': [row['reason'] for row in stands], 'edited': edited}
 
 
 def scoped_records(ctx: Context) -> list[str]:

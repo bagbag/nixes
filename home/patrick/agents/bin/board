@@ -1090,10 +1090,20 @@ def write_lock_released() -> Iterator[None]:
         fcntl.flock(handle, fcntl.LOCK_EX)
 
 
-def lock_fds() -> tuple[int, ...]:
-    """The held write lock's descriptor, for a bd child that merges under it (`pass_fds`): the flock lives until the child exits too,
-    so a killed runner cannot free the lock while bd still merges."""
-    return (_write_lock['handle'].fileno(),) if _write_lock else ()
+@contextlib.contextmanager
+def cr_lock_released(cr: dict) -> Iterator[None]:
+    """write_lock_released around a change request's check or setup, then its row read again under the lock: what follows stores a
+    result, refreshes or lands on what the check saw, so a change meanwhile to its status, holder or review state refuses it."""
+    if not _write_lock:  # not held (no local board): nothing is released, nothing to read again
+        yield
+        return
+    seen = (cr.get('status'), cr.get('assignee') or '', opened_tip(cr))
+    with write_lock_released():
+        yield
+    now = next(iter(bd_show([cr['id']], comments=False)), {})
+    if (now.get('status'), now.get('assignee') or '', opened_tip(now)) != seen:
+        raise fault(f"{cr['id']}: changed during the check (now {now.get('status') or 'gone'}"
+                     f"{', held by ' + now['assignee'] if now.get('assignee') else ''}): run it again")
 
 
 def read_mark(beads: Path) -> dict | None:
@@ -1286,8 +1296,7 @@ class Shared:
         """Fetches and merges the remote into the local board; the caller holds the write lock."""
         with slot('bd', BD_SLOTS):
             child = subprocess.Popen(['bd', 'dolt', 'pull', '--remote', self.remote], cwd=self.root, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True, env=bd_env(),
-                                     pass_fds=lock_fds())
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True, env=bd_env())
             try:
                 output, _ = child.communicate(timeout=PULL_TIMEOUT)
             except subprocess.TimeoutExpired:
@@ -1354,7 +1363,7 @@ class Shared:
             subprocess.run(['bd', 'dolt', 'commit', '-m', f"sync {person() or socket.gethostname()}"], cwd=self.root,
                            capture_output=True, env=bd_env())
             child = subprocess.Popen(['bd', 'sync', '--remote', self.remote], cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, text=True, start_new_session=True, env=bd_env(), pass_fds=lock_fds())
+                                     stderr=subprocess.PIPE, text=True, start_new_session=True, env=bd_env())
             try:
                 out, err = child.communicate(timeout=SYNC_TIMEOUT)
             except subprocess.TimeoutExpired:
@@ -5003,7 +5012,7 @@ def check_verdict(board: Board, cr: dict, main: Path, wt: Path, base_tip: str) -
     """Runs the project check at the tip; passes when no (file, code) failure count rises from the base to the tip (q241).
     The tip check and its base check run as one under CHECK_UNITS of the machine-wide test pool (the base check takes no units of its own,
     so checks cannot deadlock each other)."""
-    with write_lock_released(), test_pool(cr['id'], CHECK_UNITS) as lease:
+    with cr_lock_released(cr), test_pool(cr['id'], CHECK_UNITS) as lease:
         code, stdout, full = run_check(wt, board_setting(board, 'checks'), lease)
         at_tip = failure_counts(stdout)
         # Exit status contract: 0 = ran, the `file code` lines on stdout are the failures; 1 = ran with failures, at least one such
@@ -5768,7 +5777,7 @@ def ensure_setup(board: Board, cr: dict, wt: Path) -> str | None:
     sha = meta(cr).get('base_sha')
     if sha and meta(cr).get('setup_sha') == sha:
         return None
-    with write_lock_released():
+    with cr_lock_released(cr):
         code, out = run_shell(wt, board_setting(board, 'setup'))
     if code:
         return out or f'setup exited {code}'
@@ -6787,7 +6796,7 @@ def checked_sync(board: Board, cr: dict, main: Path, wt: Path, args, reuse: bool
         return result
     passed, output = True, ''
     if args.gate:
-        with write_lock_released():  # a targeted check, like a full one, may run board writers (model.md Write lock)
+        with cr_lock_released(cr):  # a targeted check, like a full one, may run board writers (model.md Write lock)
             code, output = run_shell_full(wt, args.gate)
         passed = code == 0
     if rev(wt, 'HEAD') != result['tip'] or tree_problem(wt):
@@ -7135,7 +7144,8 @@ def passthrough(argv: list[str]) -> int:
         ensure_server(Path(directory) if directory else None)
     argv = [*argv[:at], *([command] if command else []), *rest]
     # A raw write, a manual sync or pull included, holds the write lock like a board write (model.md Write lock); --watch never ends.
-    with board_write_lock() if raw and not help_asked and not flags & {'--watch', '-w'} else contextlib.nullcontext():
+    with board_write_lock(start=Path(directory) if directory else None) if raw and not help_asked and not flags & {'--watch', '-w'} \
+            else contextlib.nullcontext():  # the lock of the board the call targets, as ensure_server's
         return run_bd(argv if raw else ['--readonly', *argv], flags, command, rest, readonly=not raw)
 
 
@@ -8003,9 +8013,10 @@ def gone_hold(board: Board, issue: dict, actor: str) -> bool:
 def replaceable_refusal(board: Board, old: str, new: str | None = None, persisted: Board | None = None) -> BoardError | None:
     """Why `old` cannot be replaced (replaces.revisable): a ruling is decided, in force with its own release done, or closed planned; not
     an open question, a closed one (answered or dropped), or one another record superseded. Closed superseded without its edge is an
-    unfinished replacement, which only its owner `new` finishes (replaces.one-replacer), the owner read from the board as stored
-    (`persisted`, before the call's staged sets: a staged claim makes no owner, nor does a question closed by an earlier answer, which
-    looks alike); superseded by `new` itself is done."""
+    unfinished replacement, which only its owner finishes (replaces.one-replacer), the owner read from the board as stored
+    (`persisted`, before the call's staged sets: a staged claim makes no owner). With no owner, any replacing record finishes it (the
+    hand repair, `ruling supersede`), unless it is an answered question (a stored record's `answers` names it), which looks alike;
+    superseded by `new` itself is done."""
     issue = board.by_id.get(old)
     if issue is None:
         return bad_input(f'{old}: unknown')
@@ -8016,10 +8027,12 @@ def replaceable_refusal(board: Board, old: str, new: str | None = None, persiste
         outcome = meta(issue).get('outcome')
         if by and by != [new]:
             return refuse('replaces.revisable', f"{old}: closed and already superseded by {', '.join(by)}")
-        if outcome == 'superseded' and not by and (owner := (persisted or board).replacer(old)) != [new]:
+        stored = persisted or board
+        if outcome == 'superseded' and not by and (owner := stored.replacer(old)) and owner != [new]:
             return refuse('replaces.one-replacer', f"{old}: closed superseded, its supersedes edge not written yet: "
-                          + (f"{', '.join(owner)} replaces it and finishes that (run its record or release again)" if owner else
-                             'no live record replaces it; relink it by hand (agents board ruling supersede)'))
+                          f"{', '.join(owner)} replaces it and finishes that (run its record or release again)")
+        if outcome == 'superseded' and not by and not owner and (answered := answerers(stored, old)):
+            return refuse('replaces.revisable', f"{old}: a question closed as answered by {', '.join(answered)}, not a ruling to replace")
         if outcome not in ('planned', 'superseded'):  # only planning closes a ruling in force (the MOVES close row)
             return refuse('replaces.revisable', f"{old}: closed {outcome or 'without an outcome'}, not a planned ruling")
         return None

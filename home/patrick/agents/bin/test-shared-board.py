@@ -692,6 +692,13 @@ def t_child_ids() -> None:
     rc, out, err, _ = run('a', 'ruling', 'release', claimer, '--inputs', inputs_file({claimer: {'replaces': [qa], 'approved': stamp(claimer)}}))
     check(rc != 0 and qa in err and items('a') == before and not linked(qa, claimer, 'supersedes'),
           'release --inputs: a question closed by an earlier answer is no unfinished replacement to claim, nothing written', (rc, err, out))
+    # With no stored owner, a ruling closed superseded without its edge is finished by any replacement (r69 G5): the hand repair works.
+    orphan, mender = in_force_ruling('ruling closed superseded with no replacer'), in_force_ruling('ruling that relinks the orphan')
+    raw('a', 'update', orphan, '--status', 'closed', '--set-metadata', 'outcome=superseded')
+    raw('a', 'update', mender, '--assignee', session('a', 'lead')[-8:])
+    rc, out, err, _ = run('a', 'ruling', 'supersede', orphan, '--with', mender)
+    check(rc == 0 and linked(orphan, mender, 'supersedes') and orphan in sets(mender),
+          'supersede: an orphaned closed-superseded ruling is relinked by hand', (rc, err, out))
 
     # A hold of another live session on a draft the record would supersede refuses the record before any write.
     held, newest = decision('held old ruling'), decision('newest ruling')

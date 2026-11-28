@@ -2773,6 +2773,8 @@ def loaded_board(root: Path, tmp_path: Path):
         if expected and fake_reads == [expected[0], "list", *expected[1:]] and any(
                 (issue.get("metadata") or {}).get("landing") or (issue.get("metadata") or {}).get("check_tip") for issue in fake.issues):
             expected = fake_reads  # a read command finishing a vouched landing reads the board again under the write lock (settle_landed)
+        if code != 0 and "changed during the check" in errors.getvalue():
+            expected = fake_reads  # a check with the lock released reads the change request again (cr_lock_released), then stops
         # A command refused before its last read (unknown id, wrong holder) stops early.
         if fake_reads != expected and not (code != 0 and fake_reads == expected[:len(fake_reads)]):
             raise ValueError(f"board {argv[0]} must read {expected}, read {fake_reads}: {fake.calls}")
@@ -8226,6 +8228,20 @@ def test_board(root: Path, board_env, part: str) -> None:
                             raise ValueError(f"a gate that leaves files behind must record nothing: {code} {errors} {fake.writes()}")
                         Path(wt3, "stray.txt").unlink()
                         git("reset", "-q", "--hard", tip3, cwd=wt3)
+                        # r69 G3: the gate runs with the lock released; a change to the CR meanwhile (here its status) refuses the result:
+                        # nothing is stored.
+                        view_of("ed3", issues3)
+                        moved_fake, real_shell = Fake(json.loads(json.dumps(issues3))), board.run_shell_full  # its own rows: the move stays in it
+
+                        def moving_gate(cwd, command):
+                            next(i for i in moved_fake.issues if i["id"] == "ed3")["status"] = "in_progress"
+                            return real_shell(cwd, command)
+                        with patch.object(board, "run_shell_full", moving_gate), open(Path(wt3).parent / "ed3-lock", "w") as lock_file, \
+                                patch.dict(board._write_lock, {"handle": lock_file}):  # the command holds the write lock, as on a local board
+                            code, _, errors = invoke(["cr", "edits", "ed3", "--tip", tip3, "--commit", "-m", "Fix", "--gate", "true"], moved_fake, "lead0001")
+                        if code == 0 or "changed during the check" not in errors or any(a.startswith("check_") for a in flat(moved_fake)):
+                            raise ValueError(f"a CR changed while its gate ran must store nothing: {code} {errors} {moved_fake.writes()}")
+                        git("reset", "-q", "--hard", tip3, cwd=wt3)
                         # Without a gate flag the full checks run (r11-q38); a Return commits with --no-gate, which stores no check at all.
                         view_of("ed3", issues3)
                         code, output, errors, fake = edits("ed3", tip3, "--commit", "-m", "Edit", issues=issues3)
@@ -13007,6 +13023,28 @@ def test_protocol(root: Path, part: str) -> None:
             given = json.loads(Path(released[0]["args"][released[0]["args"].index("--inputs") + 1]).read_text())["records"]
             if given.get("fx-u1", {}).get("answers") != ["fx-uq"] or "fx-u2" in given:
                 raise ValueError(f"the replaced draft's close must go to its replacement in Go's inputs: {given}")
+            # The same when an unrelated record is refused in that pass (r69 G2): the engine plans again before it marks the draft
+            # replaced, so the close still finds its replacement.
+            health = json.loads(config.read_text())["health"]
+            patch_config(items={**json.loads(config.read_text())["items"],
+                                **{rid: {"status": "decided", "issue_type": "decision", "title": rid.upper(), "assignee": "lead0001"} for rid in ("fx-v1", "fx-v2", "fx-v3")},
+                                "fx-vq": {"status": "open", "issue_type": "decision", "title": "VQ"}},
+                         health={**health, "items": {**health.get("items", {}), "decided": [{"id": "fx-v3", "blockedBy": ["fx-vz"]}]}})
+            proto("start", "release", "fx-v1", "fx-v2", "fx-v3", cwd=repo)
+            proto("pass", "--origin", "press", stdin={"command": "release-round", "args": "fx-v1 fx-v2 fx-v3", "pending": None}, cwd=repo)
+            proto("step", stdin={"records": {rid: "unchanged" for rid in ("fx-v1", "fx-v2", "fx-v3")}}, cwd=repo)
+            proto("step", stdin={"checks": {"fx-v1": {**nones, "revises": [{"item": "fx-v2", "action": "supersede"}]},
+                                            "fx-v2": {**nones, "answers": [{"item": "fx-vq", "action": "answered: close"}]}, "fx-v3": nones},
+                                 "supersedes": [{"old": "fx-v2", "new": "fx-v1"}], "closes": {"fx-vq": ["fx-v2"]}}, cwd=repo)
+            states = {rec["id"]: rec["state"] for rec in shown(cwd=repo)["records"]}
+            proto("step", stdin={"rulings": []}, cwd=repo)
+            calls()
+            proto("step", stdin={"owners": {"fx-v1": [{"none": {"reason": "no rule"}}]}}, cwd=repo)
+            released = [c for c in calls() if engine_verb(c) == "release"]
+            given = json.loads(Path(released[0]["args"][released[0]["args"].index("--inputs") + 1]).read_text())["records"] if released else {}
+            if states.get("fx-v2") != "replaced" or states.get("fx-v3") != "dropped" or given.get("fx-v1", {}).get("answers") != ["fx-vq"]:
+                raise ValueError(f"a draft replaced in a pass where another record leaves keeps its close on its replacement: {states} {given}")
+            patch_config(health=health)
             # nixes-mph93: the board's plan decides what the release submits.
             def planned_release(*ids, owners):
                 proto("start", "release", *ids, cwd=repo)
