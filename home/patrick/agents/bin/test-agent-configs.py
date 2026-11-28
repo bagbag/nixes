@@ -9311,10 +9311,10 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
             "batch": {"write_edges"}, "dep": {"write_edges"},
             "create": {"create_plan"}, "gate create": {"create_gate"},
             "comments add": {"comment"},  # the one comment writer (comments.owner)
-            "config set": {"set_config", "setup", "share", "move_board"}, "config unset": {"move_board"},
+            "config set": {"set_config", "setup", "share_writes", "move_board"}, "config unset": {"move_board"},
             "init": {"setup", "fresh_join", "to_server"}, "backup": {"to_server"}, "flatten": {"move_board"},
-            "dolt start": {"ensure_server"}, "dolt stop": {"stop_server"}, "dolt pull": {"Shared.pull"}, "dolt remote": {"share", "move_board"},
-            "dolt commit": {"setup", "share", "fresh_join", "move_board", "Shared.sync_once"}, "dolt push": {"move_board", "send_first"},
+            "dolt start": {"ensure_server"}, "dolt stop": {"stop_server"}, "dolt pull": {"Shared.pull"}, "dolt remote": {"share_writes", "move_board"},
+            "dolt commit": {"setup", "share_writes", "fresh_join", "move_board", "Shared.sync_once"}, "dolt push": {"move_board", "send_first"},
             "sync": {"move_board", "send_first", "Shared.sync_once"},
         }
         passers = {"bd", "bd_checked", "run_bd"}
@@ -12986,20 +12986,27 @@ def test_protocol(root: Path, part: str) -> None:
             # supersede by its replacement (Board check writes nothing), the release submits only the replacement, and the close reports it.
             patch_config(items={**json.loads(config.read_text())["items"],
                                 "fx-u1": {"status": "decided", "issue_type": "decision", "title": "U1", "assignee": "lead0001"},
-                                "fx-u2": {"status": "decided", "issue_type": "decision", "title": "U2", "assignee": "lead0001"}})
+                                "fx-u2": {"status": "decided", "issue_type": "decision", "title": "U2", "assignee": "lead0001"},
+                                "fx-uq": {"status": "open", "issue_type": "decision", "title": "UQ"}})
             proto("start", "release", "fx-u1", "fx-u2", cwd=repo)
             proto("pass", "--origin", "press", stdin={"command": "release-round", "args": "fx-u1 fx-u2", "pending": None}, cwd=repo)
             proto("step", stdin={"records": {"fx-u1": "unchanged", "fx-u2": "unchanged"}}, cwd=repo)
-            proto("step", stdin={"checks": {"fx-u1": {**nones, "revises": [{"item": "fx-u2", "action": "supersede"}]}, "fx-u2": nones},
-                                 "supersedes": [{"old": "fx-u2", "new": "fx-u1"}], "closes": {}}, cwd=repo)
+            # The draft's own Board check close goes to its replacement (r68 F3): the approved scope is not dropped with the draft.
+            proto("step", stdin={"checks": {"fx-u1": {**nones, "revises": [{"item": "fx-u2", "action": "supersede"}]},
+                                            "fx-u2": {**nones, "answers": [{"item": "fx-uq", "action": "answered: close"}]}},
+                                 "supersedes": [{"old": "fx-u2", "new": "fx-u1"}], "closes": {"fx-uq": ["fx-u2"]}}, cwd=repo)
             if json.loads(config.read_text())["items"]["fx-u2"]["status"] != "decided" \
                     or next(rec for rec in shown(cwd=repo)["records"] if rec["id"] == "fx-u2")["state"] != "replaced":
                 raise ValueError(f"a draft Board check finds replaced must leave the set, unwritten until the release: {shown(cwd=repo)['records']}")
             proto("step", stdin={"rulings": []}, cwd=repo)
             calls()
             out = proto("step", stdin={"owners": {"fx-u1": [{"none": {"reason": "no rule"}}]}}, cwd=repo).stdout
-            if [released_args(c) for c in calls() if engine_verb(c) == "release"] != [["ruling", "release", "fx-u1"]] or "- superseded fx-u2 by fx-u1" not in out:
+            released = [c for c in calls() if engine_verb(c) == "release"]
+            if [released_args(c) for c in released] != [["ruling", "release", "fx-u1"]] or "- superseded fx-u2 by fx-u1" not in out:
                 raise ValueError(f"the release must submit only the replacement and report the draft superseded:\n{out}")
+            given = json.loads(Path(released[0]["args"][released[0]["args"].index("--inputs") + 1]).read_text())["records"]
+            if given.get("fx-u1", {}).get("answers") != ["fx-uq"] or "fx-u2" in given:
+                raise ValueError(f"the replaced draft's close must go to its replacement in Go's inputs: {given}")
             # nixes-mph93: the board's plan decides what the release submits.
             def planned_release(*ids, owners):
                 proto("start", "release", *ids, cwd=repo)

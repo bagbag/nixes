@@ -684,6 +684,14 @@ def t_child_ids() -> None:
     check(stopped == [0, 0, 0] and writes(plan) == [('release', rcd), ('release', wc), ('supersede', pc), ('close', qc)] and rc == 0
           and draft_done(qc, pc, wc, rcd) and writes(planned(wc, rcd, '--inputs', go)) == [],
           'release: a rerun after a stop in Phase 0 plans only what is left and finishes', (stopped, plan, rc, err, out))
+    # The owner of an unfinished replacement is read from the board as stored (r68 F4): Go's inputs naming a question an earlier answer
+    # closed (closed superseded, no edge, alike to a stopped replacement) make no owner, and the release refuses it before any write.
+    claimer = decision('record Go points at an answered question')
+    run('a', 'ruling', 'record', claimer, str(draft))
+    before = items('a')
+    rc, out, err, _ = run('a', 'ruling', 'release', claimer, '--inputs', inputs_file({claimer: {'replaces': [qa], 'approved': stamp(claimer)}}))
+    check(rc != 0 and qa in err and items('a') == before and not linked(qa, claimer, 'supersedes'),
+          'release --inputs: a question closed by an earlier answer is no unfinished replacement to claim, nothing written', (rc, err, out))
 
     # A hold of another live session on a draft the record would supersede refuses the record before any write.
     held, newest = decision('held old ruling'), decision('newest ruling')

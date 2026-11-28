@@ -74,6 +74,16 @@ def board_plan(ctx: Context, ids: list[str]) -> dict:
     return ctx.board.json(*release_args(ctx, ids), '--dry-run', '--json')
 
 
+def hand_scope(ctx: Context, rid: str, by: str | None) -> None:
+    """A replaced record's Board check findings (its supersedes and closes) go to the record replacing it, so the approved scope is
+    released with it rather than dropped with the draft (nixes-b8zo4: no draft outlives its replacement)."""
+    if not by:
+        return
+    r = ctx.round
+    r['supersedes'] = [{**sup, 'new': by} if sup['new'] == rid else sup for sup in r['supersedes'] if not (sup['new'] == rid and sup['old'] == by)]
+    r['closes'] = {question: list(dict.fromkeys(by if one == rid else one for one in recs)) for question, recs in r['closes'].items()}
+
+
 def candidates(ctx: Context) -> list[str]:
     """The carried and released records."""
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised', 'released')]
@@ -99,9 +109,10 @@ def settle_submission(ctx: Context) -> dict:
         leaving = [] if edited or any(not row['id'] for row in stands) else [(rid, words.board_refuses(refused[rid])) for rid in in_set(ctx) if rid in refused]
         for rid, reason in leaving:
             drop(ctx, rid, reason)
-        replaced = [rid for rid in in_set(ctx) if rid in plan['skipped']]  # a displaced draft: its replacement's release supersedes it
+        replaced = [rid for rid in in_set(ctx) if rid in plan['skipped']]  # a draft another record replaces: its replacement's release supersedes it
         for rid in replaced:
             set_record(ctx, rid)['state'] = 'replaced'
+            hand_scope(ctx, rid, next((w['by'] for w in plan['writes'] if w['write'] == 'draft' and w['id'] == rid), None))
             ctx.log('record-replaced', record=rid)
         if replaced and not leaving:
             continue
