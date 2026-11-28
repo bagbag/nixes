@@ -162,7 +162,7 @@ intermediate landing.
    - a decided record's questions that an older engine's session state
      settles (`settles`) and that are still open join its `answers`;
    - an open release an older engine left in a session state is listed:
-     `protocol abandon --session <id>` before the mark;
+     `protocol --session <id> abandon` before the mark;
    - closed decisions get `planned` (a close reason starting "planned"; a
      supersedes link on it stays), `superseded` (a supersedes link, or a close
      reason starting "superseded" or "Answered by released") or `dropped`

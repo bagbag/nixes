@@ -10794,17 +10794,19 @@ def test_board_model(root: Path) -> None:
         # An older engine's session state: its settles join a decided record's answers (the open questions only), and an open release of
         # its form blocks --mark until abandoned (nixes-bdvj9, nixes-cugoi).
         states = Path(tempfile.mkdtemp())
-        for session, state in (("s-old", {"settles": {"d1": ["q1", "q2"], "d2": ["q3"]}, "round": {"protocol": "release", "id": "r4", "step": "approval"}}),
-                               ("s-new", {"settles": {}, "round": {"protocol": "release", "id": "r9", "step": "go", "staged": {}}})):
+        for session, state in (("s-old", {"settles": {"d1": ["q1", "q2"], "d2": ["q3"]}, "round": {"protocol": "release", "id": "r4", "step": "approval", "repo": "/here"}}),
+                               ("s-away", {"round": {"protocol": "release", "id": "r5", "step": "approval", "repo": "/elsewhere"}}),  # another board's: not this mark's
+                               ("s-new", {"settles": {}, "round": {"protocol": "release", "id": "r9", "step": "go", "staged": {}, "repo": "/here"}})):
             (states / f"{session}.protocol").mkdir()
             (states / f"{session}.protocol" / "state.json").write_text(json.dumps(state), encoding="utf-8")
-        with patch.dict(os.environ, {"AGENT_SESSION_STATE_DIR": str(states)}):
+        with patch.dict(os.environ, {"AGENT_SESSION_STATE_DIR": str(states)}), \
+                patch.object(converter.BOARD_MODULE, "beads_dir", lambda start=None: Path("/elsewhere/.beads") if str(start) == "/elsewhere" else Path("/here/.beads")):
             left = []
             settled = converter.legacy_settles(deck, left)
             converter.old_releases(deck, left)
         if [what for what, _ in settled] != ["d1: the questions its session state settles (q1) join its answers"] \
                 or settled[0][1].flags != ("--set-metadata", 'answers=["q0", "q1"]') \
-                or len(left) != 1 or not isinstance(left[0], converter.Blocks) or "protocol abandon --session s-old" not in left[0]:
+                or len(left) != 1 or not isinstance(left[0], converter.Blocks) or "protocol --session s-old abandon" not in left[0]:
             raise ValueError(f"legacy settles join a decided record's answers; an old open release blocks the mark: {settled} {left}")
     # The marker is the model version bin/board owns; a converter older than the board's marker refuses and writes nothing.
     if converter.MODEL != board.MODEL or converter.MODEL_KEY != board.MODEL_KEY:
@@ -17632,7 +17634,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
 
     def malformed_inputs():
         """A malformed field of Go's inputs is bad input before any write, not a crash at use."""
-        for given in ({"text": 5}, {"approved": {"text": "0" * 64, "replaces": [["r-rule"]], "answers": []}}):
+        for given in ({"text": 5}, {"text": []}, {"text": False}, {"approved": {"text": "0" * 64, "replaces": [["r-rule"]], "answers": []}}):
             code, _, err, fake = run([*RELEASE, "--inputs", inputs({"r-dec": given})], None, lead)
             if code != 1 or "records.r-dec" not in err or "Traceback" in err or fake.writes():
                 raise ValueError(f"--inputs {given} must be refused as bad input before any write: {code} {err[-300:]!r} {fake.writes()}")
@@ -17927,6 +17929,10 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                 "N2 a stopped record reruns to the end": lambda case_cell=None: record_rerun_after_stop(),
                 "R1 record stops before superseding when a replaced record's waiter cannot be moved": lambda case_cell=None: record_stops_on_failed_transfer(),
                 "malformed --inputs are bad input before any write": lambda case_cell=None: malformed_inputs(),
+                # two dropped drafts naming one record, reopened in one call: refused before the first reopen (nixes-mnnfk)
+                "reopen of two drafts replacing one record refuses before any write": refused(
+                    ["reopen", "r-q2x", "r-q4x"], "would be a second replacer", cell="replaces.one-replacer", actor=None,
+                    issues=[*revises(("r-q2x", "r-rule")), record("r-q4x", "decision", status="closed", metadata={"outcome": "dropped", "replaces": '["r-rule"]'})]),
                 "P4 release refuses a question it cannot close, before any write (its waiters stay)": refused(
                     RELEASE, "r-q2", cell="status.release-closes", actor=lead,
                     issues=[*answering(("r-dec", "r-q2"), edges=(("r-t", "r-q2", "blocks"),)), record("r-q2", "decision", waits=["r-q"])]),

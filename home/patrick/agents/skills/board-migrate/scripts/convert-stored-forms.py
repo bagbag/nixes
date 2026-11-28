@@ -524,9 +524,9 @@ def revision_rules(b: Board, left: list[str]) -> list[Step]:
                for old in b.issues.values()):
             continue
         if issue['status'] != 'closed' and any(kind == TRACKS for _, kind in edges(issue)):
-            left.append(Blocks(f'{item_id}: a pending revision of rule "{rule}" only; a revision replaces the ruling whole: '
-                               f'agents board bd --raw --yes update {item_id} --unset-metadata {REVISES_RULE}, then right after --mark restate the '
-                               f'whole ruling (agents board ruling record {item_id} <file>)'))
+            left.append(Blocks(f'{item_id}: a pending revision of rule "{rule}" only; a revision replaces the ruling whole: restate the whole '
+                               f'ruling in its text (agents board bd --raw --yes update {item_id} --body-file <file>), then '
+                               f'agents board bd --raw --yes update {item_id} --unset-metadata {REVISES_RULE}'))
             continue
         steps.append((f'{item_id}: the partial rule "{rule}" dropped', update(item_id, '--unset-metadata', REVISES_RULE)))
     return steps
@@ -601,14 +601,15 @@ def legacy_settles(b: Board, left: list[str]) -> list[Step]:
 
 
 def old_releases(b: Board, left: list[str]) -> list[Step]:
-    """A release left open by an engine before nixes-2ue4j (no `staged`, or the retired Approval or Ask step) would send its old Board
-    check rows as Go's inputs: listed until its session abandons it."""
+    """A release of this board left open by an engine before nixes-2ue4j (no `staged`, or the retired Approval or Ask step) would send its
+    old Board check rows as Go's inputs: listed until its session abandons it."""
+    here = BOARD_MODULE.beads_dir()
     for session, state in session_states():
         r = state.get('round') if isinstance(state.get('round'), dict) else {}
-        if r.get('protocol') == 'release' and r.get('step') != 'closed' \
+        if r.get('protocol') == 'release' and r.get('step') != 'closed' and r.get('repo') and BOARD_MODULE.beads_dir(Path(r['repo'])) == here \
                 and ('staged' not in r or 'approval' in r or 'conditional' in r or r.get('step') in ('approval', 'ask')):
             left.append(Blocks(f"session {session}: an open release from before nixes-2ue4j ({r.get('id')}, step {r.get('step')}, {r.get('repo') or 'no board'}): "
-                               f"protocol abandon --session {session}, then restart the release after --mark (its records stay decided)"))
+                               f"protocol --session {session} abandon, then restart the release after --mark (its records stay decided)"))
     return []
 
 

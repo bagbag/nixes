@@ -885,7 +885,9 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
         board, issue, together, lambda record: {'status': 'open', 'metadata': {k: v for k, v in meta(record).items() if k != 'outcome'}}, None)),
     'one-replacer': ('replaces.one-replacer', lambda issue, board, reason, outcome, together, who: board and '; '.join(
         f"{old}: already replaced by {', '.join(rivals)}, a live record; reopened, {issue['id']} would be a second replacer: file the draft "
-        f"again, or drop {old} from {', '.join(rivals)} first" for old in ruling_ids(issue, REPLACES) if (rivals := board.replacer(old)))),
+        f"again, or drop {old} from {', '.join(rivals)} first" for old in ruling_ids(issue, REPLACES)
+        if (rivals := list(dict.fromkeys([*board.replacer(old), *(one for one in sorted(together) if one != issue['id'] and one in board.by_id
+                                                                 and old in ruling_ids(board.by_id[one], REPLACES))]))))),
     'not-superseded': ('supersedes.row', lambda issue, board, reason, outcome, together, who: f'it is superseded by {", ".join(found)}: record a revision to put it back in force (agents board ruling revise {issue["id"]})' if board and (found := superseding(board, issue['id'])) else None),
     'release-done': ('status.release-done', lambda issue, board, reason, outcome, together, who: board and issue['status'] == 'in_force' and (left := board.release_left(issue['id'])) and
                      f"its release is not done ({', '.join(write['id'] for write in left)} left): finish it first: agents board ruling release {issue['id']}"),
@@ -8254,10 +8256,11 @@ def reopen_command(board: Board, args) -> int:
     crs = [item_id for item_id in args.ids if board.by_id[item_id].get('issue_type') == CR_TYPE]
     if crs:
         raise bad_input(f"{', '.join(crs)} is a change request: closed means landed or rejected; a change that still has to land is a new change request (agents board create)")
-    for item_id in args.ids:  # every id's whole reopen first: a refused one leaves the others closed too
-        move(board.by_id[item_id], 'reopen', board=board, write=False)
+    together = frozenset(args.ids)
+    for item_id in args.ids:  # every id's whole reopen first, the others of the call reopened with it: a refused one leaves the others closed too
+        move(board.by_id[item_id], 'reopen', board=board, together=together, write=False)
     for item_id in args.ids:
-        move(board.by_id[item_id], 'reopen', board=board)
+        move(board.by_id[item_id], 'reopen', board=board, together=together)
         print(f'{item_id}: reopened')
     return 0
 
@@ -8452,7 +8455,7 @@ def load_inputs(path: str | None) -> dict[str, dict]:
         lists = [given.get(key, []) for key in (REPLACES, ANSWERS)] if isinstance(given, dict) else []
         id_list = lambda ids: isinstance(ids, list) and all(isinstance(one, str) for one in ids)
         if not isinstance(given, dict) or set(given) - {'text', REPLACES, ANSWERS, 'approved'} \
-                or not isinstance(given.get('text') or '', str) or not all(map(id_list, lists)) \
+                or not isinstance(given.get('text', ''), (str, type(None))) or not all(map(id_list, lists)) \
                 or (approved is not None and not (isinstance(approved, dict) and isinstance(approved.get('text'), str)
                                                   and all(id_list(approved.get(key)) for key in (REPLACES, ANSWERS)))):
             raise bad_input(f'--inputs {path}: records.{rid}: {INPUTS_FORM}')
