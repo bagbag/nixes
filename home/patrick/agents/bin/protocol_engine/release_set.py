@@ -1,6 +1,7 @@
 """Release: the record set, starting a release and the Re-check step."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -32,16 +33,45 @@ def in_set(ctx: Context) -> list[str]:
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised')]
 
 
-def release_args(ids: list[str], closes: dict[str, list[str]]) -> list[str]:
-    """`board ruling release <ids> --closes …`: the submitted records and the questions they answer. What they replace the board reads
-    from their revision links (Board check's supersedes are recorded as such, record_replaces)."""
-    return ['ruling', 'release', *ids, *(arg for q, recs in closes.items() for arg in ('--closes', f"{q}={','.join(recs)}"))]
+def release_args(ctx: Context, ids: list[str]) -> list[str]:
+    """`board ruling release <ids> --inputs <file>`: the submitted records and Go's inputs (go_inputs). What they replace and answer the
+    board reads from their `replaces` and `answers`."""
+    return ['ruling', 'release', *ids, '--inputs', write_inputs(ctx, ids)]
 
 
-def board_plan(ctx: Context, ids: list[str], closes: dict[str, list[str]]) -> dict:
-    """The board's answer for release_args: its write list in order ({write, id, by}), the questions already closed and what it refuses,
+def go_inputs(ctx: Context, ids: list[str]) -> dict[str, dict]:
+    """Go's inputs for the submitted records: the Board check findings the user accepts with the go (decide.md Release): the corrected
+    texts it staged, the records its supersedes add to `replaces`, the questions its closes add to `answers`; and once the go is given,
+    each record's state as approved (`approved`), so a rerun refuses a record edited since."""
+    r = ctx.round
+    records = {rid: {} for rid in ids}
+    for rid, path in (r.get('staged') or {}).items():
+        if rid in records:
+            records[rid]['text'] = path
+    for sup in r['supersedes']:
+        if sup['new'] in records:
+            records[sup['new']].setdefault('replaces', []).append(sup['old'])
+    for question, recs in r['closes'].items():
+        for rid in recs:
+            if rid in records:
+                records[rid].setdefault('answers', []).append(question)
+    for rid, stamp in (r.get('approved') or {}).items():
+        if rid in records:
+            records[rid]['approved'] = stamp
+    return records
+
+
+def write_inputs(ctx: Context, ids: list[str]) -> str:
+    """The inputs file, rewritten from the state for every call (the store's folder: a rerun finds it)."""
+    path = ctx.store.dir / f"{ctx.round['id']}-go-inputs.json"
+    path.write_text(json.dumps({'records': go_inputs(ctx, ids)}, indent=1), encoding='utf-8')
+    return str(path)
+
+
+def board_plan(ctx: Context, ids: list[str]) -> dict:
+    """The board's answer for release_args: its write list in order ({write, id, by}), what is done or displaced and what it refuses,
     every check and no write. The board owns these rules; the engine reads them."""
-    return ctx.board.json(*release_args(ids, closes), '--dry-run', '--json')
+    return ctx.board.json(*release_args(ctx, ids), '--dry-run', '--json')
 
 
 def candidates(ctx: Context) -> list[str]:
@@ -49,32 +79,35 @@ def candidates(ctx: Context) -> list[str]:
     return [rec['id'] for rec in ctx.round['set'] if rec['state'] in ('set', 'revised', 'released')]
 
 
-def closes_of(ctx: Context, ids: list[str]) -> dict[str, list[str]]:
-    """Each answered question with the submitted records answering it: one only a record outside `ids` answered stays open."""
-    return {q: kept for q, recs in ctx.round['closes'].items() if (kept := [rid for rid in recs if rid in ids])}
-
-
 def settle_submission(ctx: Context) -> dict:
     """What the release submits, from the current state and the board's answer: the one owner Board check, Go, Owners and the
     release command read (nixes-rrnyt, nixes-mph93). The board plans the candidates exactly as submitted; a record it refuses leaves for
     a round with the board's reason, and the plan runs again until nothing leaves: board ruling release refuses the whole set otherwise.
-    Returns {ids, closes, writes (the board's write list), refused (the board's refusals no record's leaving settles: a close it refuses,
-    the waits a close or supersede hands on, a record two records of the set replace)}."""
+    A set conflict (a refusal naming no record) leaves nothing: it stands until the report changes; a record edited after the go
+    (`status.release-inputs`) leaves nothing either: the go is asked again. An empty set asks the board nothing.
+    Returns {ids, writes (the board's write list), refused (the board's refusals no record's leaving settles), edited}."""
     r = ctx.round
     while True:
         ids = candidates(ctx)
-        closes = closes_of(ctx, ids)
-        if ctx.board is None:
+        if ctx.board is None or not ids:
             r['submitted'] = ids
-            return {'ids': ids, 'closes': closes, 'writes': [], 'refused': []}
-        plan = board_plan(ctx, ids, closes)
-        refused = {row['id']: row['reason'] for row in plan['refused'] if row['id']}
-        leaving = [(rid, words.board_refuses(refused[rid])) for rid in in_set(ctx) if rid in refused]
+            return {'ids': ids, 'writes': [], 'refused': [], 'edited': []}
+        plan = board_plan(ctx, ids)
+        edited = [row['reason'] for row in plan['refused'] if row.get('cell') == 'status.release-inputs']
+        stands = [row for row in plan['refused'] if row.get('cell') != 'status.release-inputs']
+        refused = {row['id']: row['reason'] for row in stands if row['id']}
+        leaving = [] if edited or any(not row['id'] for row in stands) else [(rid, words.board_refuses(refused[rid])) for rid in in_set(ctx) if rid in refused]
         for rid, reason in leaving:
             drop(ctx, rid, reason)
+        replaced = [rid for rid in in_set(ctx) if rid in plan['skipped']]  # a displaced draft: its replacement's release supersedes it
+        for rid in replaced:
+            set_record(ctx, rid)['state'] = 'replaced'
+            ctx.log('record-replaced', record=rid)
+        if replaced and not leaving:
+            continue
         if not leaving:
             r['submitted'] = ids
-            return {'ids': ids, 'closes': closes, 'writes': plan['writes'], 'refused': [row['reason'] for row in plan['refused']]}
+            return {'ids': ids, 'writes': plan['writes'], 'refused': [row['reason'] for row in stands], 'edited': edited}
 
 
 def scoped_records(ctx: Context) -> list[str]:
@@ -87,10 +120,22 @@ def decision_text(text: str) -> str | None:
     return ' '.join(found.group(1).split()) if found else None
 
 
+def staged_text(ctx: Context, rid: str) -> str | None:
+    """The record's text as Board check corrected it, staged for Go's inputs (the release writes it); None when none is staged."""
+    path = (ctx.round.get('staged') or {}).get(rid)
+    if not path:
+        return None
+    try:
+        return Path(path).read_text(encoding='utf-8')
+    except OSError as error:
+        fail(f'{rid}: the staged record text {path} is gone ({error}); report Board check again')
+
+
 def decision_changed(ctx: Context, rid: str, path: str) -> bool:
-    """Whether a corrected record's Decision differs from the board's; anything unreadable counts as changed."""
-    raw = ctx.board.json('show', rid, '--json', '--field', 'description')
-    before = decision_text((raw.get(rid) or {}).get('description') or '')
+    """Whether a corrected record's Decision differs from the record's as it stands (a staged text first); anything unreadable counts as changed."""
+    staged = staged_text(ctx, rid)
+    raw = {} if staged is not None else ctx.board.json('show', rid, '--json', '--field', 'description')
+    before = decision_text(staged if staged is not None else (raw.get(rid) or {}).get('description') or '')
     try:
         after = decision_text((Path(ctx.board.repo or '.') / path).read_text(encoding='utf-8'))
     except OSError:
@@ -168,6 +213,7 @@ def drop(ctx: Context, rid: str, reason: str) -> None:
     rec.update(state='dropped', reason=reason)
     r['supersedes'] = [sup for sup in r['supersedes'] if sup['new'] != rid]
     r['closes'] = {q: [x for x in recs if x != rid] for q, recs in r['closes'].items() if [x for x in recs if x != rid]}
+    (r.get('staged') or {}).pop(rid, None)
     ctx.log('record-dropped', record=rid, reason=reason)
 
 
@@ -191,11 +237,11 @@ def stop(ctx: Context, reason: str, ids: list[str]) -> str:
     return 'closed'
 
 
-def apply_changes(ctx: Context, raw, where: str, every: bool, scope: list[str] | None = None) -> str | None:
+def apply_changes(ctx: Context, raw, where: str, every: bool, scope: list[str] | None = None, stage: bool = False) -> str | None:
     """Per record `unchanged`, or {change, reach, why, touches, file?}: contained (with `why` no other ruling moves)
     either keeps the record revised (touches own: the model's own rationale or evidence; `file` is the corrected
-    record text, which `board ruling record` writes) or drops it (touches decision); spreads stops the run. Returns 'closed'
-    when the run stops."""
+    record text, which `board ruling record` writes, or with `stage` (Board check, which writes nothing) Go's inputs carry to the
+    release) or drops it (touches decision); spreads stops the run. Returns 'closed' when the run stops."""
     if not isinstance(raw, dict):
         fail(f'{where}: map each record id to "unchanged" or {{"change", "reach", "why", "touches"}}')
     current = in_set(ctx) if scope is None else scope  # a scoped pass maps the revised records only
@@ -235,10 +281,21 @@ def apply_changes(ctx: Context, raw, where: str, every: bool, scope: list[str] |
         decisions = {rid: decision_changed(ctx, rid, value['file'].strip()) for rid, value in contained if value['touches'] == 'own'}
     for rid, value in contained:
         if value['touches'] == 'own' and ctx.board is not None:
+            path = Path(ctx.board.repo or '.') / value['file'].strip()
+            if stage:  # a copy in the store: what the go approves cannot change under it
+                try:
+                    text = path.read_text(encoding='utf-8')
+                except (OSError, UnicodeDecodeError) as error:
+                    fail(f"{where}.{rid}: cannot read {value['file']} ({error}); fix the file and report again")
+                copy = ctx.store.dir / f"{ctx.round['id']}-{rid}-staged.md"
+                copy.write_text(text, encoding='utf-8')
+                ctx.round.setdefault('staged', {})[rid] = str(copy)
+                continue
             result = ctx.board.run('ruling', 'record', rid, value['file'].strip())
             if result.returncode != 0:
                 fail(f"{where}.{rid}: `agents board ruling record {rid} {value['file']}` exited {result.returncode}: "
                      + (result.stderr.strip() or result.stdout.strip()) + '; fix the file and report again')
+            (ctx.round.get('staged') or {}).pop(rid, None)  # the text written now holds the staged correction (it was read through it)
     for rid, value in contained:
         if value['touches'] == 'own':
             revise(ctx, rid, value['change'], decisions[rid])

@@ -486,6 +486,7 @@ def deferrals(b: Board, left: list[str]) -> list[Step]:
 
 SUPERSEDED_REASON = re.compile(r'\s*(superseded\b|answered by released\b)', re.IGNORECASE)  # what `ruling release --closes` and `ruling supersede` write
 REVISES_RULE = 'board.revises_rule'  # an earlier model's partial revision: the one rule its record changes
+TRACKS = 'tracks'  # an earlier model's pending revision: a link from the new decision to the record it replaces (now its `replaces`)
 PARTIAL_COMMENT = re.compile(r'board ruling supersede: rule ".*" superseded by (\S+)\.$', re.DOTALL)  # what a partial supersede commented on the old record
 
 
@@ -516,11 +517,40 @@ def revision_rules(b: Board, left: list[str]) -> list[Step]:
                                                                   if (m := PARTIAL_COMMENT.match(str(c.get('text') or '').strip())))
                for old in b.issues.values()):
             continue
-        if issue['status'] != 'closed' and any(kind == BOARD_MODULE.REVISES for _, kind in edges(issue)):
+        if issue['status'] != 'closed' and any(kind == TRACKS for _, kind in edges(issue)):
             left.append(Blocks(f'{item_id}: a pending revision of rule "{rule}" only; a revision replaces the ruling whole: restate the whole ruling '
                                f'(agents board ruling record {item_id} <file>), then agents board bd --raw --yes update {item_id} --unset-metadata {REVISES_RULE}'))
             continue
         steps.append((f'{item_id}: the partial rule "{rule}" dropped', update(item_id, '--unset-metadata', REVISES_RULE)))
+    return steps
+
+
+def revisions(b: Board, left: list[str]) -> list[Step]:
+    """An earlier model kept a pending revision in a `tracks` link from the new decision to the record it replaces; the record's
+    `replaces` metadata holds it now (bd keeps one edge per pair, which the `supersedes` edge needs). The ids merge into the metadata
+    before the link goes. A pending partial revision waits for its restatement (revision_rules); any other shape is the user's."""
+    steps = []
+    for issue in b.issues.values():
+        targets = [target for target, kind in edges(issue) if kind == TRACKS]
+        if not targets:
+            continue
+        item_id = issue['id']
+        if odd := [t for t in targets if issue.get('issue_type') != 'decision' or b.issues.get(t, {}).get('issue_type') != 'decision']:
+            left.append(Blocks(f"{item_id}: a tracks link to {', '.join(odd)} between other than two decisions: no ruling revision; unlink it by hand "
+                               f"(agents board bd --raw --yes dep remove {item_id} <target>) or relate them"))
+            continue
+        if REVISES_RULE in meta(issue) and issue['status'] != 'closed':
+            continue  # revision_rules lists it
+        try:
+            stored = json.loads(meta(issue).get('replaces') or '[]')
+        except ValueError:
+            stored = None
+        if not isinstance(stored, list):
+            left.append(Blocks(f"{item_id}: its replaces metadata is no JSON list ({meta(issue).get('replaces')!r}); fix it by hand, then run --apply again"))
+            continue
+        merged = json.dumps(list(dict.fromkeys([*stored, *targets])))
+        steps.append((f"{item_id}: its tracks links to {', '.join(targets)} become its replaces",
+                      Seq(update(item_id, '--set-metadata', f'replaces={merged}'), Lines(item_id, *(f'dep remove {item_id} {t}' for t in targets)))))
     return steps
 
 
@@ -696,7 +726,7 @@ def retired_metadata(b: Board, left: list[str]) -> list[Step]:
     return steps
 
 
-PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, authors, dates, partial_supersedes, revision_rules, outcomes, links, ratifications, human_gates, rulings)  # kinds first: an item is a task in a change request
+PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, authors, dates, partial_supersedes, revision_rules, revisions, outcomes, links, ratifications, human_gates, rulings)  # kinds first: an item is a task in a change request
 
 
 def check_status_custom() -> None:

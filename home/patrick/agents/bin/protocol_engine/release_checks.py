@@ -2,16 +2,15 @@
 from __future__ import annotations
 
 import copy
-import tempfile
-from pathlib import Path
+import json
 
-from .base import REVISES, SCOPED_PASSES, lines
+from .base import SCOPED_PASSES, lines
 from . import schema, words
 from .boards import statuses
 from .engine import Context, fail
 from .questions import disclosure_error
 from .told import report_hint
-from .release_set import HIT_CLASSES, apply_changes, drop, in_set, scoped_records, set_record, set_rows, settle_submission, stop
+from .release_set import HIT_CLASSES, apply_changes, drop, in_set, scoped_records, set_rows, settle_submission, stop
 
 
 def board_check_enter(ctx: Context) -> str | None:
@@ -35,11 +34,12 @@ def board_check_text(ctx: Context) -> str:
 
 
 def settled_split(ctx: Context) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """The set's rule records and the board items their questions settled (recorded in this session's state): (the ones
-    still open questions, which the release closes as answered; the others, named with their status and left alone: a
-    decided record or a question closed meanwhile is no open question to close)."""
-    recorded = ctx.state.get('settles') or {}
-    mine = {rid: recorded[rid] for rid in in_set(ctx) if recorded.get(rid)}
+    """The set's rule records and the questions they answer, read from each record's `answers` on the board: (the ones still open
+    questions, which the release closes as answered; the others, named with their status and left alone: a question closed meanwhile is no
+    open question to close)."""
+    ids = in_set(ctx)
+    rows = ctx.board.json('show', *ids, '--json', '--field', 'metadata') if ids and ctx.board else {}
+    mine = {rid: answers for rid in ids if (answers := json.loads(((rows.get(rid) or {}).get('metadata') or {}).get('answers') or '[]'))}
     status = statuses(ctx, [item for items in mine.values() for item in items]) if mine else {}
     keep = {rid: [item for item in items if status.get(item) == 'open'] for rid, items in mine.items()}
     skip = {rid: [f"{item} ({status.get(item) or 'unknown'})" for item in items if status.get(item) != 'open'] for rid, items in mine.items()}
@@ -51,8 +51,8 @@ def settled_in_set(ctx: Context) -> dict[str, list[str]]:
 
 
 def prefill_settled(ctx: Context, checks: dict, closes: dict) -> tuple[dict, dict]:
-    """Adds, for each settled item of a rule record in the set, the answers row `answered: close` and the close by that
-    record, so `board ruling release --closes` closes it. The report's own rows and closes stay."""
+    """Adds, for each question a rule record of the set answers (its `answers`), the answers row `answered: close` and the close by that
+    record, which the release closes. The report's own rows and closes stay."""
     checks, closes = copy.deepcopy(checks), copy.deepcopy(closes)
     for rid, settled in settled_in_set(ctx).items():
         classes = checks.get(rid)
@@ -125,54 +125,19 @@ def board_check_accept(ctx: Context, report: dict) -> str:
     r['supersedes'] = [{'old': sup['old'], 'new': sup['new']} for sup in supersedes]
     r['closes'] = {question: list(dict.fromkeys(recs)) for question, recs in closes.items()}
     ctx.log('board-checked', supersedes=len(supersedes), closes=sorted(closes))
-    stopped = apply_changes(ctx, report.get('changed') or {}, 'changed', every=False)
+    stopped = apply_changes(ctx, report.get('changed') or {}, 'changed', every=False, stage=True)  # Board check writes nothing: Go's inputs
     if stopped:
         return stopped
     for rid in in_set(ctx):  # decide.md: an open question its premise rests on holds the record
         waiting = sorted(hit_items(checks, rid, 'premise'))
         if waiting:
             drop(ctx, rid, words.premise_waits(waiting))
-    record_replaces(ctx)
     found = settle_submission(ctx)  # a record the board refuses leaves before its own rulings are asked; Go, Owners and Release settle it again
     if found['refused']:  # a close the board refuses: the report can still change
         fail('board check: ' + words.board_refusals(found['refused']))
     if not in_set(ctx):
         return stop(ctx, words.EMPTY_SET, [])
     return 'own-rulings'
-
-
-def record_replaces(ctx: Context) -> None:
-    """A supersede the check finds is a replacement by the new record (decide.md Round 8): the record is recorded again with `--replaces`
-    naming what it already replaces and the new olds, so the board judges each and writes its revision link. A decided old is superseded
-    there and then (a record of the set so replaced leaves it, `replaced`); one in force or planned is superseded at the release. A record
-    that links them all already is done (a rerun). A refusal fails the report, which can still change."""
-    olds: dict[str, list[str]] = {}
-    for sup in ctx.round['supersedes']:  # the rows of records still in the set (drop removes the others)
-        olds.setdefault(sup['new'], []).append(sup['old'])
-    if not olds:
-        return
-    rows = ctx.board.json('show', *olds, '--json', '--field', 'description', '--field', 'dependencies')
-    before = statuses(ctx, [old for named in olds.values() for old in named])
-    for rid, named in olds.items():
-        row = rows.get(rid) or {}
-        linked = [dep['depends_on_id'] for dep in row.get('dependencies') or [] if dep.get('issue_id') == rid and dep.get('type') == REVISES]
-        if set(named) <= set(linked):
-            continue
-        replaces = ','.join(dict.fromkeys([*linked, *named]))
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / f'{rid}.md'
-            path.write_text(row.get('description') or '', encoding='utf-8')
-            result = ctx.board.run('ruling', 'record', rid, str(path), '--replaces', replaces)
-        if result.returncode != 0:
-            fail(f"board check: supersedes of {rid}: `agents board ruling record {rid} <its record> --replaces {replaces}` exited "
-                 f"{result.returncode}: " + (result.stderr.strip() or result.stdout.strip()))
-        ctx.log('replaces-recorded', record=rid, replaces=named)
-        for old, status in statuses(ctx, named).items():
-            if before[old] == 'decided' and status == 'closed':  # a draft, superseded at the record
-                ctx.round['superseded'].append({'old': old, 'new': rid, 'done': True})
-                ctx.log('superseded', old=old, new=rid)
-                if old in in_set(ctx):
-                    set_record(ctx, old)['state'] = 'replaced'
 
 
 def session_rulings(ctx: Context) -> dict[str, dict]:
@@ -236,8 +201,13 @@ def scoped_text(ctx: Context) -> str:
     command, args = pending.get('command'), pending.get('args')
     if not ctx.codex:
         return words.HAND_OVER
-    return lines(words.scoped_text(r['id'], command, args, True),
+    return lines(words.scoped_text(r['id'], command, args, True), *staged_rows(ctx),
                  report_hint(ctx, 'scoped', words.scoped_example(command, scoped_records(ctx)[:1])))
+
+
+def staged_rows(ctx: Context) -> list[str]:
+    """Where a pass reads a record whose Board check correction is staged for Go's inputs: the board holds the older text."""
+    return [words.staged_row(rid, path) for rid, path in (ctx.round.get('staged') or {}).items() if rid in scoped_records(ctx)]
 
 
 def start_scope(ctx: Context, report: dict) -> dict:
@@ -252,7 +222,7 @@ def start_scope(ctx: Context, report: dict) -> dict:
         return {'covers': [], 'text': ''}
     records = scoped_records(ctx)
     command, args = pending['command'], pending.get('args') or ''
-    text = words.scoped_text(r['id'], command, args, False)
+    text = lines(words.scoped_text(r['id'], command, args, False), *staged_rows(ctx))
     text += '\n' + report_hint(ctx, 'scoped', words.scoped_example(command, records[:1]))
     return {'covers': records, 'text': text}
 

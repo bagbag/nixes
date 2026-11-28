@@ -66,13 +66,15 @@ milestones, recorded rulings and deferrals. The board model is
   it replaces the packet and sets status `decided`; an autopilot ruling or a
   standing two-way default uses `--unratified`, which releases it and files a
   related Confirm-or-revise question. Like `ruling release`, it is refused while
-  the ruling waits on an open record not in force or a revision not yet recorded revises it:
+  the ruling waits on an open record not in force or a live record replaces it:
   answer that premise first (the round engine leaves such an away answer an
   open question waiting on the premise, its proposed answer on the item, and
-  records a person's answer decided with that wait). `--replaces <old>[,<old>]` takes each
-  ruling it replaces: a decided one is superseded at once; a released one or one
-  closed after planning is linked and superseded when the new ruling comes into
-  force: at its release, or at once with `--unratified`. Rerun it after a stop; `agents board ruling supersede <old>
+  records a person's answer decided with that wait). `--replaces <old>[,<old>]` names exactly the
+  rulings it replaces (its `replaces`; omitted keeps what it has, `none` clears): a decided one is superseded at once; a released one or one
+  closed after planning is superseded when the new ruling comes into
+  force: at its release, or at once with `--unratified`. `--answers <question>[,<question>]` names the
+  questions it answers, closed when it comes into force. A record has one live replacer: a second is refused, so revise
+  that one instead. Rerun it after a stop; `agents board ruling supersede <old>
   --with <new>` alone for hand repairs. The file holds these `##` sections, which `agents board ruling record`
   checks: `Question`, `Alternatives Considered`, `Decision`, `Rationale` (with
   provenance: user or the ruling session's role, and date) and `Rule owner`;
@@ -83,7 +85,8 @@ milestones, recorded rulings and deferrals. The board model is
 - Open a revision with
   `agents board ruling revise <old> --title "<question>" --body-file <packet> --holds <ids>|none`; the old ruling may be released or closed after planning. A one-rule
   change restates the ruling in a new record that replaces it whole.
-  `agents board ruling release` supersedes a released old record. A revision
+  `agents board ruling release` supersedes a released old record; rerun it after a stop until its dry run has nothing left: a ruling in
+  force whose release is not done is not planned. A revision
   question blocks only the work items whose part it would change.
 - Owner text contradicting a newer released ruling is a missed owner write:
   the ruling binds; fix the owner.

@@ -29,6 +29,8 @@ the write retries (board WRITE_RETRY_ERROR and SERIALIZATION_ERROR).
 from __future__ import annotations
 
 import contextlib
+import fcntl
+import hashlib
 import argparse
 import collections
 import json
@@ -408,19 +410,33 @@ def t_child_ids() -> None:
     def linked(source: str, target: str, kind: str) -> bool:
         return any(dep['type'] == kind and dep['depends_on_id'] == target for dep in items('a')[source].get('dependencies', []))
 
-    # Record replaces the pair's previous link. Release brings the new ruling into force and supersedes the old one.
+    def sets(item: str, key: str = 'replaces') -> list[str]:
+        return json.loads((items('a')[item].get('metadata') or {}).get(key) or '[]')
+
+    def inputs_file(records: dict) -> str:
+        path = ROOT / f'go-inputs-{len(list(ROOT.glob("go-inputs-*.json")))}.json'
+        path.write_text(json.dumps({'records': records}))
+        return str(path)
+
+    def stamp(item: str) -> dict:
+        """The go's stamp of a record as it stands (`ruling release --inputs` approved)."""
+        row = items('a')[item]
+        return {'text': hashlib.sha256((row.get('description') or '').strip().encode()).hexdigest(), 'replaces': sets(item), 'answers': sets(item, 'answers')}
+
+    # Record names what it replaces (its `replaces`); the release brings the new ruling into force and supersedes the old one, its
+    # supersedes edge replacing the pair's relates-to link in one batch (bd keeps one edge per pair).
     released = decision('released ruling')
     check(run('a', 'ruling', 'record', released, str(draft))[0] == 0 and run('a', 'ruling', 'release', released)[0] == 0 and status_of(released) == 'in_force',
           'links: the released ruling is set up')
     newer = decision('newer ruling')
     run('a', 'link', newer, released, '--type', 'relates-to')
     rc, out, err, _ = run('a', 'ruling', 'record', newer, str(draft), '--replaces', released)
-    check(rc == 0 and status_of(newer) == 'decided' and status_of(released) == 'in_force'
-          and linked(newer, released, 'tracks') and not linked(newer, released, 'relates-to'),
-          'record --replaces: recording replaces a related link with a pending revision and keeps the old ruling in force', (rc, err, out))
+    check(rc == 0 and status_of(newer) == 'decided' and status_of(released) == 'in_force' and sets(newer) == [released] and linked(newer, released, 'relates-to'),
+          'record --replaces: recording names the old ruling in replaces and keeps it in force', (rc, err, out))
     rc, out, err, _ = run('a', 'ruling', 'release', newer)
-    check(rc == 0 and status_of(newer) == 'in_force' and status_of(released) == 'closed' and linked(released, newer, 'supersedes'),
-          'record --replaces: release supersedes the old ruling', (rc, err, out))
+    check(rc == 0 and status_of(newer) == 'in_force' and status_of(released) == 'closed' and linked(released, newer, 'supersedes')
+          and not linked(newer, released, 'relates-to') and (items('a')[released].get('metadata') or {}).get('outcome') == 'superseded',
+          'release: supersedes the old ruling over the pair\'s relates-to link', (rc, err, out))
 
     def in_force_ruling(title: str) -> str:
         item = decision(title)
@@ -435,7 +451,7 @@ def t_child_ids() -> None:
         return [(write['write'], write['id']) for write in plan.get('writes') or []]
 
     # A decided record a new record replaces is superseded when the new one is recorded, past its own wait (it is replaced, not completed):
-    # what waits on it waits on the new record and its pending revision moves there, so the release sees no draft (no chains).
+    # what waits on it waits on the new record and its replaces move there, so the release sees no draft (no chains).
     open_premise, in_force = create('a', 'open premise of a draft', kind='decision'), in_force_ruling('ruling the draft revises')
     replaced = decision('draft replaced at record')
     run('a', 'ruling', 'record', replaced, str(draft), '--replaces', in_force, '--waits-on', open_premise)
@@ -443,11 +459,12 @@ def t_child_ids() -> None:
     run('a', 'ruling', 'record', resting, str(draft), '--waits-on', replaced)
     replacement = decision('replacement of the draft')
     rc, out, err, _ = run('a', 'ruling', 'record', replacement, str(draft), '--replaces', replaced)
-    check(rc == 0 and status_of(replaced) == 'closed' and linked(replaced, replacement, 'supersedes') and linked(replacement, in_force, 'tracks')
+    check(rc == 0 and status_of(replaced) == 'closed' and linked(replaced, replacement, 'supersedes') and sets(replacement) == [replaced, in_force]
           and linked(resting, replacement, 'blocks') and status_of(open_premise) == 'open',
-          'record --replaces: a decided draft is superseded at record past its own wait; its waiter and its revision move to the new record', (rc, err, out))
-    again = run('a', 'ruling', 'record', replacement, str(draft), '--replaces', replaced)
-    check(again[0] == 0 and status_of(replaced) == 'closed', 'record --replaces: a rerun finds the draft superseded', again)
+          'record --replaces: a decided draft is superseded at record past its own wait; its waiter and its replaces move to the new record', (rc, err, out))
+    again = run('a', 'ruling', 'record', replacement, str(draft))
+    check(again[0] == 0 and status_of(replaced) == 'closed' and sets(replacement) == [replaced, in_force],
+          'record: a rerun with the flags omitted keeps the sets and finds the draft superseded', again)
     plan = planned(resting, replacement)
     check(writes(plan) == [('release', replacement), ('release', resting), ('supersede', in_force)] and not plan.get('refused'),
           'release --dry-run: the write list releases in premise order and supersedes the in-force record, no draft', plan)
@@ -455,31 +472,55 @@ def t_child_ids() -> None:
     check(rc == 0 and status_of(replacement) == 'in_force' and status_of(resting) == 'in_force' and linked(in_force, replacement, 'supersedes'),
           'release: the write list is applied', (rc, err, out))
 
-    # A question waiting on a draft closes on the draft's replacement: the supersede at record hands the wait on.
+    # A question waiting on a draft closes on the draft's replacement: the supersede at record hands the wait on, the release closes it.
     premise, question = decision('draft a question rests on'), create('a', 'question on the draft', kind='decision')
     run('a', 'ruling', 'record', premise, str(draft))
     waited = run('a', 'wait', question, '--on', premise, '--for', 'its premise')[0]
     replacement = decision('replacement the question closes on')
-    run('a', 'ruling', 'record', replacement, str(draft), '--replaces', premise)
-    rc, out, err, _ = run('a', 'ruling', 'release', replacement, '--closes', f'{question}={replacement}')
-    check(waited == 0 and rc == 0 and status_of(replacement) == 'in_force' and status_of(premise) == 'closed' and status_of(question) == 'closed',
-          'release --closes: a question waiting on the draft its answer replaces closes', (waited, rc, err, out))
+    run('a', 'ruling', 'record', replacement, str(draft), '--replaces', premise, '--answers', question)
+    rc, out, err, _ = run('a', 'ruling', 'release', replacement)
+    check(waited == 0 and rc == 0 and status_of(replacement) == 'in_force' and status_of(premise) == 'closed' and status_of(question) == 'closed'
+          and (items('a')[question].get('metadata') or {}).get('outcome') == 'superseded',
+          'release: a question the record answers, waiting on the draft it replaces, closes superseded', (waited, rc, err, out))
 
-    # A supersede the protocol's Board check finds is the new record recorded again with --replaces, naming what it already replaces and
-    # the new old: the board links it, and the release supersedes all of them; a rerun of the release writes nothing.
+    # Two records answer one question: what waits on it waits on both, then it closes.
+    shared_q, waiter = create('a', 'question two records answer', kind='decision'), create('a', 'decision waiting on that question', kind='decision')
+    run('a', 'wait', waiter, '--on', shared_q)
+    ra, rb = decision('first answer of the shared question'), decision('second answer of the shared question')
+    for rid in (ra, rb):
+        run('a', 'ruling', 'record', rid, str(draft), '--answers', shared_q)
+    rc, out, err, _ = run('a', 'ruling', 'release', ra, rb)
+    check(rc == 0 and status_of(shared_q) == 'closed' and linked(waiter, ra, 'blocks') and linked(waiter, rb, 'blocks'),
+          'release: a question two records answer hands its waits to both, then closes', (rc, err, out))
+
+    # Board check's findings are Go's inputs: written first (Phase 0), then released with the stored ones; a rerun writes nothing.
     first, second, found = in_force_ruling('ruling replaced at Record'), in_force_ruling('second ruling replaced at Record'), in_force_ruling('ruling Board check finds')
     replacing = decision('replacement Board check revises')
     run('a', 'ruling', 'record', replacing, str(draft), '--replaces', f'{first},{second}')
-    shown = json.loads(run('a', 'show', replacing, '--json', '--field', 'description', '--field', 'dependencies')[1] or '{}').get(replacing) or {}
-    links = [dep['depends_on_id'] for dep in shown.get('dependencies') or [] if dep.get('issue_id') == replacing and dep.get('type') == 'tracks']
-    again = run('a', 'ruling', 'record', replacing, str(draft), '--replaces', ','.join([*links, found]))
-    rc, out, err, _ = run('a', 'ruling', 'release', replacing)
-    check(sorted(links) == sorted([first, second]) and again[0] == 0 and rc == 0 and status_of(replacing) == 'in_force'
+    go = inputs_file({replacing: {'replaces': [found], 'approved': stamp(replacing)}})
+    rc, out, err, _ = run('a', 'ruling', 'release', replacing, '--inputs', go)
+    check(rc == 0 and status_of(replacing) == 'in_force' and sorted(sets(replacing)) == sorted([first, second, found])
           and all(status_of(old) == 'closed' and linked(old, replacing, 'supersedes') for old in (first, second, found)),
-          'record --replaces: a Board check supersede recorded again with the links it had is released with them, every old superseded', (links, again, rc, err, out))
+          'release --inputs: a Board check supersede joins the stored ones, every old superseded', (rc, err, out))
     before = items('a')
-    rc, out, err, _ = run('a', 'ruling', 'release', replacing)
-    check(rc == 0 and items('a') == before and writes(planned(replacing)) == [], 'release: a rerun of a finished release writes nothing', (rc, err, out))
+    rc, out, err, _ = run('a', 'ruling', 'release', replacing, '--inputs', go)
+    check(rc == 0 and items('a') == before and writes(planned(replacing, '--inputs', go)) == [], 'release: a rerun of a finished release writes nothing', (rc, err, out))
+    # A record edited after the go is refused before any write.
+    edited = decision('record edited after the go')
+    run('a', 'ruling', 'record', edited, str(draft))
+    approved = inputs_file({edited: {'approved': {**stamp(edited), 'text': '0' * 64}}})
+    before = items('a')
+    rc, out, err, _ = run('a', 'ruling', 'release', edited, '--inputs', approved)
+    check(rc != 0 and 'changed after the go' in err and items('a') == before, 'release --inputs: a record changed after the go is refused, nothing written', (rc, err, out))
+    # A stop after the Phase 0 write: the rerun with the same inputs finds the record as approved and written, and finishes.
+    target, phase0 = in_force_ruling('ruling a stopped Phase 0 adds'), decision('record whose inputs were written')
+    run('a', 'ruling', 'record', phase0, str(draft))
+    go = inputs_file({phase0: {'replaces': [target], 'approved': stamp(phase0)}})
+    raw('a', 'update', phase0, '--set-metadata', f'replaces={json.dumps([target])}')  # Phase 0's compare-and-set, then the stop
+    plan = planned(phase0, '--inputs', go)
+    rc, out, err, _ = run('a', 'ruling', 'release', phase0, '--inputs', go)
+    check(writes(plan) == [('release', phase0), ('supersede', target)] and rc == 0 and status_of(target) == 'closed' and linked(target, phase0, 'supersedes')
+          and writes(planned(phase0, '--inputs', go)) == [], 'release: a rerun after one Phase 0 write finishes from the board', (plan, rc, err, out))
 
     # A close bd would refuse (the old ruling waits on its open planning question) is refused by the plan and the release, before any write.
     planning = create('a', 'planning question of the old ruling', kind='decision')
@@ -500,24 +541,41 @@ def t_child_ids() -> None:
     premise3 = in_force_ruling('in-force premise waiting on the second question')
     run('a', 'wait', premise3, '--on', q2)
     r1, r2 = decision('answer of the first question'), decision('answer of the second question')
-    run('a', 'ruling', 'record', r1, str(draft), '--waits-on', premise3)
-    run('a', 'ruling', 'record', r2, str(draft))
-    closing = (r1, r2, '--closes', f'{q1}={r1}', '--closes', f'{q2}={r2}')
-    plan = planned(*closing)
+    run('a', 'ruling', 'record', r1, str(draft), '--waits-on', premise3, '--answers', q1)
+    run('a', 'ruling', 'record', r2, str(draft), '--answers', q2)
+    plan = planned(r1, r2)
     before = items('a')
-    rc, out, err, _ = run('a', 'ruling', 'release', *closing)
+    rc, out, err, _ = run('a', 'ruling', 'release', r1, r2)
     check(any('cycle' in row['reason'] for row in plan.get('refused') or []) and 'writes' in plan and rc != 0 and items('a') == before,
-          'release --closes: an answer wait staged after an earlier close forms a cycle, refused by the dry run and the release, nothing written', (plan, rc, err, out))
+          'release: an answer wait staged after an earlier close forms a cycle, refused by the dry run and the release, nothing written', (plan, rc, err, out))
 
-    # Two records replacing one ruling in one release are refused before any write.
-    twice = in_force_ruling('ruling replaced twice in one release')
+    # Rule 1: one live replacer per record. A second --replaces is refused at Record; through Go's inputs, a set conflict refused before any write.
+    twice = in_force_ruling('ruling replaced twice')
     one, other = decision('first replacement of the same ruling'), decision('second replacement of the same ruling')
-    for new in (one, other):
-        run('a', 'ruling', 'record', new, str(draft), '--replaces', twice)
+    first_rc = run('a', 'ruling', 'record', one, str(draft), '--replaces', twice)[0]
+    rc, out, err, _ = run('a', 'ruling', 'record', other, str(draft), '--replaces', twice)
+    check(first_rc == 0 and rc != 0 and f'already replaced by {one}' in err and status_of(other) == 'open' and sets(other) == [],
+          'record --replaces: a second live replacer of one ruling is refused before any write', (rc, err, out))
+    run('a', 'ruling', 'record', other, str(draft))
     before = items('a')
-    rc, out, err, _ = run('a', 'ruling', 'release', one, other)
-    check(rc != 0 and 'replaced by both' in err and items('a') == before,
-          'release: two replacements of one ruling in one release are refused, nothing written', (rc, err, out))
+    rc, out, err, _ = run('a', 'ruling', 'release', one, other, '--inputs', inputs_file({other: {'replaces': [twice]}}))
+    check(rc != 0 and 'replaced by' in err and items('a') == before, 'release --inputs: two replacements of one ruling in one release are refused, nothing written', (rc, err, out))
+    # Rule 2: a question the set answers that a live record outside it answers too is refused.
+    split_q = create('a', 'question answered in two releases', kind='decision')
+    run('a', 'ruling', 'record', other, str(draft), '--answers', split_q)
+    third = decision('third answer of the split question')
+    run('a', 'ruling', 'record', third, str(draft), '--answers', split_q)
+    before = items('a')
+    rc, out, err, _ = run('a', 'ruling', 'release', third)
+    check(rc != 0 and 'release them together' in err and items('a') == before, 'release: a question answered by a record outside the call is refused', (rc, err, out))
+    # Rule 5: a question closed by a drop answers nothing.
+    dropped_q = decision('question dropped before its answer releases')
+    answer = decision('answer of the dropped question')
+    run('a', 'ruling', 'record', answer, str(draft), '--answers', dropped_q)
+    run('a', 'close', dropped_q, '--reason', 'dropped: nobody needs the question any more', '--outcome', 'dropped')
+    before = items('a')
+    rc, out, err, _ = run('a', 'ruling', 'release', answer)
+    check(rc != 0 and dropped_q in err and items('a') == before, 'release: a question closed by a drop is refused before any write', (rc, err, out))
 
     # A wait the supersede hands on that would form a cycle is refused by the plan and the release, before any write.
     o4, x4, r4 = in_force_ruling('old ruling a question waits on'), in_force_ruling('in-force premise of the replacement'), decision('replacement waiting on the premise')
@@ -537,22 +595,49 @@ def t_child_ids() -> None:
     run('a', 'close', dropped, '--reason', 'dropped: the question is not needed any more', '--outcome', 'dropped')
     taking = decision('record that would replace the dropped one')
     rc, out, err, _ = run('a', 'ruling', 'record', taking, str(draft), '--replaces', dropped)
-    check(status_of(dropped) == 'closed' and rc != 0 and 'not a planned ruling' in err and not linked(taking, dropped, 'tracks'),
+    check(status_of(dropped) == 'closed' and rc != 0 and 'not a planned ruling' in err and sets(taking) == [],
           'record --replaces: a dropped decision is refused as a target', (rc, err, out))
 
-    # A release stopped after its status write and one of its supersedes: the same command again finishes from the board.
+    # A planned ruling keeps its outcome and gains only the edge.
+    planned_rule = in_force_ruling('ruling planned before its replacement')
+    raw('a', 'update', planned_rule, '--status', 'closed', '--set-metadata', 'outcome=planned')
+    later = decision('replacement of a planned ruling')
+    run('a', 'ruling', 'record', later, str(draft), '--replaces', planned_rule)
+    rc, out, err, _ = run('a', 'ruling', 'release', later)
+    check(rc == 0 and linked(planned_rule, later, 'supersedes') and (items('a')[planned_rule].get('metadata') or {}).get('outcome') == 'planned',
+          'release: a planned ruling keeps its outcome and gets the supersedes edge', (rc, err, out))
+
+    # A release stopped after its status write, a whole supersede and a close without its edge: the same command finishes from the board,
+    # and the edge the stop left out is the owner's: a rival's supersede is refused.
     olds = [in_force_ruling(f'old ruling {n} of a stopped release') for n in (1, 2, 3)]
     newer = decision('replacement of three rulings')
     rc, out, err, _ = run('a', 'ruling', 'record', newer, str(draft), '--replaces', ','.join(olds))
-    check(rc == 0, 'record --replaces: the release retry fixture records all revisions', (rc, err, out))
-    rc, out, err, _ = raw('a', 'update', newer, '--status', 'in_force', '--assignee', '')
-    check(rc == 0 and run('a', 'ruling', 'supersede', olds[0], '--with', newer)[0] == 0 and status_of(olds[0]) == 'closed',
-          'release: the stop is set up (status written, the first old superseded)', (rc, err, out))
+    check(rc == 0, 'record --replaces: the release retry fixture records all replacements', (rc, err, out))
+    stopped = [raw('a', 'update', newer, '--status', 'in_force', '--assignee', '')[0],  # Phase 1
+               raw('a', 'update', olds[0], '--status', 'closed', '--set-metadata', 'outcome=superseded')[0],
+               raw('a', 'dep', 'add', olds[0], newer, '--type', 'supersedes')[0],  # one whole Phase 2 pair
+               raw('a', 'update', olds[1], '--status', 'closed', '--set-metadata', 'outcome=superseded')[0]]  # a close, the stop before its edge
+    rival = in_force_ruling('rival replacement of the closed ruling')
+    raw('a', 'update', rival, '--assignee', session('a', 'lead')[-8:])  # ruling supersede takes a replacement the caller holds
+    rc, out, err, _ = run('a', 'ruling', 'supersede', olds[1], '--with', rival)
+    check(stopped == [0, 0, 0, 0] and rc != 0 and 'finishes that' in err and not linked(olds[1], rival, 'supersedes'),
+          'supersede: a record closed for another replacement, its edge not written, is refused to a rival', (stopped, rc, err, out))
     plan = planned(newer)
     rc, out, err, _ = run('a', 'ruling', 'release', newer)
     check(sorted(writes(plan)) == sorted([('supersede', olds[1]), ('supersede', olds[2])]) and rc == 0
           and all(status_of(old) == 'closed' and linked(old, newer, 'supersedes') for old in olds) and writes(planned(newer)) == [],
-          'release: a rerun after a stop plans and writes what is left', (plan, rc, err, out))
+          'release: a rerun after a stop adds the missing edge and writes what is left', (plan, rc, err, out))
+
+    # A stopped Record (its compare-and-set written, the draft not closed): the release refuses the draft; the Record rerun finishes.
+    draft_d = decision('draft of a stopped Record')
+    run('a', 'ruling', 'record', draft_d, str(draft))
+    replacer = decision('replacement of a stopped Record')
+    raw('a', 'update', replacer, '--status', 'decided', '--body-file', str(draft), '--set-metadata', f'replaces={json.dumps([draft_d])}')
+    rc, out, err, _ = run('a', 'ruling', 'release', draft_d)
+    unreleased = status_of(draft_d)
+    rerun = run('a', 'ruling', 'record', replacer, str(draft))
+    check(rc != 0 and unreleased == 'decided' and rerun[0] == 0 and status_of(draft_d) == 'closed' and linked(draft_d, replacer, 'supersedes'),
+          'record: a draft a stopped Record replaces is not released; the Record rerun finishes the replacement', (rc, err, rerun))
 
     # A hold of another live session on a draft the record would supersede refuses the record before any write.
     held, newest = decision('held old ruling'), decision('newest ruling')
@@ -563,7 +648,7 @@ def t_child_ids() -> None:
     check(rc == 0 and items('a')[held].get('assignee') == solo,
           'record --replaces: the old ruling is held by another session', (rc, err, out))
     rc, out, err, _ = run('a', 'ruling', 'record', newest, str(draft), '--replaces', held)
-    check(rc != 0 and solo in err and status_of(newest) == 'open' and status_of(held) == 'decided' and not linked(newest, held, 'tracks'),
+    check(rc != 0 and solo in err and status_of(newest) == 'open' and status_of(held) == 'decided' and sets(newest) == [],
           'record --replaces: recording refuses before writing while another session holds the draft it supersedes', (rc, err, out))
 
     run('a', 'bd', '--raw', '--yes', 'sync')
@@ -709,6 +794,29 @@ def t_window() -> None:
     check(not (ROOT / 'a' / '.beads' / 'board-sync' / 'unsent').exists(), 'nothing left unsent after the board create burst')
     run('b', 'bd', '--raw', '--yes', 'dolt', 'pull')
     check(all(item in items('b') for item in made), 'a board create burst reached the other clone')
+
+
+def write_lock_path(side: str) -> Path:
+    """A clone's board write lock (bin/board board_write_lock): under the state folder, keyed by the clone's .beads."""
+    beads = (ROOT / side / '.beads').resolve()
+    return ROOT / 'xdg-state' / 'agents' / 'board-locks' / (hashlib.sha256(str(beads).encode()).hexdigest()[:24] + '.lock')
+
+
+def t_lock() -> None:
+    """A sync's local merge waits for a protected board write: while the write lock is held the wait commits and merges nothing; freed, it syncs."""
+    settle('a', 'b')
+    check(wait_until(lambda: not waits(), options.seconds * 3), 'no wait left running before the lock test', waits())
+    before = commits('a')
+    made = raw('a', 'create', 'written while a board write holds the lock', '-t', 'task', '--description', 'x', '--silent')[1].strip()
+    lock = write_lock_path('a')
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open('w') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        time.sleep(options.seconds * 2 + 2)  # past the window: the wait is at its commit and merge
+        check(commits('a') == before and len(waits()) == 1, 'the sync waits for the held write lock: nothing committed or merged', (commits('a'), before, waits()))
+    check(wait_until(lambda: commits('a') > before and not waits(), options.seconds * 4), 'freed, the wait commits and syncs', commits('a'))
+    run('b', 'bd', '--raw', '--yes', 'dolt', 'pull')
+    check(made in items('b'), 'the write reached the other clone')
 
 
 def t_pull() -> None:
@@ -1347,6 +1455,8 @@ def t_migrate() -> None:
           and all(ids[name] in next((l for l in first_apply.splitlines() if 'in-force ruling(s)' in l), '') for name in ('ruling_wait', 'ruling_cr')),
           'migrate: an in-force ruling keeps its wait on work as a relates-to link and is listed for planning, its wait on a question stays', (deps('ruling_wait'), first_apply[-600:]))
     check(row('released')['status'] == 'in_force' and row('unratified')['status'] == 'in_force', 'migrate: released and an unratified ruling are in_force', (row('released')['status'], row('unratified')['status']))
+    check(meta_of('pending_rev').get('replaces') == json.dumps([ids['released']]) and not any(kind == 'tracks' for _, kind in deps('pending_rev')),
+          'migrate: a pending tracks revision becomes the revising record\'s replaces, its link gone', (meta_of('pending_rev'), deps('pending_rev')))
     def confirmations(name: str) -> list[dict]:
         return [i for i in now.values() if i['issue_type'] == 'decision' and f"Confirm ruling {ids[name]} or revise it" in str(i.get('description')) and (ids[name], 'relates-to') in {(d['depends_on_id'], d['type']) for d in i.get('dependencies') or []}]
 
@@ -1718,8 +1828,8 @@ def t_cleanup() -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
-ORDER = ('unshared', 'setup', 'cr', 'share_join', 'child_ids', 'queues', 'inbox', 'window', 'pull', 'manual_and_dead_wait', 'soak', 'guards', 'stopped', 'held_elsewhere', 'store', 'move', 'rehearse', 'migrate', 'cleanup', 'busy')
-SHARING = ('share_join', 'child_ids', 'queues', 'inbox', 'window', 'pull', 'manual_and_dead_wait', 'soak', 'stopped', 'held_elsewhere', 'store', 'move')
+ORDER = ('unshared', 'setup', 'cr', 'share_join', 'child_ids', 'queues', 'inbox', 'window', 'lock', 'pull', 'manual_and_dead_wait', 'soak', 'guards', 'stopped', 'held_elsewhere', 'store', 'move', 'rehearse', 'migrate', 'cleanup', 'busy')
+SHARING = ('share_join', 'child_ids', 'queues', 'inbox', 'window', 'lock', 'pull', 'manual_and_dead_wait', 'soak', 'stopped', 'held_elsewhere', 'store', 'move')
 MIGRATION = ('rehearse', 'migrate')
 UPGRADE = ('soak', 'guards')
 PREFIX = ('unshared', 'share_join')  # a shared-board group starts on the board these leave: shared by a, joined by b (cr, which runs between them, before the share)

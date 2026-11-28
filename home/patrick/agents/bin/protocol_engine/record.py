@@ -171,7 +171,7 @@ def board_item(ctx: Context, q: dict, path: Path, body: str | None = None, plain
         return item
     tag = record_tag(ctx, q)
     if found := tagged_item(ctx, tag):
-        q['board'] = found
+        q['board'] = q['created'] = found
         # A rerun after a create whose wait edges did not all land: board wait is idempotent, an item closed meanwhile needs none.
         held = [item for item, status in statuses(ctx, list(q.get('holds') or [])).items() if status != 'closed'] if q.get('holds') else []
         if held:
@@ -184,14 +184,14 @@ def board_item(ctx: Context, q: dict, path: Path, body: str | None = None, plain
     new = output.strip() if revised else tagged_item(ctx, tag)  # the create output is not parsed, so find its id by tag
     if not new:
         fail(f"{q['id']}: the board returned no id for the new question")
-    q['board'] = new
+    q['board'] = q['created'] = new  # its sets are this question's alone
     return new
 
 
 def settled_blockers(ctx: Context, q: dict) -> list[str]:
     """The premises a rule question's record inherits from the items it settles: what those items wait on (a released ruling holds what it
     changes until planned, so closing the settled items must not drop their premises). `ruling record --waits-on` writes them; what waits on a
-    settled question the board hands to the record when it closes it (`--answers`, or the release's `--closes`)."""
+    settled question the board hands to the record when it closes it (the record's `answers`, at its release or at once when unratified)."""
     settled = board_keys(q.get('settles'))
     if not settled:
         return []
@@ -230,12 +230,20 @@ def open_premises(ctx: Context, q: dict, inherited: list[str]) -> list[str]:
     return [rid for rid, status in statuses(ctx, items).items() if status not in ('closed', 'in_force')] if items else []
 
 
-def stands_complete(ctx: Context, item: str, waits_on: list[str], answers: list[str]) -> bool:
-    """An away record's board call finished (ruling record unclaims last): in force or decided, free, its premises waited on, its answered questions closed."""
-    row = ctx.board.json('show', item, '--json', '--field', 'status', '--field', 'assignee', '--field', 'dependencies').get(item) or {}
-    waited = {dep['depends_on_id'] for dep in row.get('dependencies') or [] if dep.get('issue_id') == item and dep.get('type') == 'blocks'}
-    return row.get('status') in ('in_force', 'decided') and not row.get('assignee') and set(waits_on) <= waited \
-        and all(status == 'closed' for status in statuses(ctx, answers).values())
+def away_done(ctx: Context, item: str) -> bool:
+    """An away record's board call finished (ruling record --unratified unclaims last): in force and free, its release done (the board's
+    dry run has nothing left to write and refuses nothing) and its confirmation question made."""
+    row = ctx.board.json('show', item, '--json', '--field', 'status', '--field', 'assignee').get(item) or {}
+    if row.get('status') != 'in_force' or row.get('assignee'):
+        return False
+    left = ctx.board.json('ruling', 'release', item, '--dry-run', '--json')
+    return not left['writes'] and not left['refused'] and bool(ctx.board.json('bd', 'list', '--external-ref', f'confirms:{item}', '--all', '--brief', '--json'))
+
+
+def stored_sets(ctx: Context, item: str) -> tuple[list[str], list[str]]:
+    """The record's `replaces` and `answers` as the board holds them (a rerun's, or a record revised in place)."""
+    found = ((ctx.board.json('show', item, '--json', '--field', 'metadata').get(item) or {}).get('metadata') or {})
+    return json.loads(found.get('replaces') or '[]'), json.loads(found.get('answers') or '[]')
 
 
 def link_record(ctx: Context, q: dict) -> None:
@@ -256,12 +264,6 @@ def link_record(ctx: Context, q: dict) -> None:
 
 def names_id(text: str, key: str) -> bool:
     return re.search(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)', text) is not None
-
-
-def move_settled(ctx: Context, item: str, keys: list[str]) -> None:
-    """The items a record settles, which stay claimed until a release closes them by that record."""
-    settles = ctx.state.setdefault('settles', {})
-    settles[item] = list(dict.fromkeys([*settles.get(item, []), *keys]))
 
 
 def deferred_text(ctx: Context, q: dict, found: dict) -> str:
@@ -422,25 +424,25 @@ def record_accept(ctx: Context, report: dict) -> str:
         try:
             item = board_item(ctx, q, path)
             away = q['origin'] == AWAY
-            # Every record it replaces is linked; a decided one is superseded now. An unratified record is released at once, so it
-            # supersedes the released one it revises now too; any other record supersedes that one at its release (r9-q33).
-            replaces = list(dict.fromkeys([*(q.get('replaces') or []), *([q['revises']] if away and q.get('revises') else [])]))
-            # One call writes the record, its premises (the settled items' blockers still open, and a person's open premises) and, for an away
-            # ruling, the closes of the questions it settles, then releases the hold: no other session sees it before its waits stand (nixes-ymay1).
+            # One call writes the record, its premises (the settled items' blockers still open, and a person's open premises) and its sets:
+            # what it replaces (the records it supersedes and the released one it revises: a decided one is superseded now, one in force at
+            # its release) and the questions it settles (closed at its release); an away ruling is released at once, so it supersedes and
+            # closes them now too, then releases the hold: no other session sees it before its waits stand (nixes-ymay1).
+            replaces = list(dict.fromkeys([*(q.get('replaces') or []), *([q['revises']] if q.get('revises') else [])]))
+            answers = board_keys(q.get('settles'))
+            if (replaces or answers) and item != q.get('created'):  # the flags set the sets exactly: what an existing record holds stays
+                stored_r, stored_a = stored_sets(ctx, item)
+                replaces = list(dict.fromkeys([*stored_r, *replaces])) if replaces else []
+                answers = list(dict.fromkeys([*stored_a, *answers])) if answers else []
             inherited_open = [b for b, status in statuses(ctx, inherited.get(q['id']) or settled_blockers(ctx, q)).items() if status != 'closed'] \
                 if board_keys(q.get('settles')) else []
             waits_on = list(dict.fromkeys([*inherited_open, *unsettled]))
-            answers = board_keys(q.get('settles')) if away else []
-            if not (away and stands_complete(ctx, item, waits_on, answers)):  # else a rerun after the board call: only the engine's own steps are left
-                ctx.board.checked('claim', item)  # a rerun's own hold: board claim keeps it ("already held")
+            if not (away and away_done(ctx, item)):  # else a rerun after the board call: only the engine's own steps are left
+                ctx.board.checked('claim', item)  # a rerun's own hold: board claim keeps it ("already held"), and the record resumes on it
                 ctx.board.checked('ruling', 'record', item, str(path), *(['--unratified'] if away else []),
                                   *(['--replaces', ','.join(replaces)] if replaces else []), *(['--waits-on', ','.join(waits_on)] if waits_on else []),
                                   *(['--answers', ','.join(answers)] if answers else []))
             link_record(ctx, q)
-            if q['origin'] != AWAY and board_keys(q.get('settles')):
-                move_settled(ctx, item, board_keys(q['settles']))  # the release closes them
-            for old in replaces:  # the items the old record settles move to the new record, or they stay claimed with no release to close them
-                move_settled(ctx, item, ctx.state.get('settles', {}).pop(old, []))
             q['recorded'] = item
             if q.get('retired'):  # the release lists it with the own rulings, sure (r3-q18)
                 ctx.state.setdefault('sessionRulings', {})[item] = {'record': item, **q['rulings'][0], 'sure': True}

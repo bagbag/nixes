@@ -32,7 +32,6 @@ CLASSES = ('ruled', 'planning', 'own', 'user')  # decide.md Collect
 KINDS = ('decision',)  # what a round question is: a lead's own rulings are ordinary questions (r22-q168)
 OUTCOMES = ('duplicate', 'extend', 'relate', 'supersedes', 'unrelated')
 TAKEOVER = ('duplicate', 'extend')  # the Related outcomes that make the hit the question's `board`
-REVISES = 'tracks'  # bin/board's pending-revision link: a record's links of this type name what it replaces
 PASSES = ('step-back', 'ground', 'challenge-rulings')
 # Origins (contract rulings R-B2, R-B9-R-B11): the console stamps them; the model's tool stamps chat on answer and
 # model on every other verb.

@@ -203,9 +203,9 @@ label. The statuses, outcomes and transitions by type print from `agents board
 help` and each verb's `--help`; `deferred` is [Deferral](../shared/board-coordination.md#deferrals-and-environment-facts).
 Closing records its outcome: the type's first by default; `close --outcome`
 takes only `done` or `dropped`, the others come from their verbs (land and
-`cr reject`; `ruling release --closes` and `ruling supersede` write `superseded`;
+`cr reject`; `ruling record`, `ruling release` and `ruling supersede` write `superseded` on what a ruling replaces or answers;
 a plain close of an in-force ruling writes `planned`, of a milestone `accepted`; `gate
-resolve`). `ruling record` closes nothing and writes no outcome.
+resolve`). `ruling record` closes only the decided drafts it replaces (and, with `--unratified`, what its release closes).
 
 ### Dependencies
 

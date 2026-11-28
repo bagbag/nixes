@@ -1,7 +1,9 @@
 """Release: the Go, Owners, Release and Closed steps and the `release` protocol."""
 from __future__ import annotations
 
+import hashlib
 import itertools
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -15,7 +17,7 @@ from .record import refresh_board
 from .release_files import release_files_enter
 from .away import away_guard
 from .release_set import (
-    board_plan, recheck_accept, recheck_text, release_args, release_label, set_record, settle_submission, start_release, stop
+    board_plan, recheck_accept, recheck_text, release_args, release_label, set_record, settle_submission, staged_text, start_release, stop
 )
 from .release_checks import (
     board_check_accept, board_check_enter, board_check_text, own_rulings_accept, own_rulings_text, scoped_accept,
@@ -24,10 +26,26 @@ from .release_checks import (
 
 
 def give_go(ctx: Context, stamp: dict) -> str:
+    """The go, with each submitted record's state as approved (its text digest and sets), which Go's inputs carry: a rerun refuses a
+    record edited since, and the release goes back to Go."""
     origin = stamp['origin']
     ctx.round['go'] = {'origin': origin, 'at': utcnow(), **({'quote': stamp['quote']} if 'quote' in stamp else {})}
+    if ctx.board is not None and (ids := ctx.round['submitted']):
+        rows = ctx.board.json('show', *ids, '--json', '--field', 'description', '--field', 'metadata')
+        ctx.round['approved'] = {rid: {'text': hashlib.sha256(((rows.get(rid) or {}).get('description') or '').strip().encode()).hexdigest(),
+                                       **{key: json.loads(((rows.get(rid) or {}).get('metadata') or {}).get(key) or '[]') for key in ('replaces', 'answers')}}
+                                 for rid in ids}
     ctx.log('go', origin=origin)
     return 'owners'
+
+
+def go_again(ctx: Context, edited: list[str]) -> str:
+    """A record edited after the go: the go no longer covers it, so the release asks for it again."""
+    r = ctx.round
+    r['go'] = r['stamp'] = r['approved'] = None
+    ctx.messages.append(words.go_again(edited))
+    ctx.log('go-lapsed', reasons=edited)
+    return 'go'
 
 
 def go_enter(ctx: Context) -> str | None:
@@ -104,9 +122,12 @@ def git_ignored(ctx: Context, shown: str) -> bool:
 
 
 def record_text(ctx: Context, rid: str) -> str:
-    """The record's text: the board's description, or the record file."""
+    """The record's text: Board check's staged correction, else the board's description, or the record file."""
     if ctx.board is None:
         return Path(set_record(ctx, rid)['file']).read_text(encoding='utf-8', errors='replace')
+    staged = staged_text(ctx, rid)
+    if staged is not None:
+        return staged
     return (ctx.board.json('show', rid, '--json', '--field', 'description').get(rid) or {}).get('description') or ''
 
 
@@ -141,9 +162,12 @@ def owners_text(ctx: Context) -> str:
 def owners_accept(ctx: Context, report: dict) -> str:
     schema.require(schema.Owners, report)
     owners = report['owners']
-    current = settle_submission(ctx)['ids']
+    found = settle_submission(ctx)
+    current = found['ids']
     if not current:
         return stop(ctx, words.EMPTY_SET, [])
+    if found['edited']:
+        return go_again(ctx, found['edited'])
     problems = [f'no owners for {rid}' for rid in current if not owners.get(rid)]
     problems += [f'{rid} is not in the set' for rid in owners if rid not in current]
     written, pending = {}, {}
@@ -202,45 +226,52 @@ def owners_accept(ctx: Context, report: dict) -> str:
 
 
 def release_enter(ctx: Context) -> str | None:
-    """Runs board ruling release with the answered closes when the board's plan has writes left, then asks the board again: the release
-    is done when its dry run has nothing left to write and refuses nothing (r4-q19: a rerun after a stop finishes from the board). The
-    supersedes of each plan are kept before it runs, so the report names what the board superseded. Record files: their Released block
-    is appended instead."""
+    """Runs board ruling release with Go's inputs when the board's plan has writes left, then asks the board again: the release is done
+    when its dry run has nothing left to write and refuses nothing (r4-q19: a rerun after a stop finishes from the board, with the same
+    inputs). A record edited after the go sends the release back to Go. The report names what the board wrote: the records in force,
+    the `supersedes` edges and the closed questions, read from the board. Record files: their Released block is appended instead."""
     r = ctx.round
     if ctx.board is None:
         return release_files_enter(ctx)
     found = settle_submission(ctx)  # from the current state and the board's plan: a resumed release submits what a fresh one would
-    ids, closes = found['ids'], found['closes']
+    ids = found['ids']
     if not ids:
         return stop(ctx, words.EMPTY_SET, [])
+    if found['edited']:
+        return go_again(ctx, found['edited'])
     if found['refused']:  # the release would refuse the whole set: nothing is written until it is settled on the board
         ctx.messages.append(words.board_refusals(found['refused']))
         return None
     if found['writes']:
-        r['superseded'] += [pair for write in found['writes'] if write['write'] == 'supersede'
-                            and (pair := {'old': write['id'], 'new': write['by']}) not in r['superseded']]
-        argv = release_args(ids, closes)
+        argv = release_args(ctx, ids)
         result = ctx.board.run(*argv)
-        ctx.log('board-release', records=ids, closes=list(closes), exit=result.returncode)
+        ctx.log('board-release', records=ids, closes=sorted({w['id'] for w in found['writes'] if w['write'] == 'close'}), exit=result.returncode)
         if result.returncode != 0:
             ctx.messages.append(words.board_exited(argv, result.returncode, result.stderr.strip() or result.stdout.strip()))
     try:  # the writes above stand: a failing read leaves the step to rerun
-        left = board_plan(ctx, ids, closes)
-        after = statuses(ctx, [*ids, *closes, *(pair['old'] for pair in r['superseded'])])
+        left = board_plan(ctx, ids)
+        rows = ctx.board.json('show', *ids, '--json', '--field', 'status', '--field', 'metadata')
+        sets = {rid: {key: json.loads(((rows.get(rid) or {}).get('metadata') or {}).get(key) or '[]') for key in ('replaces', 'answers')} for rid in ids}
+        olds = list(dict.fromkeys(old for one in sets.values() for old in one['replaces']))
+        old_rows = ctx.board.json('show', *olds, '--json', '--field', 'dependencies') if olds else {}
+        answered = list(dict.fromkeys(q for one in sets.values() for q in one['answers']))
+        after = statuses(ctx, answered)
     except ProtocolError as error:
         ctx.messages.append(words.statuses_unavailable(error))
         return None
     for rid in ids:
-        if after[rid] == 'in_force':
+        if (rows.get(rid) or {}).get('status') == 'in_force':
             set_record(ctx, rid)['state'] = 'released'
-    for pair in r['superseded']:
-        if after[pair['old']] == 'closed' and not pair.get('done'):
-            pair['done'] = True
-            ctx.log('superseded', old=pair['old'], new=pair['new'])
-    r['outcome'] = {'closed': [q for q in closes if after[q] == 'closed'], 'open': [q for q in closes if after[q] != 'closed'], 'by': closes}
+    superseded = [{'old': old, 'new': rid} for rid in ids for old in sets[rid]['replaces']
+                  if any(dep.get('issue_id') == old and dep.get('depends_on_id') == rid and dep.get('type') == 'supersedes'
+                         for dep in (old_rows.get(old) or {}).get('dependencies') or [])]
+    r['outcome'] = {'closed': [q for q in answered if after[q] == 'closed'], 'open': [q for q in answered if after[q] != 'closed'],
+                    'by': {q: [rid for rid in ids if q in sets[rid]['answers']] for q in answered}, 'superseded': superseded}
     if left['writes'] or left['refused']:
         ctx.messages.append(words.RELEASE_UNFINISHED)
         return None
+    for pair in superseded:
+        ctx.log('superseded', old=pair['old'], new=pair['new'])
     ctx.log('release-done', records=ids, closed=r['outcome']['closed'])
     return 'closed'
 

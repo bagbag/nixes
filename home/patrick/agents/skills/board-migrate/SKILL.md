@@ -154,6 +154,9 @@ intermediate landing.
      old one the comment naming the rule) becomes `relates-to`, its comment
      kept, and `board.revises_rule` goes; a pending partial revision is listed
      to restate as a whole ruling;
+   - a pending revision (a `tracks` link from the new decision to the record it
+     replaces) becomes the new decision's `replaces` metadata, merged before the
+     link goes; a `tracks` link between other than two decisions is listed;
    - closed decisions get `superseded` (a supersedes link, or a close reason
      starting "superseded" or "Answered by released"), `planned` (a close reason
      starting "planned") or `dropped` (starting "dropped"); a closed decision

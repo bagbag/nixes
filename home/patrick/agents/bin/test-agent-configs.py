@@ -2569,6 +2569,9 @@ def loaded_board(root: Path, tmp_path: Path):
                 return subprocess.CompletedProcess(command, 0, json.dumps(self.settings), "")
             if command[1] == "config" and command[2] == "get":
                 return subprocess.CompletedProcess(command, 0, json.dumps({"key": command[-1], "value": self.settings.get(command[-1], "")}), "")
+            if command[1] == "list" and "--external-ref" in command:  # a rerun's lookup of what a lost reply created
+                tag = command[command.index("--external-ref") + 1]
+                return subprocess.CompletedProcess(command, 0, json.dumps([issue for issue in self.issues if issue.get("external_ref") == tag]), "")
             if command[1] == "list" and "--parent" in command:
                 parent = command[command.index("--parent") + 1]
                 rows = [issue for issue in self.issues if any(d["type"] == "parent-child" and d["depends_on_id"] == parent
@@ -2599,7 +2602,35 @@ def loaded_board(root: Path, tmp_path: Path):
                 self.updates = getattr(self, "updates", 0) + 1
             if command[1] == "update" and (command[2] in self.refuse or self.updates in getattr(self, "refuse_nth", ())):
                 return subprocess.CompletedProcess(command, 13, "", f"assignee mismatch: {command[2]}")
+            if self.applies:
+                self.apply(command[1:], kwargs.get("input"))
             return subprocess.CompletedProcess(command, 0, "[]", "")
+
+        applies = False  # True: a status, metadata, close or edge write changes the issues, so a call's later reads see its earlier writes
+
+        def apply(self, args, stdin):
+            by_id = {issue["id"]: issue for issue in self.issues}
+            if args[:1] == ["update"] and args[1] in by_id:
+                issue, rest = by_id[args[1]], args[2:]
+                for flag, value in zip(rest, rest[1:]):
+                    if flag == "--status":
+                        issue["status"] = value
+                    elif flag == "--assignee":
+                        issue["assignee"] = value or None
+                    elif flag == "--set-metadata":
+                        key, _, given = value.partition("=")
+                        issue["metadata"] = {**(issue.get("metadata") or {}), key: given}
+                    elif flag == "--unset-metadata":
+                        issue["metadata"] = {k: v for k, v in (issue.get("metadata") or {}).items() if k != value}
+            elif args[:1] == ["close"] and args[1] in by_id:
+                by_id[args[1]]["status"] = "closed"
+            elif args[:1] == ["batch"]:
+                for line in (stdin or "").splitlines():
+                    words = line.split()
+                    if words[:2] == ["dep", "remove"]:
+                        by_id[words[2]]["dependencies"] = [d for d in by_id[words[2]].get("dependencies") or [] if d["depends_on_id"] != words[3]]
+                    elif words[:2] == ["dep", "add"]:
+                        by_id[words[2]]["dependencies"] = [*(by_id[words[2]].get("dependencies") or []), {"issue_id": words[2], "depends_on_id": words[3], "type": words[4]}]
 
         def show_records(self, wanted, dependents):
             """bd show --json --include-comments --brief-deps: full records whose edges are stubs of the other end."""
@@ -2695,12 +2726,15 @@ def loaded_board(root: Path, tmp_path: Path):
             expected = fake.reads()  # reads only what it needs (none, the items it closes, a parent)
         elif argv[0] == "health":
             expected = fake.reads() if "export" in fake.reads() else ["list", "show"] if held_elsewhere else ["list"]
-        elif argv[0] in ("related", "check", "wait", "update", "link", "unlink", "reopen", "move") or argv[:2] in (["cr", "prune"], ["ruling", "check-replaces"], ["ruling", "revise"], ["ruling", "supersede"]):
+        elif argv[0] in ("related", "check", "wait", "update", "link", "unlink", "reopen", "move") or argv[:2] in (["cr", "prune"], ["ruling", "check-replaces"], ["ruling", "revise"]):
             expected = ["export"]
             if argv[:2] == ["ruling", "revise"] and (("--holds" in argv and argv[argv.index("--holds") + 1] != "none") ):
                 expected = ["export", "show"] if "fx-nowhere" in argv else ["export", "export"]  # unknown targets are checked before creation; otherwise read after to block the new question
-        elif argv[:2] in (["ruling", "record"], ["ruling", "release"]):
-            expected = fake.reads() if fake.reads() and set(fake.reads()) == {"export"} else ["export"]  # the export again before each supersede or close (the writes before it)
+            if argv[:2] == ["ruling", "revise"] and "--external-ref" in argv and "--dry-run" not in argv:
+                expected = [*expected[:1], "list", *expected[1:]]  # the lookup by its ref, before rule 1 could refuse a lost reply's rerun
+        elif argv[:2] in (["ruling", "record"], ["ruling", "release"], ["ruling", "supersede"]):
+            # the export again before each supersede or close (the writes before it), and an unratified record's lookup of its confirmation by tag
+            expected = fake.reads() if fake.reads()[:1] == ["export"] and set(fake.reads()) <= {"export", "list"} else ["export"]
         elif argv[0] in ("claim", "take", "watch") and (
                 fake.reads()[:1] == ["list"] and set(fake.reads()[1:]) <= {"show", "list"}
                 or fake.reads()[:2] == ["export", "list"] and set(fake.reads()[2:]) <= {"show", "list"}):
@@ -4069,10 +4103,19 @@ def test_board(root: Path, board_env, part: str) -> None:
                     raise ValueError(f"board related --json --like: {related_like}")
 
                 store = ids["Store choice"]
-                fake = Fake(fixture, lint={"results": [{"id": store, "missing": ["## Rule owner"]}]})
+
+                def sets_of(title, **given):
+                    """A fixture record's change with its `replaces`/`answers` (meta.rulings) as JSON lists."""
+                    base = next(i for i in fixture if i["title"] == title)
+                    return {"metadata": {**(base.get("metadata") or {}), **{key: json.dumps(ids_) for key, ids_ in given.items()}}}
+
+                def edge_written(fake, old, new):
+                    return any(args[0] == "batch" and f"dep add {old} {new} supersedes" in (stdin or "") for args, stdin in fake.calls)
+
+                fake = Fake(variant(**{"Store choice": {"description": "## Question\nWhich store?\n"}}))
                 code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
                 if code == 0 or "## Rule owner" not in errors or fake.writes():
-                    raise ValueError("board ruling release accepted a record failing bd lint")
+                    raise ValueError("board ruling release accepted a record lacking its sections")
                 fake = Fake(fixture)
                 if invoke(["ruling", "release", ids["Ready task"]], fake, "lead0001")[0] == 0 or fake.writes():
                     raise ValueError("board ruling release accepted a task")
@@ -4120,14 +4163,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                     code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
                     if code == 0 or f"{status}, not decided" not in errors or fake.writes():
                         raise ValueError(f"board ruling release accepted a {status} record")
-                # A decided record a revision not yet recorded revises is held from release (health's blockedBy says the same, so the engine's
-                # drop step agrees): recording the revision supersedes it.
+                # A decided record a live record replaces (a revision not yet recorded) is held from release (health's blockedBy says the
+                # same, so the engine's drop step agrees): recording the revision supersedes it.
                 reviser = ids["Open cache question"]
-                draft_of = variant(**{"Open cache question": {"dependencies": [{"issue_id": reviser, "depends_on_id": store, "type": "tracks"}]}})
+                draft_of = variant(**{"Open cache question": sets_of("Open cache question", replaces=[store])})
                 fake = Fake(draft_of)
                 code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
-                if code != 1 or f'{reviser} (revises it' not in errors or fake.writes() or reviser not in decided_blocked(draft_of):
-                    raise ValueError(f"a draft a revision not yet recorded revises must be held from release, in release and health: {code} {errors!r} {fake.writes()}")
+                if code != 1 or f'{reviser} (replaces it' not in errors or fake.writes() or reviser not in decided_blocked(draft_of):
+                    raise ValueError(f"a draft a revision not yet recorded replaces must be held from release, in release and health: {code} {errors!r} {fake.writes()}")
                 # --dry-run --json: the write list the release engine reads (the board owns the release set), every check and no write; exit 0 with refusals.
                 def planned(fixture, *args):
                     fake = Fake(fixture)
@@ -4136,65 +4179,61 @@ def test_board(root: Path, board_env, part: str) -> None:
                         raise ValueError(f"a release dry run writes nothing and exits 0: {code} {errors!r} {fake.writes()}")
                     return json.loads(output)
                 # A release that supersedes an in-force record lists the release, then the supersede, then the close, in the order it writes them.
-                replacing = variant(**{"Store choice": {"dependencies": [*next(i for i in fixture if i["id"] == store)["dependencies"],
-                                                                         {"issue_id": store, "depends_on_id": released_ruling, "type": "tracks"}]},
+                replacing = variant(**{"Store choice": sets_of("Store choice", replaces=[released_ruling], answers=[ids["Loose item"]]),
                                        "Loose item": {"issue_type": "decision"}})
-                plan = planned(replacing, store, "--closes", f"{ids['Loose item']}={store}")
+                plan = planned(replacing, store)
                 if plan["writes"] != [{"write": "release", "id": store}, {"write": "supersede", "id": released_ruling, "by": store},
                                       {"write": "close", "id": ids["Loose item"], "by": [store]}] or plan["refused"] or plan["skipped"]:
                     raise ValueError(f"a release dry run must list its writes in order: {plan}")
-                # The same command again after it finished: an id the call superseded is done, so nothing is left and nothing is written.
-                finished = variant(**{"Store choice": {"status": "in_force", "dependencies": next(i for i in fixture if i["id"] == store)["dependencies"]},
+                # The same command again after it finished: the record it superseded is displaced, so nothing is left and nothing is written.
+                finished = variant(**{"Store choice": {"status": "in_force", **sets_of("Store choice", replaces=[released_ruling])},
                                       "Released ruling": {"status": "closed", "metadata": {"outcome": "superseded"},
                                                           "dependencies": [{"issue_id": released_ruling, "depends_on_id": store, "type": "supersedes"}]}})
                 fake = Fake(finished)
                 code, _, errors = invoke(["ruling", "release", released_ruling, store], fake, "lead0001")
-                if code or fake.writes() or planned(finished, released_ruling, store) != {"writes": [], "skipped": [], "refused": []}:
+                if code or fake.writes() or planned(finished, released_ruling, store) != {"writes": [], "skipped": [released_ruling], "refused": []}:
                     raise ValueError(f"a rerun of a finished release naming the record it superseded must write nothing: {code} {errors!r} {fake.writes()}")
-                plan = planned(draft_of, store, "--closes", f"{ids['Loose item']}={store}")
-                if plan["writes"] or [row["id"] for row in plan["refused"]][:1] != [store] or "revises it" not in plan["refused"][0]["reason"]:
+                plan = planned(draft_of, store)
+                if plan["writes"] or [row["id"] for row in plan["refused"]][:1] != [store] or "replaces it" not in plan["refused"][0]["reason"]:
                     raise ValueError(f"a refused release must list no writes and the board's reason: {plan}")
-                # A linked record closed meanwhile without being superseded (dropped) is no ruling to replace: refused, its outcome kept.
-                dropped_link = variant(**{"Store choice": {"dependencies": [*next(i for i in fixture if i["id"] == store)["dependencies"],
-                                                                            {"issue_id": store, "depends_on_id": released_ruling, "type": "tracks"}]},
+                # A replaced record closed meanwhile without being superseded (dropped) is no ruling to replace: refused, its outcome kept.
+                dropped_link = variant(**{"Store choice": sets_of("Store choice", replaces=[released_ruling]),
                                           "Released ruling": {"status": "closed", "metadata": {"outcome": "dropped"}}})
                 fake = Fake(dropped_link)
                 code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
                 if code != 1 or "not a planned ruling" not in errors or fake.writes():
                     raise ValueError(f"a release must refuse superseding a dropped record before any write: {code} {errors!r} {fake.writes()}")
-                # A failed waiter write leaves the old record linked: the link goes only after the waits, so a rerun's plan still supersedes it.
+                # A failed waiter write stops before the close: the record stays open and replaced, so a rerun's plan still supersedes it.
                 class FailingWait(Fake):
                     def __call__(self, command, **kwargs):
                         if command[:2] == ["bd", "batch"] and " blocks" in (kwargs.get("input") or ""):
                             self.calls.append((command[1:], kwargs.get("input")))
                             return subprocess.CompletedProcess(command, 1, "", "bd: write failed")
                         return super().__call__(command, **kwargs)
-                waited = variant(**{"Store choice": {"dependencies": [*next(i for i in fixture if i["id"] == store)["dependencies"],
-                                                                      {"issue_id": store, "depends_on_id": released_ruling, "type": "tracks"}]},
+                waited = variant(**{"Store choice": sets_of("Store choice", replaces=[released_ruling]),
                                     "Ready task": {"dependencies": [{"issue_id": ids["Ready task"], "depends_on_id": released_ruling, "type": "relates-to"}]}})
                 fake = FailingWait(waited)
                 code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
-                if not code or any("dep remove" in (stdin or "") for args, stdin in fake.calls if args[0] == "batch") or ["supersede", released_ruling, "--with", store] in fake.writes() \
+                if not code or any(w[:2] == ["close", released_ruling] for w in fake.writes()) or edge_written(fake, released_ruling, store) \
                         or planned(waited, store)["writes"][-1:] != [{"write": "supersede", "id": released_ruling, "by": store}]:
-                    raise ValueError(f"a failed waiter write must leave the revision link for the rerun: {code} {errors!r} {fake.calls}")
+                    raise ValueError(f"a failed waiter write must stop before the close, for the rerun: {code} {errors!r} {fake.calls}")
                 # A record about to be superseded that another live session holds refuses the release before any write.
-                fake = Fake(variant(**{"Store choice": {"dependencies": [*next(i for i in fixture if i["id"] == store)["dependencies"],
-                                                                         {"issue_id": store, "depends_on_id": released_ruling, "type": "tracks"}]},
-                                       "Released ruling": {"assignee": "aaaa1111"}}))
+                fake = Fake(variant(**{"Store choice": sets_of("Store choice", replaces=[released_ruling]), "Released ruling": {"assignee": "aaaa1111"}}))
                 code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
                 if code != 1 or "held by aaaa1111, another live session" not in errors or fake.writes():
                     raise ValueError(f"a release must refuse superseding a record another live session holds: {code} {errors!r} {fake.writes()}")
-                # A closed record (planned) keeps its planner as assignee: history, not a hold, so its revision releases.
-                fake = Fake(variant(**{"Open cache question": {"status": "decided", "dependencies": [
-                    {"issue_id": ids["Open cache question"], "depends_on_id": store, "type": "tracks"}]},
-                    "Store choice": {"status": "closed", "assignee": "aaaa1111", "metadata": {"outcome": "planned"}}}))
+                # A closed record (planned) keeps its planner as assignee: history, not a hold, so its replacement releases; it keeps its outcome
+                # and gets only the edge.
+                fake = Fake(variant(**{"Open cache question": {"status": "decided", "description": next(i for i in fixture if i["id"] == store)["description"],
+                                                               **sets_of("Open cache question", replaces=[store])},
+                                       "Store choice": {"status": "closed", "assignee": "aaaa1111", "metadata": {"outcome": "planned"}}}))
                 code, _, errors = invoke(["ruling", "release", ids["Open cache question"]], fake, "lead0001")
-                if code or ["supersede", store, "--with", ids["Open cache question"]] not in fake.writes():
-                    raise ValueError(f"a closed record's assignee must not hold its revision's release: {code} {errors!r} {fake.writes()}")
+                if code or not edge_written(fake, store, ids["Open cache question"]) or any(w[:2] in (["close", store], ["update", store]) for w in fake.writes()):
+                    raise ValueError(f"a closed record's assignee must not hold its replacement's release, and a planned one gets only its edge: {code} {errors!r} {fake.writes()}")
                 _, output, _ = invoke(["show", store], Fake(variant(**{"Store choice": {"status": "closed", "assignee": "aaaa1111"}})), "lead0001")
                 if "last held by aaaa1111" not in output.splitlines()[0]:
                     raise ValueError(f"show must label a closed item's assignee as history: {output.splitlines()[:1]}")
-                fake = Fake(variant(**{"Open cache question": {"status": "decided"}}))
+                fake = Fake(variant(**{"Open cache question": {"status": "decided", "description": next(i for i in fixture if i["id"] == store)["description"]}}))
                 code, _, _ = invoke(["ruling", "release", store, ids["Open cache question"]], fake, "lead0001")
                 question = ids["Open cache question"]
                 # A released ruling keeps blocking the items it changes: release only sets the status, one compare-and-set on status and holder each.
@@ -4205,62 +4244,81 @@ def test_board(root: Path, board_env, part: str) -> None:
 
                 # A ruling whose release supersedes an in-force record does not make a related in-force ruling wait on the newly in-force one.
                 old_store, in_force_peer = ids["Old store ruling"], ids["Released ruling"]
-                revising = variant(**{"Store choice": {"dependencies": [{"issue_id": store, "depends_on_id": old_store, "type": "tracks"}]},
+                revising = variant(**{"Store choice": {"dependencies": [], **sets_of("Store choice", replaces=[old_store])},
                                       "Released ruling": {"dependencies": [{"issue_id": in_force_peer, "depends_on_id": old_store, "type": "relates-to"}]}})
                 fake = Fake(revising)
                 code, output, errors = invoke(["ruling", "release", store], fake, "lead0001")
-                if code or ["supersede", old_store, "--with", store] not in fake.writes() \
+                if code or not edge_written(fake, old_store, store) or not any(w[:2] == ["close", old_store] for w in fake.writes()) \
                         or any(in_force_peer in line and "blocks" in line for _, stdin in fake.calls for line in (stdin or "").splitlines()) \
                         or "does not wait" in errors or f"{in_force_peer} waits on" in output:
                     raise ValueError(f"a release's supersede must not make an in-force ruling wait on the new one: {code} {errors!r} {fake.calls}\n{output}")
-                # --closes: answered questions close after the release in dependency order, forced only past rulings of
-                # this release and questions closed before them here (the gjfh4 case); another open blocker outside the call refuses it.
+                # Answered questions (the record's `answers`) close after the release in dependency order, forced only past rulings in force,
+                # this release's included, and questions closed before them here (the gjfh4 case); another open blocker outside the call refuses it.
+                # The close checks its blockers again at the write, so the bd here applies the writes.
                 cache, spike, loose, ready = ids["Open cache question"], ids["Spike perf"], ids["Loose item"], ids["Ready task"]
 
                 def blocks(item, *blockers):
                     return [{"issue_id": item, "depends_on_id": b, "type": "blocks"} for b in blockers]
 
-                answering = variant(**{"Open cache question": {"dependencies": blocks(cache, store)},
-                                       "Spike perf": {"issue_type": "decision", "dependencies": blocks(spike, cache, store)},
-                                       "Loose item": {"issue_type": "decision", "dependencies": blocks(loose, ready)}})
-                fake = Fake(answering)
-                code, output, errors = invoke(["ruling", "release", store, "--closes", f"{spike}={store}", "--closes", f"{cache}={store}"],
-                                              fake, "lead0001")
+                def applying(issues):
+                    fake = Fake(issues)
+                    fake.applies = True
+                    return fake
+
+                def answering(*questions, **more):
+                    return variant(**{"Open cache question": {"dependencies": blocks(cache, store)},
+                                      "Spike perf": {"issue_type": "decision", "dependencies": blocks(spike, cache, store)},
+                                      "Loose item": {"issue_type": "decision", "dependencies": blocks(loose, ready)},
+                                      "Store choice": sets_of("Store choice", answers=list(questions)), **more})
+                fake = applying(answering(spike, cache))
+                code, output, errors = invoke(["ruling", "release", store], fake, "lead0001")
                 closes = [args for args in fake.writes() if args[0] == "close"]
                 if code != 0 or closes != [["close", cache, "--reason", f"Answered by released {store}", "--force"],
                                            ["close", spike, "--reason", f"Answered by released {store}", "--force"]] \
                         or [w[:3] for w in fake.writes() if w[0] != "comments"][:2] != [["update", store, "--status"], ["batch", "-m", f"board: {ids['Wire caller']} waits on {store}"]] \
                         or sum("outcome=superseded" in w for w in fake.writes() if w[0] == "update") != 2 \
                         or f"closed {cache}: answered by released {store}" not in output:
-                    raise ValueError(f"board ruling release --closes: {fake.writes()}\n{output}\n{errors}")
+                    raise ValueError(f"board ruling release closing its answers: {fake.writes()}\n{output}\n{errors}")
                 # A close whose question another open blocker holds outside the call is refused whole before any write (the dry run says the same).
-                fake = Fake(answering)
-                code, _, errors = invoke(["ruling", "release", store, "--closes", f"{loose}={store}"], fake, "lead0001")
+                fake = applying(answering(loose))
+                code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
                 if code != 1 or fake.writes():
                     raise ValueError(f"a close blocked outside the call must refuse before any write: {code} {fake.writes()}\n{errors}")
+                # A blocker added after the plan (outside the board's write lock: raw bd) refuses the close at its write, past the earlier writes.
+                class LateBlocker(Fake):
+                    def __call__(self, command, **kwargs):
+                        if command[:3] == ["bd", "update", store] and "in_force" in command:
+                            target = next(i for i in self.issues if i["id"] == cache)
+                            target["dependencies"] = [*target["dependencies"], *blocks(cache, ready)]
+                        return super().__call__(command, **kwargs)
+                fake = LateBlocker(answering(cache))
+                fake.applies = True
+                code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
+                if code != 1 or any(w[:2] == ["close", cache] for w in fake.writes()) or f"blocked by {ready}" not in errors:
+                    raise ValueError(f"a blocker added after the plan must refuse the close at its write: {code} {errors!r} {fake.writes()}")
                 # A released ruling outside the release does not leave the answered question open; bd still needs the force.
-                fake = Fake(variant(**{"Open cache question": {"dependencies": blocks(cache, store, ids["Released ruling"])}}))
-                code, _, errors = invoke(["ruling", "release", store, "--closes", f"{cache}={store}"], fake, "lead0001")
+                fake = applying(variant(**{"Open cache question": {"dependencies": blocks(cache, store, ids["Released ruling"])},
+                                           "Store choice": sets_of("Store choice", answers=[cache])}))
+                code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
                 if code or [args for args in fake.writes() if args[0] == "close"] != [["close", cache, "--reason", f"Answered by released {store}", "--force"]]:
                     raise ValueError(f"a released blocker must not leave an answered question open: {fake.writes()}\n{errors}")
-                # A bare id (no board prefix) is taken in --closes, both sides of the pair.
-                fake = Fake(answering)
+                # A bare id (no board prefix) is taken for the records.
+                fake = applying(answering(cache))
                 fake.settings["issue_prefix"] = "fx"
                 board._prefix.clear()
-                code, _, errors = invoke(["ruling", "release", store.removeprefix("fx-"), "--closes", f"{cache.removeprefix('fx-')}={store.removeprefix('fx-')}"], fake, "lead0001")
+                code, _, errors = invoke(["ruling", "release", store.removeprefix("fx-")], fake, "lead0001")
                 if code or [args for args in fake.writes() if args[0] == "close"] != [["close", cache, "--reason", f"Answered by released {store}", "--force"]]:
-                    raise ValueError(f"board ruling release --closes with bare ids: {code} {fake.writes()}\n{errors}")
+                    raise ValueError(f"board ruling release with a bare id: {code} {fake.writes()}\n{errors}")
                 board._prefix.clear()
-                # Refused before any write: a question another session holds, a record the call does not release.
-                for closes_arg, needle in ((f"{ids['Held task']}={store}", "not an open question"),
-                                           (f"{cache}={ids['Old store ruling']}", "which this call does not release")):
-                    fake = Fake(answering)
-                    code, _, errors = invoke(["ruling", "release", store, "--closes", closes_arg], fake, "lead0001")
+                # Refused before any write: an answer that is no open question, a question a record outside the call answers too (rule 2).
+                for given, needle in ((answering(ids["Held task"]), "not an open question"),
+                                      (answering(cache, **{"Old store ruling": sets_of("Old store ruling", answers=[cache])}), "release them together")):
+                    fake = Fake(given)
+                    code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
                     if code != 1 or needle not in errors or fake.writes():
-                        raise ValueError(f"board ruling release --closes {closes_arg}: {errors}")
-                held_question = variant(**{"Open cache question": {"assignee": "solo0001"}})
-                fake = Fake(held_question)
-                code, _, errors = invoke(["ruling", "release", store, "--closes", f"{cache}={store}"], fake, "lead0001")
+                        raise ValueError(f"board ruling release answering {needle}: {errors}")
+                fake = Fake(answering(cache, **{"Open cache question": {"assignee": "solo0001", "dependencies": blocks(cache, store)}}))
+                code, _, errors = invoke(["ruling", "release", store], fake, "lead0001")
                 if code != 1 or "hand it off" not in errors or fake.writes():
                     raise ValueError(f"board ruling release must not close a question another session holds: {errors}")
             if part == "rulings":
@@ -4271,16 +4329,18 @@ def test_board(root: Path, board_env, part: str) -> None:
                 old_issue = next(i for i in fixture if i["id"] == old)
                 linked = variant(**{"Old store ruling": {"dependencies": [*(old_issue.get("dependencies") or []), *(
                     {"issue_id": old, "depends_on_id": ids[title], "type": "relates-to"}
-                    for title in ("Ready task", "Closed waiter", "Implement store A"))]}})
+                    for title in ("Ready task", "Closed waiter", "Implement store A"))]},
+                    "Store choice": {"status": "in_force", "assignee": "lead0001"}})  # the replacement in force, the caller's
                 fake = Fake(linked)
                 code, output, _ = invoke(["ruling", "supersede", old, "--with", new], fake, "lead0001")
                 ready = ids["Ready task"]
                 reason = f"Waits on {new} for supersedes {old}; replan against it"
                 batches = [stdin for args, stdin in fake.calls if args[0] == "batch"]
-                # The waits before the revise link goes: a failed wait leaves the old record revised, so a rerun release still supersedes it.
-                if code or [w[:2] for w in fake.writes()] != [["batch", "-m"], ["comments", "add"], ["batch", "-m"], ["update", old], ["supersede", old]] \
-                        or batches != [f"dep add {ready} {new} blocks\n", f"dep remove {new} {old}\n"] \
-                        or fake.writes()[1] != ["comments", "add", ready, reason] \
+                # The new record names it first (its replaces), then the waits, the close, and the edge that drops the pair's link: a stop
+                # between them leaves the replacement pending on the new record, whose rerun finishes it.
+                if code or [w[:2] for w in fake.writes()] != [["update", new], ["batch", "-m"], ["comments", "add"], ["update", old], ["close", old], ["batch", "-m"]] \
+                        or batches != [f"dep add {ready} {new} blocks\n", f"dep remove {new} {old}\ndep add {old} {new} supersedes\n"] \
+                        or fake.writes()[2] != ["comments", "add", ready, reason] \
                         or f"{ready} waits on {new}" not in output:
                     raise ValueError(f"board ruling supersede must block the old record's open items through board wait: "
                                      f"{fake.calls}\n{output}")
@@ -4299,7 +4359,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                            "dependencies": [{"issue_id": "fx-test-downstream", "depends_on_id": "fx-test-milestone", "type": "blocks"}]}]
                 shown.append({"id": "fx-rev", "title": "Revise the store", "status": "open", "issue_type": "decision",
                               "priority": 2,
-                              "dependencies": [{"issue_id": "fx-rev", "depends_on_id": new, "type": "tracks"}]})
+                              "metadata": {"replaces": json.dumps([new])}, "dependencies": []})
                 code, text, _ = invoke(["show", new], Fake(shown))
                 for expected in (f"{new}  decided  decision  p", "\nStore choice\ndeep-review: a wrong cache hides\nlinks:\n", f"  blocks: {ready}  open  Ready task",
                                  f"  relates to: {old}  in_force  Old store ruling",
@@ -4377,24 +4437,19 @@ def test_board(root: Path, board_env, part: str) -> None:
                                      "## Rationale\nr (user, 2026-10-31)\n## Rule owner\ndocs/x.md\n", encoding="utf-8")
                     fake = Fake(fixture)
                     code, output, _ = invoke(["ruling", "record", question, str(draft)], fake, "lead0001", now="2026-10-31T10:00:00+00:00")
-                    if code or [w[:2] for w in fake.writes()] != [["update", question], ["update", question]] \
-                            or fake.writes()[0][2:] != ["--body-file", str(draft), "--json"] \
-                            or fake.writes()[1] != ["update", question, "--status", "decided", "--if-assignee", "lead0001", "--if-status", "open", "--json"] \
-                            or not any(args[:2] == ["lint", question] for args, _ in fake.calls) \
+                    cas = ["update", question, "--status", "decided", "--if-assignee", "lead0001", "--if-status", "open",
+                           "--unset-metadata", "replaces", "--unset-metadata", "answers", "--body-file", str(draft), "--json"]
+                    if code or fake.writes() != [cas] or any(args[:1] == ["lint"] for args, _ in fake.calls) \
                             or output != f"recorded {question} (decided): Open cache question\n":
                         raise ValueError(f"board ruling record: {fake.calls}\n{output}")
                     # The board's history keeps earlier versions (r16-q95): a record writes no packet or previous-Decision comment,
-                    # whether it replaces a packet description or rewrites a Decision; lint failures are loud.
+                    # whether it replaces a packet description or rewrites a Decision.
                     recorded = variant(**{"Open cache question": {"status": "decided", "description": draft.read_text(encoding="utf-8")}})
-                    fake = Fake(recorded, lint={"results": [{"id": question, "missing": ["## Extra"]}]})
-                    code, _, errors = invoke(["ruling", "record", question, str(draft)], fake, "lead0001")
-                    if code != 1 or "## Extra" not in errors or [w[0] for w in fake.writes()] != ["update", "update"]:
-                        raise ValueError(f"board ruling record revised in place wrongly: {fake.writes()} {errors}")
                     rewrite = Path(directory, "rewrite.md")
                     rewrite.write_text(draft.read_text(encoding="utf-8").replace("## Decision\nd\n", "## Decision\nnew decision\n"), encoding="utf-8")
                     fake = Fake(recorded)
                     code, output, _ = invoke(["ruling", "record", question, str(rewrite)], fake, "lead0001", now="2026-10-31T10:00:00+00:00")
-                    if code or [w[0] for w in fake.writes()] != ["update", "update"] or "Decision kept" in output:
+                    if code or [w[0] for w in fake.writes()] != ["update"] or "Decision kept" in output:
                         raise ValueError(f"board ruling record must not copy a replaced Decision into a comment: {fake.writes()} {output}")
                     for refused, actor in ((ids["Ready task"], "lead0001"), (question, "aaaa1111")):
                         fake = Fake(fixture)
@@ -4410,7 +4465,8 @@ def test_board(root: Path, board_env, part: str) -> None:
                     code, output, errors = invoke(["ruling", "record", question, str(draft), "--unratified"], fake, "lead0001")
                     graphs = fake.graphs
                     if code or any(args[0] == "batch" for args, _ in fake.calls) \
-                            or ["update", question, "--status", "in_force", "--if-assignee", "lead0001", "--if-status", "open", "--json"] not in fake.writes() \
+                            or ["update", question, "--status", "in_force", "--if-assignee", "lead0001", "--if-status", "open", "--unset-metadata", "replaces",
+                                "--unset-metadata", "answers", "--body-file", str(draft), "--json"] not in fake.writes() \
                             or fake.writes()[-1] != ["update", question, "--assignee", "", "--if-assignee", "lead0001", "--if-status", "in_force", "--json"] or len(graphs) != 1:
                         raise ValueError(f"board ruling record --unratified releases and unclaims the record, creating its confirmation question: {fake.writes()} {errors}")
                     question_node = graphs[0]["nodes"][0]
@@ -4424,7 +4480,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                     released_plan = json.loads(invoke(["position", "--json"], Fake(released_record), "lead0001")[1])["ready"]["plan"]["ready"]
                     if released_plan != baseline_plan + 1:
                         raise ValueError(f"the released record must be ready for planning: {baseline_plan} -> {released_plan}")
-                    prior_question = {"id": "fx-new", "title": "A changed confirmation title", "status": "open", "issue_type": "decision",
+                    # Its release not done (a record it replaces lacks the supersedes edge), it is not ready for planning (status.release-done).
+                    unfinished = variant(**{"Open cache question": {"status": "in_force", "assignee": None, "metadata": {"replaces": json.dumps([ids["Released ruling"]])}}})
+                    unfinished_plan = json.loads(invoke(["position", "--json"], Fake(unfinished), "lead0001")[1])["ready"]["plan"]["ready"]
+                    if unfinished_plan != baseline_plan:
+                        raise ValueError(f"a ruling whose release is not done must not be ready for planning: {baseline_plan} -> {unfinished_plan}")
+                    prior_question = {"id": "fx-new", "title": "A changed confirmation title", "status": "open", "issue_type": "decision", "external_ref": f"confirms:{question}",
                                       "description": question_node["description"], "dependencies": [
                                           {"issue_id": "fx-new", "depends_on_id": ids["Goal"], "type": "parent-child"},
                                           {"issue_id": "fx-new", "depends_on_id": question, "type": "relates-to"}]}
@@ -4432,7 +4493,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     fake = Fake([*released, prior_question])
                     code, _, errors = invoke(["ruling", "record", question, str(draft), "--unratified"], fake, "lead0001")
                     if code or fake.graphs or any(args[0] == "create" for args, _ in fake.calls):
-                        raise ValueError(f"board ruling record --unratified rerun must find its related question without title identity: {fake.calls} {errors}")
+                        raise ValueError(f"board ruling record --unratified rerun must find its confirmation question by its tag: {fake.calls} {errors}")
                     parser_out, parser_errors = io.StringIO(), io.StringIO()
                     with contextlib.redirect_stdout(parser_out), contextlib.redirect_stderr(parser_errors):
                         try:
@@ -4441,18 +4502,15 @@ def test_board(root: Path, board_env, part: str) -> None:
                             pass
                     if "--status" in parser_out.getvalue():
                         raise ValueError("the hidden --status option must be removed")
-                    # --replaces: the pending revision links go in the batch of the status update, through the link rules; a link already there is left,
-                    # and what is no decided or released ruling is refused before anything is written.
+                    # --replaces: the record's `replaces`, written in its one compare-and-set; what is no decided or released ruling is refused
+                    # before anything is written.
                     released, older = ids["Released ruling"], ids["Old store ruling"]
+                    sets_in = lambda writes, item, value: any(w[:2] == ["update", item] and f"replaces={value}" in w for w in writes)
                     fake = Fake(fixture)
                     code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", f"{released},{older}"], fake, "lead0001")
-                    if code or [stdin for args, stdin in fake.calls if args[0] == "batch"] != [f"dep add {question} {released} tracks\ndep add {question} {older} tracks\n"]:
-                        raise ValueError(f"board ruling record --replaces writes a pending revision per record in the status batch: {code} {errors!r} {fake.calls}")
-                    linked = variant(**{"Open cache question": {"dependencies": [{"issue_id": question, "depends_on_id": released, "type": "tracks"}]}})
-                    fake = Fake(linked)
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", released], fake, "lead0001")
-                    if code or [stdin for args, stdin in fake.calls if args[0] == "batch"]:
-                        raise ValueError(f"board ruling record --replaces must leave a link already there: {code} {errors!r} {fake.calls}")
+                    if code or any(args[0] == "batch" for args, _ in fake.calls) or not sets_in(fake.writes(), question, json.dumps([released, older])) \
+                            or [w[:2] for w in fake.writes()] != [["update", question]]:
+                        raise ValueError(f"board ruling record --replaces writes the record's replaces in its compare-and-set: {code} {errors!r} {fake.calls}")
                     for bad, word in ((ids["Ready task"], "not another decision ruling"), (question, "not another decision ruling"), ("fx-nope", "--replaces fx-nope: unknown")):
                         fake = Fake(fixture)
                         code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", bad], fake, "lead0001")
@@ -4468,24 +4526,32 @@ def test_board(root: Path, board_env, part: str) -> None:
                     if preview != {"replaces": [], "revises": "fx-planned", "titles": {"fx-planned": "Planned ruling"}} or fake.writes():
                         raise ValueError(f"board ruling check-replaces must accept a complete planned ruling without Reversal: {code} {preview} {errors!r}")
                     code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-planned"], fake, "lead0001")
-                    if code or [stdin for args, stdin in fake.calls if args[0] == "batch"] != [
-                            f"dep add {question} fx-planned tracks\n"]:
+                    if code or any(args[0] == "batch" for args, _ in fake.calls) or not sets_in(fake.writes(), question, '["fx-planned"]'):
                         raise ValueError(f"board ruling record --replaces must accept a closed planned ruling: {code} {errors!r} {fake.calls}")
                     withdrawn = {**planned_record, "id": "fx-withdrawn", "description": "## Question\nWithdrawn\n", "metadata": {"outcome": "dropped"}}
                     fake = Fake([*fixture, withdrawn])
                     code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-withdrawn"], fake, "lead0001")
                     if code != 1 or "closed dropped, not a planned ruling" not in errors or fake.writes():
                         raise ValueError(f"board ruling record --replaces must refuse a closed non-ruling: {code} {errors!r} {fake.writes()}")
-                    # Another link kind on the pair (bd keeps one edge per pair) gives way to the revision link in the same batch: the supersede drops it anyway.
-                    related = variant(**{"Open cache question": {"dependencies": [{"issue_id": question, "depends_on_id": released, "type": "relates-to"}]}})
-                    fake = Fake(related)
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", released], fake, "lead0001")
-                    if code or [stdin for args, stdin in fake.calls if args[0] == "batch"] != [f"dep remove {question} {released}\ndep add {question} {released} tracks\n"]:
-                        raise ValueError(f"board ruling record --replaces must replace another link on the pair with the revision link: {code} {errors!r} {fake.calls}")
+                    # Omitting the flags keeps the stored sets; `none` clears them; ids set them exactly.
+                    stored = variant(**{"Open cache question": {"status": "decided", "assignee": "lead0001",
+                                                                "metadata": {"replaces": json.dumps([released]), "answers": json.dumps([ids["Loose item"]])}},
+                                        "Loose item": {"issue_type": "decision"}})
+                    for flags, replaces_value, answers_value in (([], json.dumps([released]), json.dumps([ids["Loose item"]])),
+                                                                 (["--replaces", "none", "--answers", "none"], None, None),
+                                                                 (["--replaces", older], json.dumps([older]), json.dumps([ids["Loose item"]]))):
+                        fake = Fake(stored)
+                        code, _, errors = invoke(["ruling", "record", question, str(draft), *flags], fake, "lead0001")
+                        update = next((w for w in fake.writes() if w[:2] == ["update", question]), [])
+                        written = {pair.partition("=")[0]: pair.partition("=")[2] for flag, pair in zip(update, update[1:]) if flag == "--set-metadata"}
+                        unset = {pair for flag, pair in zip(update, update[1:]) if flag == "--unset-metadata"}
+                        if code or written.get("replaces") != replaces_value or written.get("answers") != answers_value \
+                                or ("replaces" in unset) != (replaces_value is None) or ("answers" in unset) != (answers_value is None):
+                            raise ValueError(f"board ruling record {flags}: omitted keeps, none clears, ids set exactly: {code} {errors!r} {update}")
 
-                    # --replaces: a decided old is superseded at once (no draft outlives its replacement); an unratified record supersedes a released one
-                    # at once too (r9-q33). Rerunnable from the board alone: every old is judged before the first write; its revision link first, then the
-                    # supersede; a closed one superseded by this record is done.
+                    # --replaces: a decided draft is replaced at once (no draft outlives its replacement): its waiters wait on the record, its
+                    # close, then its supersedes edge; an unratified record supersedes a released one at once too (r9-q33). Rerunnable from the
+                    # board alone: every old is judged before the first write; a draft closed by this record without its edge gets the edge.
                     def dec(rid, status, *links, **extra):
                         return {"id": rid, "title": rid, "status": status, "issue_type": "decision", "priority": 2, "description": "x",
                                 "dependencies": [{"issue_id": a, "depends_on_id": b, "type": kind} for a, b, kind in links], **extra}
@@ -4493,45 +4559,62 @@ def test_board(root: Path, board_env, part: str) -> None:
                     def replacing(*extra, **changes):
                         return [*variant(**changes), *extra]
 
-                    tracks = lambda old: (question, old, "tracks")
+                    edges_of = lambda fake: [stdin for args, stdin in fake.calls if args[0] == "batch"]
+                    closed = lambda fake: [w[1] for w in fake.writes() if w[0] == "close"]
                     fake = Fake(replacing(dec("fx-d1", "decided")))
                     code, output, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1"], fake, "lead0001")
-                    if code or [w[0] for w in fake.writes()] != ["update", "update", "batch", "update", "supersede"] \
-                            or ["supersede", "fx-d1", "--with", question] not in fake.writes() \
-                            or [stdin for args, stdin in fake.calls if args[0] == "batch"] != [f"dep add {question} fx-d1 tracks\n"]:
-                        raise ValueError(f"board ruling record --replaces must supersede a decided record at once, past its own waits: {code} {errors!r} {fake.calls}")
+                    if code or [w[0] for w in fake.writes()] != ["update", "update", "close", "batch"] or closed(fake) != ["fx-d1"] \
+                            or edges_of(fake) != [f"dep add fx-d1 {question} supersedes\n"]:
+                        raise ValueError(f"board ruling record --replaces must supersede a decided record at once: {code} {errors!r} {fake.calls}")
                     away = ["--unratified"]
                     fake = Fake(replacing(dec("fx-d1", "decided")))
                     code, output, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1", *away], fake, "lead0001")
-                    if code or [w[0] for w in fake.writes() if w[0] != "create"] != ["update", "update", "batch", "update", "supersede", "update"] \
-                            or ["supersede", "fx-d1", "--with", question] not in fake.writes() \
-                            or [stdin for args, stdin in fake.calls if args[0] == "batch"] != [f"dep add {question} fx-d1 tracks\n"]:
-                        raise ValueError(f"an away board ruling record --replaces must link the decided record before it closes it: {code} {errors!r} {fake.calls}")
-                    # A stop after the body and status write: the link is there; the rerun completes the replacement.
-                    fake = Fake(replacing(dec("fx-d1", "decided", tracks("fx-d1")), **{"Open cache question": {"status": "decided", "assignee": "lead0001"}}))
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1", *away], fake, "lead0001")
-                    if code or [w[0] for w in fake.writes() if w[0] != "create"] != ["update", "update", "batch", "update", "supersede", "update"] \
-                            or [stdin for args, stdin in fake.calls if args[0] == "batch"] != [f"dep remove {question} fx-d1\n"]:
-                        raise ValueError(f"board ruling record --replaces must finish a record whose status and links are written: {code} {errors!r} {fake.calls}")
-                    # A stop after the first of two supersedes: the closed one (superseded by this record) is done, the other closes.
-                    stopped = replacing(dec("fx-d1", "closed", ("fx-d1", question, "supersedes")), dec("fx-d2", "decided", tracks("fx-d2")))
+                    if code or [w[0] for w in fake.writes() if w[0] != "create"] != ["update", "update", "close", "batch", "update"] \
+                            or edges_of(fake) != [f"dep add fx-d1 {question} supersedes\n"]:
+                        raise ValueError(f"an away board ruling record --replaces must close the decided record, add its edge and unclaim last: {code} {errors!r} {fake.calls}")
+                    # A stopped Record (its compare-and-set written): the draft is still decided and replaced, so the release refuses it; the
+                    # rerun finishes the replacement.
+                    after_cas = replacing(dec("fx-d1", "decided", assignee="lead0001"), **{"Open cache question": {"status": "decided", "assignee": "lead0001",
+                                                                                                                      "metadata": {"replaces": '["fx-d1"]'}}})
+                    fake = Fake(after_cas)
+                    if invoke(["ruling", "release", "fx-d1"], fake, "lead0001")[0] != 1 or fake.writes():
+                        raise ValueError(f"a draft a stopped Record replaces must not be released: {fake.writes()}")
+                    fake = Fake(after_cas)
+                    code, _, errors = invoke(["ruling", "record", question, str(draft), *away], fake, "lead0001")
+                    if code or closed(fake) != ["fx-d1"] or edges_of(fake) != [f"dep add fx-d1 {question} supersedes\n"]:
+                        raise ValueError(f"board ruling record must finish a record whose compare-and-set is written: {code} {errors!r} {fake.calls}")
+                    # A stop after the draft's close: closed superseded without its edge; the rerun (the owner) adds the edge, a rival is refused.
+                    after_close = replacing(dec("fx-d1", "closed", metadata={"outcome": "superseded"}),
+                                            **{"Open cache question": {"status": "decided", "assignee": "lead0001", "metadata": {"replaces": '["fx-d1"]'}}})
+                    fake = Fake(after_close)
+                    code, _, errors = invoke(["ruling", "record", question, str(draft)], fake, "lead0001")
+                    if code or closed(fake) or edges_of(fake) != [f"dep add fx-d1 {question} supersedes\n"]:
+                        raise ValueError(f"the owner's rerun must add the edge of a draft closed without it: {code} {errors!r} {fake.calls}")
+                    fake = Fake(replacing(dec("fx-d1", "closed", metadata={"outcome": "superseded"}),
+                                          **{"Open cache question": {"status": "decided", "assignee": "lead0001", "metadata": {"replaces": '["fx-d1"]'}},
+                                             "Released ruling": {"assignee": "lead0001"}}))
+                    code, _, errors = invoke(["ruling", "supersede", "fx-d1", "--with", released], fake, "lead0001")
+                    if code != 1 or "finishes that" not in errors or fake.writes():
+                        raise ValueError(f"a rival must not finish another record's unfinished replacement: {code} {errors!r} {fake.writes()}")
+                    # A stop after the first of two drafts: the one superseded by this record is done, the other closes.
+                    stopped = replacing(dec("fx-d1", "closed", ("fx-d1", question, "supersedes"), metadata={"outcome": "superseded"}), dec("fx-d2", "decided"))
                     fake = Fake(stopped)
                     code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1,fx-d2", *away], fake, "lead0001")
-                    if code or [w for w in fake.writes() if w[0] == "supersede"] != [["supersede", "fx-d2", "--with", question]]:
+                    if code or closed(fake) != ["fx-d2"]:
                         raise ValueError(f"board ruling record --replaces must skip a record closed by this one and close the rest: {code} {errors!r} {fake.writes()}")
-                    done = replacing(dec("fx-d1", "closed", ("fx-d1", question, "supersedes")), dec("fx-d2", "closed", ("fx-d2", question, "supersedes")))
+                    done = replacing(dec("fx-d1", "closed", ("fx-d1", question, "supersedes"), metadata={"outcome": "superseded"}),
+                                     dec("fx-d2", "closed", ("fx-d2", question, "supersedes"), metadata={"outcome": "superseded"}))
                     fake = Fake(done)
                     code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1,fx-d2", *away], fake, "lead0001")
-                    if code or any(w[0] in ("supersede", "take") for w in fake.writes()):
+                    if code or closed(fake) or edges_of(fake) or any(w[0] == "take" for w in fake.writes()):
                         raise ValueError(f"board ruling record --replaces over records closed already must close nothing again: {code} {errors!r} {fake.writes()}")
-                    # Refused before any write: a closed record this one did not supersede, a record in another status, a live session's hold, a pair link of another
-                    # kind on a released record, a record that would give this one a second revision.
+                    # Refused before any write: a closed record this one did not supersede, a record in another status, a live session's hold, a
+                    # record another live record replaces already (rule 1).
                     live = dec("fx-live", "decided", assignee="other001")
-                    for extra, word in (([dec("fx-c", "closed")], "without an outcome, not a planned ruling"), ([dec("fx-o", "needs_ratification")], "needs_ratification, not decided or released"),
-                                        ([live], "held by other001, another live session"),
-                                        ([dec("fx-x", "decided", ("fx-x", "fx-xr", "tracks")), dec("fx-xr", "in_force"), dec("fx-y", "decided", ("fx-y", "fx-yr", "tracks")),
-                                          dec("fx-yr", "in_force")], "more than one record")):
-                        olds = [issue["id"] for issue in extra if issue["status"] != "in_force"]
+                    for extra, olds, word in (([dec("fx-c", "closed")], ["fx-c"], "without an outcome, not a planned ruling"),
+                                              ([dec("fx-o", "needs_ratification")], ["fx-o"], "needs_ratification, not decided or released"),
+                                              ([live], ["fx-live"], "held by other001, another live session"),
+                                              ([dec("fx-xr", "in_force"), dec("fx-y", "open", metadata={"replaces": '["fx-xr"]'})], ["fx-xr"], "already replaced by fx-y")):
                         fake = Fake(replacing(*extra))
                         code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", ",".join(olds), *away], fake, "lead0001")
                         if code != 1 or word not in errors or fake.writes():
@@ -4546,14 +4629,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                         fake = Fake(replacing(dec("fx-g", "decided", assignee="gone0001"), dec("fx-m", "decided", assignee="lead0001")))
                         code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-g,fx-m", *away], fake, "lead0001")
                         if code or [w for w in fake.writes() if w[:3] == ["update", "fx-g", "--assignee"]][:1] != [["update", "fx-g", "--assignee", "lead0001", "--if-assignee", "gone0001", "--if-status", "decided", "--json"]] \
-                                or [w[1] for w in fake.writes() if w[0] == "supersede"] != ["fx-g", "fx-m"] \
+                                or closed(fake) != ["fx-g", "fx-m"] \
                                 or any(w[:2] == ["update", "fx-m"] and "--status" not in w for w in fake.writes()) \
-                                or [w[0] for w in fake.writes()].index("supersede") < [w[:2] for w in fake.writes()].index(["update", "fx-g"]):
+                                or [w[:2] for w in fake.writes()].index(["close", "fx-g"]) < [w[:2] for w in fake.writes()].index(["update", "fx-g"]):
                             raise ValueError(f"board ruling record --replaces must take a gone session's hold before it closes the record: {code} {errors!r} {fake.writes()}")
-                    # A link of another kind on a closing record's pair is replaced (the supersede drops it anyway), on a released one it is a clash.
+                    # A link of another kind on a closing record's pair gives way to the supersedes edge in its batch (bd keeps one edge per pair).
                     fake = Fake(replacing(dec("fx-d1", "decided", (question, "fx-d1", "relates-to"))))
                     code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1", *away], fake, "lead0001")
-                    if code or [stdin for args, stdin in fake.calls if args[0] == "batch"][0] != f"dep remove {question} fx-d1\ndep add {question} fx-d1 tracks\n":
+                    if code or edges_of(fake)[:1] != [f"dep remove {question} fx-d1\ndep add fx-d1 {question} supersedes\n"]:
                         raise ValueError(f"board ruling record --replaces must replace another link on a closing record's pair: {code} {errors!r} {fake.calls}")
 
                 # board wait: relates-to gives way, the reason is a comment (no field rewrite); a review is not returned (an item has none).
@@ -4826,15 +4909,27 @@ def test_board(root: Path, board_env, part: str) -> None:
                 node = fake.graphs[-1]["nodes"][0] if fake.graphs else {}
                 if code or output != "fx-new\n" or [w[:2] for w in fake.writes()] != [["create", "--graph"]] or fake.graphs[-1].get("edges") \
                         or node != {"key": "item", "title": "May B replace A?", "type": "decision", "description": "The revised question.\n", "priority": 2,
-                                    "labels": ["topic:store"],
-                                    "deps": [{"target": ids["Released ruling"], "type": "tracks"}]}:
+                                    "labels": ["topic:store"], "metadata": {"replaces": json.dumps([ids["Released ruling"]])}}:
                     raise ValueError(f"board ruling revise: {fake.writes()} {fake.graphs}\n{output}{errors}")
+                # A lost reply: the rerun with the same --external-ref finds the revision by its ref (finishing its holds) before rule 1 could
+                # refuse it as a rival; without the ref, a second revision is refused.
+                lost = {"id": "fx-rev2", "title": "t", "status": "open", "issue_type": "decision", "external_ref": "protocol:s1:r1:q1", "priority": 2,
+                        "metadata": {"replaces": json.dumps([ids["Released ruling"]])}, "dependencies": []}
+                fake = Fake([*topical, lost])
+                code, output, errors = invoke(["ruling", "revise", ids["Released ruling"], "--title", "t", "--body-file", "p.md", "--holds", "none",
+                                               "--external-ref", "protocol:s1:r1:q1"], fake, "lead0001")
+                if code or output != "fx-rev2\n" or fake.graphs or fake.writes():
+                    raise ValueError(f"ruling revise must find the revision a lost reply created by its ref: {code} {output!r} {errors!r} {fake.writes()}")
+                fake = Fake([*topical, lost])
+                code, _, errors = invoke(["ruling", "revise", ids["Released ruling"], "--title", "t", "--body-file", "p.md", "--holds", "none"], fake, "lead0001")
+                if code != 1 or "already replaced by fx-rev2" not in errors or fake.writes():
+                    raise ValueError(f"a second revision of one ruling must be refused (rule 1): {code} {errors!r} {fake.writes()}")
                 fake = Fake(topical)
                 invoke(["ruling", "revise", ids["Released ruling"], "--title", "t", "--body-file", "p.md", "-p", "1",
                         "-l", "topic:a,topic:b", "--holds", "none"], fake, "lead0001")
                 node = fake.graphs[-1]["nodes"][0] if fake.graphs else {}
-                if node.get("priority") != 1 or "parent_id" in node or node.get("labels") != ["topic:a", "topic:b"] or "metadata" in node:
-                    raise ValueError(f"board ruling revise ignored -p/-l, set metadata, or gave the decision a parent: {fake.graphs}")
+                if node.get("priority") != 1 or "parent_id" in node or node.get("labels") != ["topic:a", "topic:b"] or node.get("metadata") != {"replaces": json.dumps([ids["Released ruling"]])}:
+                    raise ValueError(f"board ruling revise ignored -p/-l, set other metadata than its replaces, or gave the decision a parent: {fake.graphs}")
                 try:  # a decision has no parent (parent-child.kind-fit, nixes-7oqkc): revise takes no --parent
                     invoke(["ruling", "revise", ids["Released ruling"], "--title", "t", "--body-file", "p.md", "--parent", goal, "--holds", "none"], Fake(topical), "lead0001")
                 except SystemExit as error:
@@ -5095,15 +5190,15 @@ def test_board(root: Path, board_env, part: str) -> None:
                 # A plan edge between two existing items is refused (board link and board wait write those); ruling links are written by ruling verbs only.
                 for plan, word in (({"nodes": nodes, "edges": [{"from_id": ready, "to_id": question, "type": "relates-to"}]}, "needs a new item"),
                                    ({"nodes": [dict(nodes[1], deps=[{"target": ready, "type": "supersedes"}])], "edges": []}, "belong to rulings"),
-                                   ({"nodes": [dict(nodes[1], deps=[{"target": ready, "type": "tracks"}])], "edges": []}, "belong to rulings"),
+                                   ({"nodes": [dict(nodes[1], deps=[{"target": ready, "type": "tracks"}])], "edges": []}, "not a link the board writes"),
                                    ({"nodes": nodes, "edges": [{"from_key": "t", "to_id": ready, "type": "supersedes"}]}, "belong to rulings"),
                                    ({"nodes": [dict(nodes[1], waits_on=[{"on": "fx-nowhere", "for": "x"}])], "edges": []}, "unknown")):
                     code, _, errors, fake = bd_graph(plan)
                     if code != 2 or word not in errors or any(a[0] == "create" for a, _ in fake.calls):
                         raise ValueError(f"a plan link that breaks a link rule is refused before anything is created ({word}): {code} {errors} {fake.calls}")
-                for kind in ("supersedes", "tracks"):
+                for kind, word in (("supersedes", "belong to rulings"), ("tracks", "not a link the board writes")):
                     code, _, errors, fake = bd_make("-t", "task", "--deps", f"{kind}:{ready}")
-                    if code != 2 or "belong to rulings" not in errors or any(a[0] == "create" for a, _ in fake.calls):
+                    if code != 2 or word not in errors or any(a[0] == "create" for a, _ in fake.calls):
                         raise ValueError(f"board create --deps {kind}: is a ruling link: {code} {errors} {fake.calls}")
                 for refused in (question, ready):
                     fake = Fake(fixture)
@@ -5115,7 +5210,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                            "description": planned_description, "dependencies": [{"issue_id": "fx-planned", "depends_on_id": goal, "type": "parent-child"}]}
                 fake = Fake([*fixture, planned])
                 code, output, errors = invoke(["ruling", "revise", "fx-planned", "--title", "New cache rule?", "--body-file", "p.md", "--holds", "none"], fake, "lead0001")
-                if code or output != "fx-new\n" or fake.graphs[-1]["nodes"][0].get("deps") != [{"target": "fx-planned", "type": "tracks"}]:
+                if code or output != "fx-new\n" or fake.graphs[-1]["nodes"][0].get("metadata") != {"replaces": '["fx-planned"]'}:
                     raise ValueError(f"board ruling revise must accept a closed planned ruling: {code} {output} {errors} {fake.graphs}")
                 withdrawn = {**planned, "id": "fx-withdrawn", "title": "Withdrawn question", "description": "## Question\nNo longer needed.\n", "metadata": {}}
                 fake = Fake([*fixture, withdrawn])
@@ -5130,47 +5225,47 @@ def test_board(root: Path, board_env, part: str) -> None:
                     raise ValueError(f"board ruling revise must refuse a closed ruling with a superseder: {code} {errors} {fake.writes()}")
 
                 # board ruling release supersedes the records its rulings revise and lists the reviews that went back.
-                revising = variant(**{"Store choice": {"dependencies": [{"issue_id": new, "depends_on_id": old, "type": "tracks"}]},
+                revising = variant(**{"Store choice": {"metadata": {"replaces": json.dumps([old])}},
                                       "Handed task": {"dependencies": [{"issue_id": handed, "depends_on_id": old, "type": "relates-to"}]}})
                 fake = Fake(revising)
                 code, output, _ = invoke(["ruling", "release", new], fake, "lead0001")
                 batches = [stdin for args, stdin in fake.calls if args[0] == "batch"]
-                if code or batches[-1:] != [f"dep remove {new} {old}\n"] \
+                if code or batches[-1:] != [f"dep remove {new} {old}\ndep add {old} {new} supersedes\n"] \
                         or ["update", new, "--status", "in_force", "--assignee", "", "--if-assignee", "", "--if-status", "decided", "--json"] not in fake.writes() \
-                        or ["supersede", old, "--with", new] not in fake.writes() \
+                        or not any(w[:2] == ["close", old] for w in fake.writes()) \
                         or f"superseded {old} by {new}" not in output or "returned from review" in output:
                     raise ValueError(f"board ruling release must supersede revised records: {fake.calls}\n{output}")
 
-                # Replaced records (r12-q44): a decided record a revision not yet recorded revises is not released alone (recording the
-                # revision supersedes it); a closed revision is no refusal. supersede carries a pending revision to its replacement.
-                def record(rid, status, *links, **extra):
-                    return {"id": rid, "title": rid, "status": status, "issue_type": "decision", "priority": 2,
-                            "dependencies": [{"issue_id": rid, "depends_on_id": target, "type": kind} for target, kind in links], **extra}
+                # Replaced records (r12-q44): a decided record a live record replaces (a revision not yet recorded) is not released alone
+                # (recording the revision supersedes it); a closed revision is no refusal. supersede moves a decided record's own sets to its
+                # replacement, as Record does.
+                record_text_ = next(i for i in fixture if i["id"] == new)["description"]
 
-                pending = [record("fx-a", "in_force"), record("fx-b", "decided", ("fx-a", "tracks")), record("fx-c", "open", ("fx-b", "tracks"))]
+                def record(rid, status, *replaces, **extra):
+                    return {"id": rid, "title": rid, "status": status, "issue_type": "decision", "priority": 2, "description": record_text_, "dependencies": [],
+                            **({"metadata": {"replaces": json.dumps(list(replaces))}} if replaces else {}), **extra}
+
+                pending = [record("fx-a", "in_force"), record("fx-b", "decided", "fx-a"), record("fx-c", "open", "fx-b")]
                 fake = Fake(pending)
                 code, _, errors = invoke(["ruling", "release", "fx-b"], fake, "lead0001")
-                if code != 1 or "fx-b: waits on fx-c (revises it" not in errors or fake.writes():
-                    raise ValueError(f"board ruling release must refuse a decided record a revision not yet recorded revises: {errors}\n{fake.writes()}")
+                if code != 1 or "fx-b: waits on fx-c (replaces it" not in errors or fake.writes():
+                    raise ValueError(f"board ruling release must refuse a decided record a revision not yet recorded replaces: {errors}\n{fake.writes()}")
                 fake = Fake([*pending[:2], {**pending[2], "status": "closed"}])
-                if invoke(["ruling", "release", "fx-b"], fake, "lead0001")[0] or ["supersede", "fx-a", "--with", "fx-b"] not in fake.writes():
+                if invoke(["ruling", "release", "fx-b"], fake, "lead0001")[0] or not any(w[:2] == ["close", "fx-a"] for w in fake.writes()):
                     raise ValueError(f"board ruling release: a closed revision is no refusal: {fake.writes()}")
-                # supersede carries the revision the old record still has pending to the new one.
-                carried = [record("fx-a", "in_force"), record("fx-b", "decided", ("fx-a", "tracks")),
-                           record("fx-d", "decided", ("fx-b", "tracks"))]
+                carried = [record("fx-a", "in_force"), record("fx-b", "decided", "fx-a"), record("fx-d", "in_force", assignee="lead0001")]
                 fake = Fake(carried)
                 code, output, _ = invoke(["ruling", "supersede", "fx-b", "--with", "fx-d"], fake, "lead0001")
-                if code or fake.writes() != [["batch", "-m", "board ruling supersede fx-b --with fx-d", "--json"],
-                                             ["update", "fx-b", "--status", "closed", "--assignee", "", "--if-assignee", "", "--if-status", "decided", "--set-metadata", "outcome=superseded", "--json"],
-                                             ["supersede", "fx-b", "--with", "fx-d"]] \
-                        or [stdin for args, stdin in fake.calls if args[0] == "batch"] != ["dep remove fx-d fx-b\ndep remove fx-b fx-a\ndep add fx-d fx-a tracks\n"] \
-                        or "revision of fx-a now pending on fx-d" not in output:
-                    raise ValueError(f"board ruling supersede must move the pending revision: {fake.writes()}\n{output}")
-                busy = [*carried[:2], record("fx-d", "decided", ("fx-b", "tracks"), ("fx-z", "tracks")), record("fx-z", "in_force")]
+                if code or fake.writes()[:1] != [["update", "fx-d", "--if-assignee", "lead0001", "--if-status", "in_force", "--set-metadata", 'replaces=["fx-a", "fx-b"]',
+                                                  "--unset-metadata", "answers", "--json"]] \
+                        or [w[1] for w in fake.writes() if w[0] == "close"] != ["fx-a", "fx-b"] \
+                        or [stdin for args, stdin in fake.calls if args[0] == "batch"] != ["dep add fx-a fx-d supersedes\n", "dep add fx-b fx-d supersedes\n"]:
+                    raise ValueError(f"board ruling supersede must move a decided record's sets to the new one and supersede them: {fake.writes()}\n{output}")
+                busy = [*carried, record("fx-z", "open", "fx-b")]
                 fake = Fake(busy)
                 code, _, errors = invoke(["ruling", "supersede", "fx-b", "--with", "fx-d"], fake, "lead0001")
-                if code != 1 or "revises one record" not in errors or fake.writes():
-                    raise ValueError(f"board ruling supersede must refuse a carry onto a record that revises another: {errors}\n{fake.writes()}")
+                if code != 1 or "already replaced by fx-z" not in errors or fake.writes():
+                    raise ValueError(f"board ruling supersede must refuse a record another live record replaces: {errors}\n{fake.writes()}")
                 # board check --json: deviations only; a record's prose naming another ruling is no finding (the
                 # release Board check's `revises` class judges revisions).
                 prose = [record("fx-a", "in_force"), record("fx-b", "decided", notes="This revises fx-a for the cache.")]
@@ -7363,11 +7458,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                         # Rulings: link and unlink refuse the supersedes and tracks edges; reopen refuses a superseded ruling, naming the revision that puts it back.
                         decision = lambda item_id, status, **more: {**plain(item_id, status, **more), "issue_type": "decision"}
                         edge = lambda a, b, kind: {"issue_id": a, "depends_on_id": b, "type": kind}
-                        rulings = [decision("N", "in_force", dependencies=[edge("N", "T1", "tracks")]), decision("T1", "in_force"),
+                        rulings = [decision("N", "in_force"), decision("T1", "in_force"),
                                    decision("O1", "closed", dependencies=[edge("O1", "N", "supersedes")]), decision("O2", "closed", dependencies=[edge("O2", "N", "supersedes")]),
                                    decision("P", "in_force", dependencies=[edge("P", "N", "supersedes")]), plain("R", dependencies=[edge("R", "N", "relates-to")])]
-                        for argv, word in ((["link", "T1", "N", "--type", "supersedes"], "board ruling supersede"), (["link", "T1", "N", "--type", "tracks"], "board ruling revise"),
-                                           (["unlink", "O1", "N"], "agents board ruling supersede|revise own it"), (["reopen", "O1"], "record a revision to put it back in force (agents board ruling revise O1)")):
+                        for argv, word in ((["link", "T1", "N", "--type", "supersedes"], "board ruling supersede"), (["link", "T1", "N", "--type", "tracks"], "not a link the board writes"),
+                                           (["unlink", "O1", "N"], "agents board ruling supersede owns it"), (["reopen", "O1"], "record a revision to put it back in force (agents board ruling revise O1)")):
                             code, _, errors, writes = verb(argv, rulings, "lead0001")
                             if code != 2 or word not in errors or writes:
                                 raise ValueError(f"board {argv} must be refused ({word}): {code} {errors!r} {writes}")
@@ -9208,15 +9303,15 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
         reads = {"show", "list", "export", "where", "lint", "history", "config get", "config list"}
         owners = {
             "update": {"move", "put_meta", "write_edges", "write_fields"},  # status and holder; bookkeeping; parents; item fields
-            "close": {"move"}, "supersede": {"move"},
+            "close": {"move"},
             "batch": {"write_edges"}, "dep": {"write_edges"},
             "create": {"create_plan"}, "gate create": {"create_gate"},
             "comments add": {"comment"},  # the one comment writer (comments.owner)
             "config set": {"set_config", "setup", "share", "move_board"}, "config unset": {"move_board"},
             "init": {"setup", "fresh_join", "to_server"}, "backup": {"to_server"}, "flatten": {"move_board"},
             "dolt start": {"ensure_server"}, "dolt stop": {"stop_server"}, "dolt pull": {"Shared.pull"}, "dolt remote": {"share", "move_board"},
-            "dolt commit": {"setup", "share", "fresh_join", "move_board", "Shared.sync_once"}, "dolt push": {"move_board", "send_first"},
-            "sync": {"move_board", "send_first", "Shared.sync_once"},
+            "dolt commit": {"setup", "share", "fresh_join", "move_board", "Shared.sync_once"}, "dolt push": {"move_board", "send_first", "Shared.sync_once"},
+            "sync": {"move_board", "send_first"},
         }
         passers = {"bd", "bd_checked", "run_bd"}
         two_word = {"config", "gate", "comments", "dolt", "label"}
@@ -9299,8 +9394,8 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
             ruling_verb = [arg for arg in node.args[1:2] if leading_text(arg) in ("ruling", "record")] + \
                           [kw.value for kw in node.keywords if kw.arg == "verb" and leading_text(kw.value) in ("ruling", "record")]
             if name in ("write_edges", "edge_rules", "create_item", "create_plan") and ruling_verb and owner_of.get(node) not in (
-                    "record", "supersede_pair", "revise", "replaced_checks", "create_ruling_revision", "unratified_confirmation"):
-                stray.append(f"{where} {name} with a ruling verb outside the ruling verbs (supersedes and tracks are theirs)")
+                    "record", "replace_one", "supersede_check", "revise", "create_ruling_revision", "unratified_confirmation"):
+                stray.append(f"{where} {name} with a ruling verb outside the ruling verbs (the supersedes edge is theirs)")
             if name == "write_fields" and len(node.args) > 2 and isinstance(node.args[2], (ast.List, ast.Tuple)):
                 for element in node.args[2].elts:
                     flag = (leading_text(element) or "").split("=")[0]
@@ -9455,6 +9550,12 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
             raise ValueError("board bd ran an agent's dolt start")
 
 
+def released_args(call: dict) -> list:
+    """A logged board call without the Go's-inputs file it names (`--inputs <path>`: the engine rewrites it per call)."""
+    args = call["args"]
+    return args[:args.index("--inputs")] + args[args.index("--inputs") + 2:] if "--inputs" in args else args
+
+
 def engine_verb(call: dict) -> str:
     """The board verb of a logged call, past its kind group (`ruling record` -> `record`); a check-only call says so (`release --dry-run`)."""
     args = call["args"]
@@ -9559,59 +9660,82 @@ elif args[:1] == ["check-replaces"]:
     if len(revises) > 1:
         print("a question revises at most one released record", file=sys.stderr)
         sys.exit(1)
-    tracked = [item for item in replaces if items.get(item, {}).get("dependencies")]
-    if tracked and revises:
-        print("more than one record", file=sys.stderr)
+    rivals = [(item, other) for item in ids for other, row in items.items() if row.get("status") in ("open", "decided")
+              and item in json.loads((row.get("metadata") or {}).get("replaces") or "[]")]
+    if rivals:  # rule 1: one live replacer per record
+        print(f"{rivals[0][0]}: already replaced by {rivals[0][1]}, a live record: revise that record instead", file=sys.stderr)
         sys.exit(1)
     print(json.dumps({"replaces": replaces, "revises": revises[0] if revises else None,
                       "titles": {item: items.get(item, {}).get("title", "") for item in ids}}))
+elif args[:1] == ["release"] and not list(itertools.takewhile(lambda a: not a.startswith("--"), args[1:])):
+    print("board ruling release: error: the following arguments are required: ids", file=sys.stderr)  # as the real parser
+    sys.exit(2)
 elif args[:1] == ["release"] and "--dry-run" in args:
-    # The board's write list, from the config: each named decided record is released (a decided row of the health config waits on its
-    # blockedBy, refused unless named too); each record a named one links (`tracks`, written by record --replaces) and not closed is
-    # superseded by it, one linked by two named records refused by its own id; a close needs an open question this actor may close.
+    # The board's write list, from the config: Go's inputs (--inputs) add to each record's `replaces`/`answers` (item metadata); each named decided
+    # record is released (a decided row of the health config waits on its blockedBy, refused unless named too); each record a named one
+    # replaces and not closed is superseded by it; one replaced by two named records is a set conflict (no id); an answered question needs
+    # an open question this actor may close; config "editedAfterGo": records the go's stamp no longer matches (cell status.release-inputs).
     items = config.get("items", {})
-    closes = [args[at + 1].split("=") for at, arg in enumerate(args) if arg == "--closes"]
     named = list(itertools.takewhile(lambda a: not a.startswith("--"), args[1:]))
-    linked = [(dep["depends_on_id"], i) for i in named for dep in items.get(i, {}).get("dependencies") or []
-              if dep.get("issue_id") == i and dep.get("type") == "tracks" and items.get(dep["depends_on_id"], {}).get("status") != "closed"]
+    given = json.load(open(args[args.index("--inputs") + 1]))["records"] if "--inputs" in args else {}
+    sets = {i: {key: list(dict.fromkeys([*json.loads((items.get(i, {}).get("metadata") or {}).get(key) or "[]"), *(given.get(i, {}).get(key) or [])]))
+                for key in ("replaces", "answers")} for i in named}
+    linked = [(old, i) for i in named for old in sets[i]["replaces"] if items.get(old, {}).get("status") != "closed"]
+    displaced = [i for i in named if items.get(i, {}).get("status", "decided") == "decided" and any(i == old for old, _ in linked)]
     waits = {row["id"]: row.get("blockedBy") or [] for row in config["health"].get("items", {}).get("decided", [])}
-    refused = [{"id": i, "reason": f"{i}: waits on " + ", ".join(f"{b} ({items.get(b, {}).get('status', 'open')})" for b in waits[i] if b not in named)}
-               for i in named if [b for b in waits.get(i, []) if b not in named]]
+    refused = [{"id": i, "reason": f"{i}: waits on " + ", ".join(f"{b} ({items.get(b, {}).get('status', 'open')})" for b in waits[i] if b not in named and b not in [o for o, _ in linked]), "cell": "status.release-holds"}
+               for i in named if items.get(i, {}).get("status", "decided") == "decided" and [b for b in waits.get(i, []) if b not in named and b not in [o for o, _ in linked]]]
     olds = [old for old, _ in linked]
-    refused += [{"id": old, "reason": f"{old}: replaced by both {' and '.join(by for o, by in linked if o == old)} in one release"}
+    refused += [{"id": None, "reason": f"{old}: replaced by {' and '.join(by for o, by in linked if o == old)}; a record has one replacer", "cell": "replaces.one-replacer"}
                 for old in dict.fromkeys(olds) if olds.count(old) > 1]
+    refused += [{"id": None, "reason": config["recordRefuse"][old], "cell": None} for i in named for old in (given.get(i) or {}).get("replaces") or []
+                if old in config.get("recordRefuse", {})]  # a pair Go's inputs added that the board refuses fails the inputs
+    refused += [{"id": i, "reason": f"{i}: changed after the go: give the go again", "cell": "status.release-inputs"}
+                for i in named if i in config.get("editedAfterGo", []) and (given.get(i) or {}).get("approved")]
     actor = (os.environ.get("BEADS_ACTOR") or "").split("/")[0]
-    for q, _ in closes:
+    closes = [(q, i) for i in named for q in sets[i]["answers"]]
+    for q in dict.fromkeys(q for q, _ in closes):
         row = {"status": "open", "issue_type": "decision", **items.get(q, {})}
         if row["status"] == "closed":
             continue
         if row["issue_type"] != "decision" or row["status"] != "open":
-            refused.append({"id": q, "reason": f"{q}: {row['status']} {row['issue_type']}, not an open question"})
+            refused.append({"id": q, "reason": f"{q}: {row['status']} {row['issue_type']}, not an open question", "cell": "status.release"})
         elif row.get("assignee") and row["assignee"].split("/")[0] != actor:
-            refused.append({"id": q, "reason": f"{q}: held by {row['assignee']}; hand it off before closing it"})
-    writes = [*({"write": "release", "id": i} for i in named if items.get(i, {}).get("status", "decided") == "decided"),
+            refused.append({"id": q, "reason": f"{q}: held by {row['assignee']}; hand it off before closing it", "cell": "status.release"})
+    pending_inputs = [i for i in named if given.get(i, {}).get("text") or any(
+        set(given.get(i, {}).get(key) or []) - set(json.loads((items.get(i, {}).get("metadata") or {}).get(key) or "[]")) for key in ("replaces", "answers"))]
+    writes = [*({"write": "inputs", "id": i} for i in pending_inputs),
+              *({"write": "release", "id": i} for i in named if items.get(i, {}).get("status", "decided") == "decided" and i not in displaced),
               *({"write": "supersede", "id": old, "by": by} for old, by in linked),
-              *({"write": "close", "id": q, "by": recs.split(",")} for q, recs in closes if items.get(q, {}).get("status") != "closed")]
-    print(json.dumps({"writes": [] if refused else writes, "skipped": [q for q, _ in closes if items.get(q, {}).get("status") == "closed"], "refused": refused}))
+              *({"write": "close", "id": q, "by": [i for qq, i in closes if qq == q]} for q in dict.fromkeys(q for q, _ in closes) if items.get(q, {}).get("status") != "closed")]
+    print(json.dumps({"writes": [] if refused else writes, "skipped": [*displaced, *(q for q, _ in closes if items.get(q, {}).get("status") == "closed")], "refused": refused}))
 elif args[:1] in (["release"], ["supersede"]):
     # release and supersede change statuses in the config, as the board would; "fail" ids exit 1 after the writes
     items = config.setdefault("items", {})
-    closes = [args[at + 1] for at, arg in enumerate(args) if arg == "--closes"]
     named = list(itertools.takewhile(lambda a: not a.startswith("--"), args[1:]))
-    if args[0] == "release" and set(named) & set(config.get("releaseRefuse", [])):  # a refusal before any write (the record text fails bd lint)
-        print("board: release refused, record text fails bd lint (write the record first)", file=sys.stderr)
+    if args[0] == "release" and set(named) & set(config.get("releaseRefuse", [])):  # a refusal before any write (a record text lacking its sections)
+        print("board: release refused, the record text lacks ## Rule owner (write the record first)", file=sys.stderr)
         sys.exit(1)
     if args[0] == "release":
+        given = json.load(open(args[args.index("--inputs") + 1]))["records"] if "--inputs" in args else {}
+        for i in named:  # Phase 0: the inputs' sets join the record's
+            meta = items.setdefault(i, {}).setdefault("metadata", {})
+            for key in ("replaces", "answers"):
+                if given.get(i, {}).get(key):
+                    meta[key] = json.dumps(list(dict.fromkeys([*json.loads(meta.get(key) or "[]"), *given[i][key]])))
         for i in named:
             if items.get(i, {}).get("status") == "decided":
                 items[i]["status"] = "in_force"
-        for i in named:  # the records a released one links (record --replaces); a failing release leaves them
-            for dep in items.get(i, {}).get("dependencies") or []:
-                if dep.get("issue_id") == i and dep.get("type") == "tracks" and i not in config.get("releaseFail", []):
-                    items.setdefault(dep["depends_on_id"], {})["status"] = "closed"
-        for q in closes:
-            q = q.split("=")[0]
-            items.setdefault(q, {})["status"] = "closed"
+        for i in named:  # the records a released one replaces, the questions it answers; a failing release leaves them
+            if i in config.get("releaseFail", []):
+                continue
+            for key in ("replaces", "answers"):
+                for other in json.loads((items[i].get("metadata") or {}).get(key) or "[]"):
+                    items.setdefault(other, {})["status"] = "closed"
+                    if key == "replaces":
+                        deps = items[other].setdefault("dependencies", [])
+                        if {"issue_id": other, "depends_on_id": i, "type": "supersedes"} not in deps:
+                            deps.append({"issue_id": other, "depends_on_id": i, "type": "supersedes"})
     else:
         items.setdefault(args[1], {})["status"] = "closed"
     json.dump(config, open(os.environ["FAKE_BOARD_CONFIG"], "w"))
@@ -9671,12 +9795,18 @@ elif args[:1] == ["revise"]:
         json.dump(config, open(os.environ["FAKE_BOARD_CONFIG"], "w"))
     print(item)
 elif args[:1] == ["record"]:
-    # `ruling record --replaces`: a decided old is superseded at once; a released one is linked (a `tracks` dependency of the record),
-    # superseded at once by an unratified record (`--unratified`) and at its release by any other (r9-q33);
-    # a hold of a session the position does not mark gone refuses before any write. config "recordStop": an old whose close fails (exit 1, nothing
-    # closed from it on); "supersedeFail": an old closed and then exit 1 (its waiting items not blocked).
+    # `ruling record`: --replaces and --answers set the record's sets (metadata) exactly, omitted keep them, `none` clears; a decided old is
+    # superseded at once (its own sets join the record's); a released one is superseded at once by an unratified record (`--unratified`,
+    # which closes its answered questions too) and at its release by any other (r9-q33); a hold of a session the position does not mark gone
+    # refuses before any write. config "recordStop": an old whose close fails (exit 1, nothing closed from it on); "supersedeFail": an old
+    # closed and then exit 1 (its waiting items not blocked).
     items = config.setdefault("items", {})
-    olds = args[args.index("--replaces") + 1].split(",") if "--replaces" in args else []
+    stored = items.get(args[1], {}).get("metadata") or {}
+    given = lambda flag, key: (args[args.index(flag) + 1].split(",") if args[args.index(flag) + 1] != "none" else []) if flag in args else json.loads(stored.get(key) or "[]")
+    olds, answers = given("--replaces", "replaces"), given("--answers", "answers")
+    drafts = [old for old in olds if items.get(old, {}).get("status") == "decided"]
+    olds = list(dict.fromkeys([*olds, *(o for d in drafts for o in json.loads((items[d].get("metadata") or {}).get("replaces") or "[]"))]))
+    answers = list(dict.fromkeys([*answers, *(q for d in drafts for q in json.loads((items[d].get("metadata") or {}).get("answers") or "[]"))]))
     marks = {h["id"]: h.get("mark") for h in config.get("position", {}).get("held", [])}
     live = [i for i in olds if items.get(i, {}).get("status") == "decided" and items[i].get("assignee")
             and items[i]["assignee"] != os.environ.get("BEADS_ACTOR") and marks.get(i) != "gone"]
@@ -9692,18 +9822,28 @@ elif args[:1] == ["record"]:
             json.dump(config, open(os.environ["FAKE_BOARD_CONFIG"], "w"))
             print(f"board: simulated stop before closing {old}", file=sys.stderr)
             sys.exit(1)
-        deps = items.setdefault(args[1], {}).setdefault("dependencies", [])
+        meta = items.setdefault(args[1], {}).setdefault("metadata", {})
+        meta["replaces"], meta["answers"] = json.dumps(olds), json.dumps(answers)
         now = items.get(old, {}).get("status") == "decided" or ("--unratified" in args and items.get(old, {}).get("status") == "in_force")
-        if not now and {"issue_id": args[1], "depends_on_id": old, "type": "tracks"} not in deps:
-            deps.append({"issue_id": args[1], "depends_on_id": old, "type": "tracks"})
         if not now:
             continue
         items[old]["status"] = "closed"
+        items[old].setdefault("dependencies", []).append({"issue_id": old, "depends_on_id": args[1], "type": "supersedes"})
         for row in config.get("health", {}).get("items", {}).get("decided", []):  # the supersede hands what waits on old on to the record
             row["blockedBy"] = [args[1] if b == old else b for b in row.get("blockedBy") or []]
         bad = bad or old in config.get("supersedeFail", [])
-    if "--unratified" in args:  # an away record is in force at once
+    meta = items.setdefault(args[1], {}).setdefault("metadata", {})
+    for key, ids in (("replaces", olds), ("answers", answers)):
+        if ids:
+            meta[key] = json.dumps(ids)
+        else:
+            meta.pop(key, None)
+    if "--unratified" in args:  # an away record is in force at once, its answered questions closed, its confirmation question made
         items.setdefault(args[1], {})["status"] = "in_force"
+        for q in answers:
+            items.setdefault(q, {})["status"] = "closed"
+        tags = config.setdefault("tags", {}).setdefault(f"confirms:{args[1]}", [])
+        tags[:] = tags or [f"{args[1]}-confirm"]
     json.dump(config, open(os.environ["FAKE_BOARD_CONFIG"], "w"))
     with open(config["log"] + ".records", "a") as out:
         out.write(open(args[2]).read())
@@ -12061,23 +12201,23 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"a takeover must be the question's board from Related, joined and claimed: {view['questions'][0]}")
             proto("abandon", cwd=repo)
             configure()
-            # Gamma: several decided records are superseded at Record; the first is revised (parent and labels); the items a closed
-            # record settles move to the new record.
+            # Gamma: several decided records are superseded at Record; the first is revised (parent and labels); the questions a closed
+            # record answers move to the new record's (the board merges its sets).
             qid = replacing("Gamma point", ["fx-u3", "fx-u4"], {"fx-u3": "supersedes", "fx-u4": "supersedes"},
-                            items={"fx-u3": {**decided, "title": "Gamma three"}, "fx-u4": {**decided, "title": "Gamma four"}}, newIds=["fx-n3"])
-            edit_state(lambda document: document.setdefault("settles", {}).update({"fx-u4": ["fx-set1"]}))
+                            items={"fx-u3": {**decided, "title": "Gamma three"}, "fx-u4": {**decided, "title": "Gamma four", "metadata": {"answers": '["fx-set1"]'}}},
+                            newIds=["fx-n3"])
             if answered() != "Gamma point? It replaces fx-u3 (Gamma three), fx-u4 (Gamma four).":
                 raise ValueError("the dialog must name every record the question closes")
             calls()
             proto("step", stdin={"records": {qid: {"rationale": "Replaces fx-u3 and fx-u4.", "ruleOwner": "o"}}}, cwd=repo)
             rows = calls()
-            settles = json.loads((session_dir / "state.json").read_text())["settles"]
+            answers = json.loads(json.loads(config.read_text(encoding="utf-8"))["items"]["fx-n3"]["metadata"].get("answers") or "[]")
             if [engine_head(c) for c in rows if engine_verb(c) in ("revise", "supersede", "take")] != [["ruling", "revise", "fx-u3"]] \
                     or [c["args"][-2:] for c in rows if c["args"][:2] == ["ruling", "record"]] != [["--replaces", "fx-u3,fx-u4"]] \
                     or any(c["args"][:3] == ["bd", "--raw", "--yes"] for c in rows) \
-                    or item_status("fx-u3") != "closed" or item_status("fx-u4") != "closed" \
-                    or settles.get("fx-n3") != ["fx-set1"] or "fx-u4" in settles:
-                raise ValueError(f"Record must supersede several decided records and move their settled items: {rows}\n{settles}")
+                    or item_status("fx-u3") != "closed" or item_status("fx-u4") != "closed" or answers != ["fx-set1"] \
+                    or "settles" in json.loads((session_dir / "state.json").read_text()):
+                raise ValueError(f"Record must supersede several decided records and move their answered questions: {rows}\n{answers}")
             # Gamma2: a close that failed after the first two of three replaced records closed; the rerun asks the one call again, with every record: the board skips what it closed.
             qid = replacing("Gammatwo point", ["fx-v3", "fx-v4", "fx-v5"], {"fx-v3": "supersedes", "fx-v4": "supersedes", "fx-v5": "supersedes"},
                             items={old: decided for old in ("fx-v3", "fx-v4", "fx-v5")}, newIds=["fx-n9"], recordStop=["fx-v5"])
@@ -12104,7 +12244,7 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"records": {qid: {"rationale": "Replaces fx-u5.", "ruleOwner": "o"}}}, cwd=repo)
             rows = calls()
             if [engine_head(c) for c in rows if engine_verb(c) in ("revise", "supersede")] != [["ruling", "revise", "fx-r0"]] \
-                    or [c["args"][-2:] for c in rows if c["args"][:2] == ["ruling", "record"]] != [["--replaces", "fx-u5"]] \
+                    or [c["args"][-2:] for c in rows if c["args"][:2] == ["ruling", "record"]] != [["--replaces", "fx-u5,fx-r0"]] \
                     or any(c["args"][:3] == ["bd", "--raw", "--yes"] for c in rows) \
                     or item_status("fx-r0") != "in_force":
                 raise ValueError(f"a released record is revised and a decided one closed: {rows}")
@@ -12138,9 +12278,9 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"the rerun after a finished record goes on with the engine's own steps only: {again}")
             configure()
             # Two released records, or a revision to carry besides a released one, are refused at Related.
-            released_tracked = {**decided, "dependencies": [{"issue_id": "fx-u7", "depends_on_id": "fx-r2", "type": "tracks"}]}
+            rival = {"status": "open", "issue_type": "decision", "metadata": {"replaces": '["fx-r1"]'}}
             for hits, items, needle in ((["fx-r0", "fx-r1"], {"fx-r0": released_record, "fx-r1": released_record}, "at most one released record"),
-                                        (["fx-r1", "fx-u7"], {"fx-r1": released_record, "fx-u7": released_tracked}, "more than one record"),
+                                        (["fx-r1"], {"fx-r1": released_record, "fx-rival": rival}, "already replaced by fx-rival"),
                                         (["fx-open"], {"fx-open": {"status": "open", "issue_type": "decision"}}, "supersedes needs a recorded ruling")):
                 qid = replacing("Epsilon point", hits, None, items=items)
                 refused("step", stdin={"outcomes": {qid: {hit: "supersedes" for hit in hits}}}, needle=needle, cwd=repo)
@@ -12757,9 +12897,11 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin=board_check, cwd=repo)
             logged += calls()
             recorded = [c["args"] for c in logged if engine_verb(c) == "record"]
-            if len(recorded) != 1 or recorded[0][:3] != ["ruling", "record", "fx-r1"] or recorded[0][4:] != ["--replaces", "fx-old"] \
-                    or {"issue_id": "fx-r1", "depends_on_id": "fx-old", "type": "tracks"} not in json.loads(config.read_text())["items"]["fx-r1"]["dependencies"]:
-                raise ValueError(f"Board check must record the new record again with --replaces naming the old one, once: {recorded}")
+            planned_inputs = [c["args"] for c in logged if c["args"][:3] == ["ruling", "release", "fx-r1"] and "--inputs" in c["args"]]
+            board_writes = [c["args"] for c in logged if engine_verb(c) not in ("show", "health", "position", "release --dry-run") and c["args"][:2] != ["bd", "list"]]
+            if recorded or board_writes or not planned_inputs \
+                    or json.loads(Path(planned_inputs[-1][planned_inputs[-1].index("--inputs") + 1]).read_text())["records"]["fx-r1"] != {"replaces": ["fx-old"], "answers": ["fx-q1"]}:
+                raise ValueError(f"Board check writes nothing: its supersedes and closes are Go's inputs, which the board's plan reads: {recorded} {board_writes} {planned_inputs}")
             refused("step", stdin={"rulings": [{"record": "fx-r1", "ruling": "x", "sure": True}]}, needle="needs why, alternative", cwd=repo)
             refused("step", stdin={"rulings": [{"record": "fx-r1", "ruling": "bundled", "alternative": "split", "fails": "nothing", "evidence": "decide.md", "sure": True}]},
                     needle="needs why", cwd=repo)  # an own ruling without its why is refused
@@ -12794,15 +12936,15 @@ def test_protocol(root: Path, part: str) -> None:
             out = proto("step", stdin={"owners": {"fx-r1": [{"written": {"path": "docs/x.md", "anchor": anchor}},
                                                             {"written": {"path": "docs/x.md", "anchor": "explicit-one"}},
                                                             {"pending": {"item": "fx-pend"}}]}}, cwd=repo).stdout
-            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
-            if made != [["ruling", "release", "fx-r1", "--closes", "fx-q1=fx-r1"]] or json.loads(config.read_text())["items"]["fx-old"]["status"] == "closed" \
+            made = [released_args(c) for c in calls() if engine_verb(c) in ("release", "supersede")]
+            if made != [["ruling", "release", "fx-r1"]] or json.loads(config.read_text())["items"]["fx-old"]["status"] == "closed" \
                     or shown(cwd=repo)["step"] != "release" or "exited 1" not in out or "reruns only what remains" not in out \
                     or "board ruling release fx-r1 closing fx-q1: exit 1" not in out.splitlines()[0]:
                 raise ValueError(f"protocol release must report a partial failure and stay: {made}\n{out}")
             patch_config(releaseFail=[])
             out = proto("step", stdin={}, cwd=repo).stdout
-            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
-            if made != [["ruling", "release", "fx-r1", "--closes", "fx-q1=fx-r1"]] \
+            made = [released_args(c) for c in calls() if engine_verb(c) in ("release", "supersede")]
+            if made != [["ruling", "release", "fx-r1"]] \
                     or not re.match(r"r\d+ release · the session's records · .*superseded fx-old by fx-r1 · released fx-r1", out) \
                     or "- released fx-r1: R1" not in out or "- closed fx-q1: answered by released fx-r1" not in out \
                     or "- superseded fx-old by fx-r1" not in out or "- dropped fx-r2" not in out \
@@ -12827,16 +12969,16 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"rulings": []}, cwd=repo)
             calls()
             proto("step", stdin={"owners": {"fx-t1": [{"none": {"reason": "no rule"}}]}}, cwd=repo)  # the superseded fx-t2 writes no owner
-            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
+            made = [released_args(c) for c in calls() if engine_verb(c) in ("release", "supersede")]
             if made != [["ruling", "release", "fx-t1"]] or shown(cwd=repo)["step"] != "release":
                 raise ValueError(f"a record superseded by another of the set must not be released, nor superseded before its replacement is: {made}")
             patch_config(releaseRefuse=[])
             proto("step", stdin={}, cwd=repo)
-            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
+            made = [released_args(c) for c in calls() if engine_verb(c) in ("release", "supersede")]
             if made != [["ruling", "release", "fx-t1"]] or shown(cwd=repo)["round"] is not None:
                 raise ValueError(f"the rerun after a superseded record closed must finish: {made} {shown(cwd=repo)['step']}")
-            # A record of the set Board check finds replaced by another is superseded when that one is recorded again (a draft never
-            # outlives its replacement): it leaves the set, the release submits only the replacement, and the close reports the supersede.
+            # A record of the set Board check finds replaced by another (Go's inputs) is displaced: it leaves the set for the release to
+            # supersede by its replacement (Board check writes nothing), the release submits only the replacement, and the close reports it.
             patch_config(items={**json.loads(config.read_text())["items"],
                                 "fx-u1": {"status": "decided", "issue_type": "decision", "title": "U1", "assignee": "lead0001"},
                                 "fx-u2": {"status": "decided", "issue_type": "decision", "title": "U2", "assignee": "lead0001"}})
@@ -12845,13 +12987,13 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"records": {"fx-u1": "unchanged", "fx-u2": "unchanged"}}, cwd=repo)
             proto("step", stdin={"checks": {"fx-u1": {**nones, "revises": [{"item": "fx-u2", "action": "supersede"}]}, "fx-u2": nones},
                                  "supersedes": [{"old": "fx-u2", "new": "fx-u1"}], "closes": {}}, cwd=repo)
-            if json.loads(config.read_text())["items"]["fx-u2"]["status"] != "closed" \
+            if json.loads(config.read_text())["items"]["fx-u2"]["status"] != "decided" \
                     or next(rec for rec in shown(cwd=repo)["records"] if rec["id"] == "fx-u2")["state"] != "replaced":
-                raise ValueError(f"a draft Board check finds replaced must be superseded at the record and leave the set: {shown(cwd=repo)['records']}")
+                raise ValueError(f"a draft Board check finds replaced must leave the set, unwritten until the release: {shown(cwd=repo)['records']}")
             proto("step", stdin={"rulings": []}, cwd=repo)
             calls()
             out = proto("step", stdin={"owners": {"fx-u1": [{"none": {"reason": "no rule"}}]}}, cwd=repo).stdout
-            if [c["args"] for c in calls() if engine_verb(c) == "release"] != [["ruling", "release", "fx-u1"]] or "- superseded fx-u2 by fx-u1" not in out:
+            if [released_args(c) for c in calls() if engine_verb(c) == "release"] != [["ruling", "release", "fx-u1"]] or "- superseded fx-u2 by fx-u1" not in out:
                 raise ValueError(f"the release must submit only the replacement and report the draft superseded:\n{out}")
             # nixes-mph93: the board's plan decides what the release submits.
             def planned_release(*ids, owners):
@@ -12866,7 +13008,7 @@ def test_protocol(root: Path, part: str) -> None:
             # at Record, no Board check row): the board's dry run still has that write, so the step runs the release again and only then closes.
             patch_config(items={**json.loads(config.read_text())["items"],
                                 "fx-x1": {"status": "decided", "issue_type": "decision", "title": "X1", "assignee": "lead0001",
-                                          "dependencies": [{"issue_id": "fx-x1", "depends_on_id": "fx-x2", "type": "tracks"}]},
+                                          "metadata": {"replaces": '["fx-x2"]'}},
                                 "fx-x2": {"status": "in_force", "issue_type": "decision", "title": "X2"}}, releaseFail=["fx-x1"])
             planned_release("fx-x1", owners=["fx-x1"])
             items_now = json.loads(config.read_text())["items"]
@@ -12874,7 +13016,7 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"the stopped release must stay at its step with the old record in force: {shown(cwd=repo)['step']}")
             patch_config(releaseFail=[])
             out = proto("step", stdin={}, cwd=repo).stdout
-            made = [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
+            made = [released_args(c) for c in calls() if engine_verb(c) in ("release", "supersede")]
             if made != [["ruling", "release", "fx-x1"], ["ruling", "release", "fx-x1"]] or "- superseded fx-x2 by fx-x1" not in out \
                     or json.loads(config.read_text())["items"]["fx-x2"]["status"] != "closed" or shown(cwd=repo)["round"] is not None:
                 raise ValueError(f"a resumed release must take what is left from the board's dry run and finish only then: {made}\n{out}")
@@ -12887,9 +13029,9 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"records": {"fx-w1": "unchanged", "fx-w2": "unchanged"}}, cwd=repo)
             calls()
             refused("step", stdin={"checks": {rid: {**nones, "revises": [{"item": "fx-w0", "action": "supersede"}]} for rid in ("fx-w1", "fx-w2")},
-                                   "supersedes": [{"old": "fx-w0", "new": "fx-w1"}, {"old": "fx-w0", "new": "fx-w2"}]}, needle="replaced by both", cwd=repo)
+                                   "supersedes": [{"old": "fx-w0", "new": "fx-w1"}, {"old": "fx-w0", "new": "fx-w2"}]}, needle="a record has one replacer", cwd=repo)
             if shown(cwd=repo)["step"] != "board-check" or [rec["state"] for rec in shown(cwd=repo)["records"]] != ["set", "set"] \
-                    or [c for c in calls() if engine_verb(c) == "release"]:
+                    or [c for c in calls() if engine_verb(c) in ("release", "record")]:
                 raise ValueError(f"two replacers of one record must fail the Board check report, dropping neither: {shown(cwd=repo)['records']}")
             proto("abandon", cwd=repo)
             patch_config(items={**json.loads(config.read_text())["items"], "fx-w1": {"status": "closed"}, "fx-w2": {"status": "closed"}})  # settled, so no later count holds them
@@ -12903,10 +13045,9 @@ def test_protocol(root: Path, part: str) -> None:
             refused("step", stdin={"checks": {"fx-z1": {**nones, "revises": [{"item": "fx-typo", "action": "supersede"}]}},
                                    "supersedes": [{"old": "fx-typo", "new": "fx-z1"}]}, needle="fx-typo: unknown", cwd=repo)
             logged = calls()
-            if [c for c in logged if engine_verb(c) in ("release", "supersede", "release --dry-run")] or shown(cwd=repo)["step"] != "board-check" \
-                    or [c["args"][4:] for c in logged if engine_verb(c) == "record"] != [["--replaces", "fx-typo"]] \
-                    or json.loads(config.read_text())["items"]["fx-z1"].get("dependencies"):
-                raise ValueError(f"a supersedes row the board refuses must fail Board check at its record, before any link or release: {logged}")
+            if [c for c in logged if engine_verb(c) in ("release", "supersede", "record")] or shown(cwd=repo)["step"] != "board-check" \
+                    or (json.loads(config.read_text())["items"]["fx-z1"].get("metadata") or {}).get("replaces"):
+                raise ValueError(f"a supersedes row the board refuses must fail Board check, before anything is written: {logged}")
             patch_config(recordRefuse={})
             proto("abandon", cwd=repo)
             patch_config(unknown=[], items={**json.loads(config.read_text())["items"], "fx-z1": {"status": "closed"}})  # abandoned: settled, so no later count holds it
@@ -13269,14 +13410,16 @@ def test_protocol(root: Path, part: str) -> None:
             if ["check", "--json"] in [c["args"] for c in calls()] or "- revises:" not in out:
                 raise ValueError(f"the Board check must list its hit classes without reading board check:\n{out}")
             proto("abandon", cwd=repo)
-            # Carried settled items: a rule record that closes another takes over the items it settled, and its release closes them.
-            qid = replacing("Kappa point", ["fx-d5"], {"fx-d5": "supersedes"}, items={**items, "fx-d5": {**items["fx-d1"], "title": "D5"},
+            # Carried answers: a rule record that closes another takes over the questions it answers (the board merges its sets), and
+            # its release closes them.
+            qid = replacing("Kappa point", ["fx-d5"], {"fx-d5": "supersedes"}, items={**items, "fx-d5": {**items["fx-d1"], "title": "D5",
+                                                                                                          "metadata": {"answers": json.dumps(["fx-set1", "fx-set2"])}},
                                                                                      "fx-set1": {"status": "open", "issue_type": "decision"},
                                                                                      "fx-set2": {"status": "decided", "issue_type": "decision"}}, newIds=["fx-n9"])
-            edit_state(lambda document: document.setdefault("settles", {}).update({"fx-d5": ["fx-set1", "fx-set2"]}))
             answered()
             proto("step", stdin={"records": {qid: {"rationale": "Replaces fx-d5.", "ruleOwner": "docs/x.md"}}}, cwd=repo)
-            patch_config(items={**json.loads(config.read_text())["items"], "fx-n9": {**items["fx-d1"], "title": "N9"}})
+            now_items = json.loads(config.read_text())["items"]
+            patch_config(items={**now_items, "fx-n9": {**items["fx-d1"], "title": "N9", "metadata": now_items["fx-n9"].get("metadata") or {}}})
             proto("start", "release", "fx-n9", cwd=repo)
             out = proto("step", stdin={"records": {"fx-n9": "unchanged"}}, cwd=repo).stdout
             if "Pre-filled: fx-n9 answers fx-set1 " not in out:
@@ -13301,7 +13444,7 @@ def test_protocol(root: Path, part: str) -> None:
                 proto("step", stdin={"checks": {rid: nones for rid in ids}}, cwd=repo)
 
             def releases():
-                return [c["args"] for c in calls() if engine_verb(c) in ("release", "supersede")]
+                return [released_args(c) for c in calls() if engine_verb(c) in ("release", "supersede")]
 
             fresh("fx-la", "fx-lb", "fx-lc", **{"fx-la": ["fx-lb"]})
             stamped_release("fx-la", "fx-lb", "fx-lc")
@@ -13343,7 +13486,7 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"rulings": []}, cwd=repo)
             calls()
             proto("step", stdin={"owners": {"fx-sn": [{"none": {"reason": "no rule"}}]}}, cwd=repo)
-            if releases() != [["ruling", "release", "fx-sn", "--closes", "fx-sr=fx-sn"]] \
+            if releases() != [["ruling", "release", "fx-sn"]] \
                     or shown(cwd=repo)["round"] is not None:
                 raise ValueError("a fully superseded record releases nothing and closes nothing; its replacement closes what it answers")
             edit_state(lambda document: document.update(dropReasons={}))
@@ -15119,14 +15262,15 @@ def test_protocol(root: Path, part: str) -> None:
             links = [c["args"] for c in made if c["args"][0] in ("link", "wait")]
             if [engine_verb(c) for c in made if c["args"][0] not in ("bd", "show", "create", "link", "wait")] != ["claim", "record", "claim", "record", "health"] \
                     or links != [["link", "fx-new1", "fx-rel", "--type", "relates-to"], ["link", "fx-new1", "fx-w", "--type", "relates-to"]] \
-                    or not any(c["args"][:3] == ["ruling", "record", "fx-new1"] and c["args"][-2:] == ["--waits-on", "fx-y"] for c in made) \
+                    or not any(c["args"][:3] == ["ruling", "record", "fx-new1"] and c["args"][-4:] == ["--waits-on", "fx-y", "--answers", "fx-a,fx-b"] for c in made) \
                     or ["show", "fx-a", "fx-b", "--json", "--field", "dependencies"] not in [c["args"] for c in made] \
                     or any(c["args"][0] == "unclaim" for c in made) \
                     or next(c["args"] for c in made if c["args"][:2] == ["create", "--graph"])[-2:] != ["--holds", "fx-w,fx-y"] \
                     or "fx-a (the old store)" not in recorded or "Round " not in out:
                 raise ValueError(f"protocol Record of a rule question: its premise through ruling record --waits-on (what waits on fx-a, fx-b the release hands on), settled items stay held:\n{made}\n{out}")
             # The release closes the settled items by the rule record, pre-filled into the answers check.
-            patch_config(items={**board_items, "fx-new1": {"status": "decided", "issue_type": "decision", "title": "Rule record"}})
+            patch_config(items={**board_items, "fx-new1": {"status": "decided", "issue_type": "decision", "title": "Rule record",
+                                                           "metadata": {"answers": json.dumps(["fx-a", "fx-b"])}}})  # as its record wrote them
             calls()
             proto("start", "release", "fx-new1", **rules)
             if "Pre-filled: fx-new1 answers fx-a, fx-b" not in proto("step", stdin={"records": {"fx-new1": "unchanged"}}, **rules).stdout:
@@ -15139,8 +15283,8 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError("a press approval opens no dialog, so nothing is printed")
             calls()
             out = proto("step", stdin={"owners": {"fx-new1": [{"none": {"reason": "covered by the rule"}}]}}, **rules).stdout
-            made = [c["args"] for c in calls() if engine_verb(c) == "release"]
-            if made != [["ruling", "release", "fx-new1", "--closes", "fx-a=fx-new1", "--closes", "fx-b=fx-new1"]] \
+            made = [released_args(c) for c in calls() if engine_verb(c) == "release"]
+            if made != [["ruling", "release", "fx-new1"]] \
                     or "- closed fx-a: answered by released fx-new1" not in out or "- closed fx-b: answered by released fx-new1" not in out \
                     or "run `protocol next`" not in out:
                 raise ValueError(f"the release closes the settled items by the rule record: {made}\n{out}")
@@ -16666,6 +16810,9 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
             by_id = {issue["id"]: issue for issue in self.issues}
             if args[:1] == ["export"]:
                 return subprocess.CompletedProcess(command, 0, "\n".join(json.dumps(issue) for issue in self.issues) + "\n", "")
+            if args[:1] == ["list"] and "--external-ref" in args:  # a rerun's lookup of what a lost reply created
+                tag = args[args.index("--external-ref") + 1]
+                return subprocess.CompletedProcess(command, 0, json.dumps([i for i in self.issues if i.get("external_ref") == tag]), "")
             if args[:1] == ["list"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps([i for i in self.issues if i["status"] != "closed"]), "")
             if args[:1] == ["show"]:
@@ -16731,7 +16878,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         record("r-tdrop", "task", status="closed", metadata={**NC, "outcome": "dropped"}),
         record("r-tdone", "task", status="closed", metadata={**NC, "outcome": "done"}),
         record("r-q", "decision"), record("r-qheld", "decision", assignee="aaaa1111"),
-        record("r-dec", "decision", status="decided", assignee="lead0001"),
+        record("r-dec", "decision", status="decided", assignee="lead0001", description="## Question\nq\n## Alternatives Considered\na\n## Decision\nd\n## Rationale\nr\n## Rule owner\nx\n"),
         record("r-rule", "decision", status="in_force", description="## Question\nq\n## Decision\nd\n## Rule owner\nx\n"),
         record("r-rule2", "decision", status="in_force", description="## Question\nq\n## Decision\nd\n## Rule owner\nx\n"),
         record("r-gate", "gate", await_type="human"),
@@ -16886,6 +17033,17 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         if code != 0 or by_id["r-q"]["status"] != "closed" or by_id["r-dec"].get("assignee") or "r-dec" not in waits_on("r-t"):
             raise ValueError(f"the rerun must close the question and release the ruling: {code} {err.strip()[-300:]!r} {by_id['r-q']['status']} {by_id['r-dec'].get('assignee')}")
 
+    def applied(argv, test, issues, actor):
+        """wrote() on a bd whose writes apply (Applying): a call whose later writes read its earlier ones (a close at the write reads the closes before it)."""
+        def check(case_cell=None):
+            fake = Applying(issues)
+            fake.error, fake.built = None, []
+            board._prefix.clear()
+            code, _, err = run_in(argv, fake, io.StringIO(), io.StringIO(), lambda error: None, actor, "", None, None)[:3]
+            if code != 0 or not test(fake.writes(), fake):
+                raise ValueError(f"must write it: board {argv} as {actor}: {code} {err.strip()[-400:]!r} {fake.writes()}")
+        return check
+
     def no_write_of(argv, text, issues, actor):
         """The call writes nothing that contains `text` (it may be refused or end early)."""
         def check(case_cell=None):
@@ -16991,10 +17149,30 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("parent-child.no-commit", {("move", "any", "no-commit"): wrote(["move", "r-t", "--to", "r-cr"], update_has("--parent", "r-cr", "--unset-metadata", "no_commit"), actor=None),
                                    ("move", "any", "task"): wrote(["move", "r-cr-item", "--to", "r-cr2"], lambda w, f: "no_commit" not in " ".join(sum(w, [])), actor=None)})
     # The ruling verbs' reach cases run (nixes-xuivv): each world holds the edge the verb carries (W: waiter, target, kind; `revises`: a record, the record it revises).
-    revises = lambda *pairs, **changes: W(*((new, old, "tracks") for new, old in pairs), **changes)
-    superseded = lambda old, new: lambda writes, fake: ["supersede", old, "--with", new] in writes
-    by_design = lambda writes: all(w[0] in ("update", "supersede", "batch") for w in writes)  # the status, supersede and edge writes a call makes before it reports a wait it cannot write
+    def sets(*pairs, key="replaces", edges=(), **changes):
+        """The world with each (record, id) in the record's `replaces` (or `key`), as JSON lists (meta.rulings), and `edges` (W's)."""
+        named: dict[str, list[str]] = {}
+        for new, old in pairs:
+            named.setdefault(new, []).append(old)
+        for new, olds in named.items():
+            under = new.replace("-", "_")
+            base = next(issue for issue in WORLD if issue["id"] == new)
+            given = changes.get(under, {})
+            changes[under] = {**given, "metadata": {**(base.get("metadata") or {}), **(given.get("metadata") or {}), key: json.dumps(olds)}}
+        return W(*edges, **changes)
+
+    revises = sets
+    answering = lambda *pairs, **changes: sets(*pairs, key="answers", **changes)
+    superseded = lambda old, new: lambda writes, fake: any(w[:2] == ["close", old] for w in writes) and batch_has(f"dep add {old} {new} supersedes")(writes, fake)
+    by_design = lambda writes: all(w[0] in ("update", "close", "batch", "comments") for w in writes)  # the status, close and edge writes a call makes before it reports a wait it cannot write
     SUPERSEDE, RELEASE = ["ruling", "supersede", "r-rule", "--with", "r-rule2"], ["ruling", "release", "r-dec"]
+    held_new = {"r_rule2": {"assignee": "solo0001"}}  # ruling supersede: the replacement in force is the caller's
+    inputs_dir = Path(tempfile.mkdtemp(dir=tmp_path))
+
+    def inputs(records):
+        path = inputs_dir / f"inputs-{len(list(inputs_dir.iterdir()))}.json"
+        path.write_text(json.dumps({"records": records}), encoding="utf-8")
+        return str(path)
     add("blocks.target", {
         **{("move", "any", kind): refused(["move", "r-t2", "--to", "r-crd"], "deferred", issues=W(("r-t", "r-t2", "blocks")), actor=None) for kind in ("no-commit", "task")},
         ("create", "deps-id"): refused([*CREATE, "--no-commit", "--deps", "r-tdef"], "deferred", actor=None),
@@ -17017,8 +17195,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                           wrote(["undefer", "r-tdef", "r-crd"], update_has("r-tdef", "open"), issues=W(("r-tdef", "r-crd-item", "blocks")), actor=None)),
         ("undefer", "any", "cr"): refused(["undefer", "r-crd"], "r-tdef", issues=W(("r-crd-item", "r-tdef", "blocks")), actor=None),
         ("undefer", "any", "decision"): refused(["undefer", "r-qd"], "r-tdef", issues=W(("r-qd", "r-tdef", "blocks")), actor=None),
-        ("gate create", "any"): None, ("ruling supersede", "any"): refused(["ruling", "supersede", "r-rule", "--with", "r-qd"], "deferred", writes=by_design, actor=solo,
-                                             issues=W(("r-t", "r-rule", "relates-to"))),
+        ("gate create", "any"): None,
     })
     add("blocks.external", {("create", "deps-id"): refused([*CREATE, "--no-commit", "--deps", "waits-on:external:proj:cap"], "external", actor=None),
                             ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, waits_on=[{"on": "external:proj:cap", "for": "x"}])])], "external", actor=None),
@@ -17038,8 +17215,8 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                                               issues=[*world(), record("r-gnew", "gate", await_type="human")], actor=None)),
                           ("ruling revise", "holds"): refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "r-ms"], "milestone", actor=lead),
                           ("ruling release", "any"): refused(RELEASE, "milestone", writes=by_design, actor=lead,
-                                                             issues=W(("r-dec", "r-rule", "tracks"), ("r-ms", "r-rule", "relates-to"))),
-                          ("ruling supersede", "any"): refused(SUPERSEDE, "milestone", writes=by_design, actor=solo, issues=W(("r-ms", "r-rule", "relates-to")))})
+                                                             issues=revises(("r-dec", "r-rule"), edges=(("r-ms", "r-rule", "relates-to"),))),
+                          ("ruling supersede", "any"): refused(SUPERSEDE, "milestone", writes=by_design, actor=solo, issues=W(("r-ms", "r-rule", "relates-to"), **held_new))})
     cycle_world = W(("r-item", "r-cr-item", "blocks"))
 
     def crossing(targets):
@@ -17058,9 +17235,9 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                          ("wait", "other-cr"): refused(["wait", "r-item", "--on", "r-cr-item", "--for", "x"], "cycle", issues=W(("r-cr-item", "r-item", "blocks"))),
                          ("wait", "cr"): refused(["wait", "r-cr", "--on", "r-cr2", "--for", "x"], "cycle", issues=W(("r-cr2", "r-cr", "blocks")), actor=solo),
                          ("gate create", "any"): None, ("ruling release", "any"): refused(RELEASE, "cycle", writes=by_design, actor=lead,
-                                                            issues=W(("r-dec", "r-rule", "tracks"), ("r-dec", "r-rule2", "blocks"), ("r-rule2", "r-t", "blocks"), ("r-t", "r-rule", "relates-to"))),
+                                                            issues=revises(("r-dec", "r-rule"), edges=(("r-dec", "r-rule2", "blocks"), ("r-rule2", "r-t", "blocks"), ("r-t", "r-rule", "relates-to")))),
                          ("ruling supersede", "any"): refused(SUPERSEDE, "cycle", writes=by_design, actor=solo,
-                                                              issues=W(("r-rule2", "r-t2", "blocks"), ("r-t2", "r-t", "blocks"), ("r-t", "r-rule", "relates-to")))})
+                                                              issues=W(("r-rule2", "r-t2", "blocks"), ("r-t2", "r-t", "blocks"), ("r-t", "r-rule", "relates-to"), **held_new))})
     add("blocks.hold", {("create", "holds"): refused([*CREATE, "-t", "decision", "--holds", "r-item"], "r-held", actor=agent),
                         ("wait", "same-cr"): refused(["wait", "r-item", "--on", "r-item2", "--for", "x"], "r-held", actor=agent),
                         # a planner waits and unlinks an item of an unheld request; a deciding session writes a wait whoever holds the request
@@ -17128,30 +17305,27 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                    ("unlink", "any"): refused(["unlink", "r-ruleold", "r-rule"], "rulings", actor=None),
                                    ("ruling record", "replaces"): replaced, ("ruling record", "unratified"): replaced,
                                    ("ruling release", "any"): wrote(RELEASE, superseded("r-rule", "r-dec"), issues=revises(("r-dec", "r-rule")), actor=lead),
-                                   ("ruling supersede", "any"): wrote(SUPERSEDE, superseded("r-rule", "r-rule2"), actor=solo)})
-    add("tracks.ruling-only", {("create", "deps-type"): refused([*CREATE, "-t", "decision", "--holds", "none", "--deps", "tracks:r-rule"], "rulings", actor=None),
-                               ("link", "any"): refused(["link", "r-q", "r-rule", "--type", "tracks"], "rulings", actor=None),
-                               ("unlink", "any"): refused(["unlink", "r-q", "r-rule"], "rulings", issues=W(("r-q", "r-rule", "tracks")), actor=None),
-                               ("ruling record", "replaces"): wrote(["ruling", "record", "r-dec", str(body), "--replaces", "r-rule"], batch_has("dep add r-dec r-rule tracks"), actor=lead),
-                               ("ruling revise", "any"): wrote(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"],
-                                                              graph_has(lambda plan: {"target": "r-rule", "type": "tracks"} in plan["nodes"][0].get("deps", [])), actor=lead)})
-    add("tracks.one-revision", {("ruling record", "replaces"): refused(["ruling", "record", "r-dec", str(body), "--replaces", "r-rule"], "more than one", actor=lead,
-                                                                      issues=revises(("r-rule", "r-rule2"), ("r-dec", "r-q"))),
-                                ("ruling supersede", "any"): refused(SUPERSEDE, "revises", actor=solo, issues=revises(("r-rule", "r-dec"), ("r-rule2", "r-q"))),
-                                })
+                                   ("ruling supersede", "any"): wrote(SUPERSEDE, superseded("r-rule", "r-rule2"), issues=W(**held_new), actor=solo)})
+    # meta.rulings: the sets are written with the ruling rows' compare-and-set, and at a revision's creation.
+    add("meta.rulings", {("ruling record", "replaces"): wrote(["ruling", "record", "r-dec", str(body), "--replaces", "r-rule"], update_has("r-dec", 'replaces=["r-rule"]'), actor=lead),
+                         ("ruling record", "answers"): wrote(["ruling", "record", "r-dec", str(body), "--answers", "r-q"], update_has("r-dec", 'answers=["r-q"]'), actor=lead),
+                         ("ruling revise", "any"): wrote(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"],
+                                                        graph_has(lambda plan: (plan["nodes"][0].get("metadata") or {}).get("replaces") == '["r-rule"]'), actor=lead),
+                         ("ruling release", "any"): wrote([*RELEASE, "--inputs", inputs({"r-dec": {"replaces": ["r-rule"]}})], update_has("r-dec", 'replaces=["r-rule"]'), actor=lead),
+                         ("ruling supersede", "any"): wrote(SUPERSEDE, update_has("r-rule2", 'replaces=["r-rule"]'), issues=W(**held_new), actor=solo)})
     rule_held = W(r_rule={"assignee": planner})
     add("supersedes.who", {("ruling record", "replaces"): refused(["ruling", "record", "r-qheld", str(body), "--unratified", "--replaces", "r-rule"], "deciding", actor=agent),
                            ("ruling record", "unratified"): refused(["ruling", "record", "r-qheld", str(body), "--unratified", "--replaces", "r-rule"], "deciding", actor=agent),
-                           ("ruling supersede", "any"): refused(["ruling", "supersede", "r-rule", "--with", "r-rule2"], "deciding", actor=agent),
+                           ("ruling supersede", "any"): refused(["ruling", "supersede", "r-rule", "--with", "r-rule2"], "deciding", issues=W(r_rule2={"assignee": agent}), actor=agent),
                            ("ruling release", "any"): refused(["ruling", "release", "r-rule2"], "deciding", issues=revises(("r-rule2", "r-rule")), actor=agent)})
     add("supersedes.hold", {("ruling record", "replaces"): refused(["ruling", "record", "r-dec", str(body), "--unratified", "--replaces", "r-rule"], "plan0001", issues=rule_held, actor=lead),
                             ("ruling record", "unratified"): refused(["ruling", "record", "r-dec", str(body), "--unratified", "--replaces", "r-rule"], "plan0001", issues=rule_held, actor=lead),
                             ("ruling release", "any"): refused(RELEASE, "plan0001", issues=revises(("r-dec", "r-rule"), r_rule={"assignee": planner}), actor=lead),
-                            ("ruling supersede", "any"): refused(["ruling", "supersede", "r-rule", "--with", "r-rule2"], "plan0001", issues=rule_held, actor=solo)})
+                            ("ruling supersede", "any"): refused(["ruling", "supersede", "r-rule", "--with", "r-rule2"], "plan0001", issues=W(r_rule={"assignee": planner}, **held_new), actor=solo)})
     add("supersedes.row", {("reopen", "any", kind): refused(["reopen", "r-ruleold"], "superseded", actor=None) if kind == "decision" else None for kind in ("task", "decision", "gate", "milestone")})
     add("supersedes.row", {("ruling record", "replaces"): replaced, ("ruling record", "unratified"): replaced,
                            ("ruling release", "any"): wrote(RELEASE, superseded("r-rule", "r-dec"), issues=revises(("r-dec", "r-rule")), actor=lead),
-                           ("ruling supersede", "any"): wrote(SUPERSEDE, superseded("r-rule", "r-rule2"), actor=solo)})
+                           ("ruling supersede", "any"): wrote(SUPERSEDE, superseded("r-rule", "r-rule2"), issues=W(**held_new), actor=solo)})
     passed = {"r_cr": {"status": "passed"}, "r_cr_item": {"status": "closed", "metadata": {"outcome": "done"}}}
     land_world = W(**passed)
     land_git = ((board, "cr_base", lambda *a: ("main", None)), (board, "cr_info", lambda *a: {"tip": "t1", "baseTip": "b1", "state": "current", "main": None}),
@@ -17321,11 +17495,13 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     # The verbs' own preconditions (nixes-h1igl sweep) and the cells it split from status.row.
     add("status.release-holds", {
         ("ruling record", "unratified"): every(refused(["ruling", "record", "r-dec", str(body), "--unratified"], "waits on r-t", issues=W(("r-dec", "r-t", "blocks")), actor=lead),
-                                               refused(["ruling", "record", "r-dec", str(body), "--unratified"], "revises it", issues=W(("r-q", "r-dec", "tracks")), actor=lead)),
+                                               refused(["ruling", "record", "r-dec", str(body), "--unratified"], "replaces it", issues=revises(("r-q", "r-dec")), actor=lead)),
         ("ruling release", "any"): every(refused(["ruling", "release", "r-dec"], "waits on r-q", issues=W(("r-dec", "r-q", "blocks")), actor=lead),
-                                         refused(["ruling", "release", "r-dec"], "revises it", issues=W(("r-q", "r-dec", "tracks")), actor=lead))})
+                                         refused(["ruling", "release", "r-dec"], "replaces it", issues=revises(("r-q", "r-dec")), actor=lead))})
     RECORD = ["ruling", "record", "r-dec", str(body)]  # nixes-ymay1: the record's premises and the questions it answers, in the one call
-    add("status.release", {("ruling release", "any"): refused(["ruling", "release", "r-dec", "--closes", "r-qheld=r-dec"], "hand it off", actor=lead),
+    add("status.release", {("ruling release", "any"): every(refused(RELEASE, "hand it off", issues=answering(("r-dec", "r-qheld")), actor=lead),
+                                                            # rule 5: a question closed otherwise (a drop) answers nothing
+                                                            refused(RELEASE, "something other than this release", issues=answering(("r-dec", "r-q2x")), actor=lead)),
                            ("ruling record", "answers"): refused([*RECORD, "--unratified", "--answers", "r-qheld"], "hand it off", actor=lead)})
     add("blocks.writers", {("ruling record", "waits-on"): wrote([*RECORD, "--unratified", "--waits-on", "r-rule"], batch_has("dep add r-dec r-rule blocks"), actor=lead),
                            ("ruling record", "answers"): wrote([*RECORD, "--unratified", "--answers", "r-q"], batch_has("dep add r-t r-dec blocks"),
@@ -17336,11 +17512,28 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                          ("ruling record", "answers"): refused([*RECORD, "--unratified", "--answers", "r-q"], "cycle", actor=lead,
                                                                issues=W(("r-t", "r-q", "blocks"), ("r-dec", "r-rule", "blocks"), ("r-rule", "r-t", "blocks")))})
     add("blocks.pair", {("ruling record", "waits-on"): wrote([*RECORD, "--waits-on", "r-q"], batch_has("dep remove r-dec r-q"), issues=W(("r-dec", "r-q", "relates-to")), actor=lead)})
-    add("status.release-closes", {("ruling release", "any"): refused(["ruling", "release", "r-dec", "--closes", "r-q=r-dec"], "neither releases", issues=W(("r-q", "r-t", "blocks")), actor=lead)})
+    add("status.release-closes", {("ruling release", "any"): refused(RELEASE, "neither releases", issues=answering(("r-dec", "r-q"), edges=(("r-q", "r-t", "blocks"),)), actor=lead)})
     add("status.release-holds", {("ruling record", "waits-on"): refused([*RECORD, "--unratified", "--waits-on", "r-q"], "r-q", actor=lead)})
-    add("tracks.one-per-release", {("ruling release", "any"): refused(["ruling", "release", "r-dec", "r-rule2"], "replaced by both", actor=lead,
-                                                                      issues=revises(("r-dec", "r-rule"), ("r-rule2", "r-rule")))})
-    add("tracks.revisable", {("ruling revise", "any"): refused(["ruling", "revise", "r-q", "--title", "t", "--body-file", str(body), "--holds", "none"], "not yet a ruling", actor=lead),
+    # Rule 1: one live replacer per record; through Go's inputs a set conflict, refused before any write.
+    add("replaces.one-replacer", {("ruling record", "replaces"): refused(["ruling", "record", "r-dec", str(body), "--replaces", "r-rule"], "already replaced by r-q", issues=revises(("r-q", "r-rule")), actor=lead),
+                                  ("ruling revise", "any"): refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"], "already replaced by r-q",
+                                                                   issues=revises(("r-q", "r-rule")), actor=lead),
+                                  ("ruling release", "any"): refused([*RELEASE, "--inputs", inputs({"r-dec": {"replaces": ["r-rule"]}})], "replaced by", issues=revises(("r-q", "r-rule")), actor=lead),
+                                  ("ruling supersede", "any"): refused(SUPERSEDE, "already replaced by r-q", issues=revises(("r-q", "r-rule"), **held_new), actor=solo)})
+    # Rule 2: a question closes once, by every live record answering it, in one release.
+    add("answers.one-release", {("ruling release", "any"): refused(RELEASE, "release them together", actor=lead,
+                                                                  issues=[*answering(("r-dec", "r-q")), record("r-dec2", "decision", status="decided", metadata={"answers": '["r-q"]'})])})
+    # Go's inputs carry the go's stamp: a record edited since is refused (the engine asks for the go again).
+    add("status.release-inputs", {("ruling release", "any"): refused([*RELEASE, "--inputs", inputs({"r-dec": {"approved": {"text": "0" * 64, "replaces": [], "answers": []}}})],
+                                                                     "changed after the go", actor=lead)})
+    add("status.row", {("ruling supersede", "any"): refused(SUPERSEDE, None, actor=solo)})  # the replacement must be the caller's
+    add("status.release-done", {("claim", "any"): refused(["claim", "r-rule"], "release is not done", issues=revises(("r-rule", "r-dec")), actor=planner),
+                                ("take", "any"): refused(["take", "r-rule"], "release is not done", issues=revises(("r-rule", "r-dec")), actor=agent),
+                                ("close", "one-id"): refused(["close", "r-rule", "--reason", "planned into the store change request", "--outcome", "planned"], "release is not done",
+                                                             issues=revises(("r-rule", "r-dec")), actor=None)})
+    add("replaces.revisable", {("ruling revise", "any"): refused(["ruling", "revise", "r-q", "--title", "t", "--body-file", str(body), "--holds", "none"], "not yet a ruling", actor=lead),
+                               ("ruling release", "any"): refused(RELEASE, "closed dropped", issues=revises(("r-dec", "r-q2x")), actor=lead),
+                               ("ruling supersede", "any"): refused(["ruling", "supersede", "r-q", "--with", "r-rule2"], "not decided or released", issues=W(**held_new), actor=solo),
                              ("ruling record", "replaces"): every(refused(["ruling", "record", "r-dec", str(body), "--replaces", "r-q"], "not decided or released", actor=lead),
                                                                   # a dropped decision is no ruling, though its text has every section
                                                                   refused(["ruling", "record", "r-dec", str(body), "--replaces", "r-q2x"], "closed dropped, not a planned ruling",
@@ -17617,15 +17810,15 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                 "undefer refuses a wait on a deferred question": refused(["undefer", "r-tdef"], "r-qd", cell="blocks.target", actor=None, issues=W(("r-tdef", "r-qd", "blocks"))),
                 # nixes-ymay1 on the attended path: what waits on an answered question waits on the ruling when the question closes (nixes-3eqxa P4)
                 "release hands the waiters of a question it closes to the ruling": wrote(
-                    ["ruling", "release", "r-dec", "--closes", "r-q=r-dec"], lambda w, f: any(x[0][:1] == ["batch"] and "dep add r-t r-dec" in (x[1] or "") for x in f.calls), issues=W(("r-t", "r-q", "blocks")), actor=lead),
-                "R3 release closes a question that waits on another it closes, past the ruling just carried to it": wrote(
-                    ["ruling", "release", "r-dec", "--closes", "r-q=r-dec", "--closes", "r-q2=r-dec"], lambda w, f: [x for x in w if x[0] == "close" and x[1] == "r-q2"] and "--force" in [x for x in w if x[0] == "close" and x[1] == "r-q2"][0],
-                    issues=[*W(), record("r-q2", "decision", waits=["r-q"])], actor=lead),
+                    RELEASE, lambda w, f: any(x[0][:1] == ["batch"] and "dep add r-t r-dec" in (x[1] or "") for x in f.calls), issues=answering(("r-dec", "r-q"), edges=(("r-t", "r-q", "blocks"),)), actor=lead),
+                "R3 release closes a question that waits on another it closes, past the ruling just carried to it": applied(
+                    RELEASE, lambda w, f: [x for x in w if x[0] == "close" and x[1] == "r-q2"] and "--force" in [x for x in w if x[0] == "close" and x[1] == "r-q2"][0],
+                    issues=[*answering(("r-dec", "r-q"), ("r-dec", "r-q2")), record("r-q2", "decision", waits=["r-q"])], actor=lead),
                 "N2 a stopped record reruns to the end": lambda case_cell=None: record_rerun_after_stop(),
                 "R1 record stops before superseding when a replaced record's waiter cannot be moved": lambda case_cell=None: record_stops_on_failed_transfer(),
                 "P4 release leaves a question it cannot close, and its waiters, alone": no_write_of(
-                    ["ruling", "release", "r-dec", "--closes", "r-q2=r-dec"], "dep add r-t r-dec",
-                    [*W(("r-t", "r-q2", "blocks")), record("r-q2", "decision", waits=["r-q"])], lead),
+                    RELEASE, "dep add r-t r-dec",
+                    [*answering(("r-dec", "r-q2"), edges=(("r-t", "r-q2", "blocks"),)), record("r-q2", "decision", waits=["r-q"])], lead),
                 # P3: the premise and the carried wait are one edge check (R waits on P, which waits on the question R answers: a cycle)
                 "P3 record refuses a premise that waits on the question it answers": refused(
                     ["ruling", "record", "r-dec", str(body), "--unratified", "--waits-on", "r-rule", "--answers", "r-q"], "cycle", cell="blocks.cycle", actor=lead, issues=W(("r-rule", "r-q", "blocks"))),
@@ -17634,7 +17827,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                 # P7: a ruling released with the premise it waits on, named after it
                 "P7 release writes a premise before its record whatever the argument order": wrote(
                     ["ruling", "release", "r-a", "r-dec"], lambda w, f: [x[1] for x in w if x[0] == "update" and "in_force" in x] == ["r-dec", "r-a"],
-                    issues=[*W(), record("r-a", "decision", status="decided", assignee="lead0001", waits=["r-dec"])], actor=lead),
+                    issues=[*W(), record("r-a", "decision", status="decided", assignee="lead0001", waits=["r-dec"], description=body.read_text(encoding="utf-8"))], actor=lead),
                 # P9: no order of writes keeps the board clean (two deferred records waiting on each other)
                 "P9 undefer refuses before the first write when no order is safe": refused(
                     ["undefer", "r-tdef", "r-tdef2"], "no order", actor=None,

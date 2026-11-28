@@ -780,7 +780,7 @@ def log_text(event: dict) -> str | None:
     return {
         'start': 'release started' if e.get('protocol') == 'release' else 'round started',
         'rechecked': f"re-check: {e.get('unchanged')} unchanged" + (f", {ids('changed')} changed" if e.get('changed') else ''),
-        'record-dropped': f"dropped {e.get('record')}: {(e.get('reason') or '')[:80]}",
+        'record-dropped': f"dropped {e.get('record')}: {(e.get('reason') or '')[:80]}", 'record-replaced': f"replaced {e.get('record')}: its replacement in the set supersedes it",
         'record-revised': f"revised {e.get('record')}: {(e.get('reason') or '')[:80]}",
         'release-stopped': f"stopped: {(e.get('reason') or '')[:90]}",
         'board-checked': f"board check: {plural(e.get('supersedes') or 0, 'supersede')}, {plural(len(e.get('closes') or []), 'answered question')}",
@@ -792,7 +792,7 @@ def log_text(event: dict) -> str | None:
         'board-release': f"board ruling release {ids('records')}" + (f" closing {ids('closes')}" if e.get('closes') else '') + (f": exit {e.get('exit')}" if e.get('exit') else '')
         if e.get('exit') or e.get('closes') else None,
         'replaces-recorded': f"recorded {e.get('record')} again: replaces {ids('replaces')}",
-        'superseded': f"superseded {e.get('old')} by {e.get('new')}", 'release-done': f"released {ids('records')}", 'selected': f"selected {ids('selected')}", 'staged': f"staged {ids('questions')}",
+        'superseded': f"superseded {e.get('old')} by {e.get('new')}", 'go-lapsed': 'go lapsed: a record changed after it', 'release-done': f"released {ids('records')}", 'selected': f"selected {ids('selected')}", 'staged': f"staged {ids('questions')}",
         'related': f"{e.get('question')}: {len(e.get('hits') or [])} related items",
         'pass': f"{pass_label(e)}: {pass_words(e)}{summary}", 'classified': classified_words(e),
         'asked': f"asked {ids('questions')}", 'answered': f"answered {ids('questions')} ({e.get('origin')})" + (f"; typed {ids('typed')}" if e.get('typed') else ''),
@@ -1046,13 +1046,13 @@ def release_closed_stopped(round_id: str, reason: str, ids: list[str], board: st
 
 def release_closed(r: dict, board: str) -> str:
     dropped = [rec for rec in r['set'] if rec['state'] == 'dropped']
-    outcome = r.get('outcome') or {'closed': [], 'open': []}
+    outcome = r.get('outcome') or {'closed': [], 'open': [], 'by': {}, 'superseded': []}
     return '\n'.join([
         f"Release {r['id']} closed.",
         *(f"- released {rec['id']}: {rec['title']}" + (f" (revised: {rec['change']})" if rec.get('change') else '')
           for rec in r['set'] if rec['state'] == 'released'),
-        *(f"- superseded {pair['old']} by {pair['new']}" for pair in r['superseded'] if pair.get('done')),  # the board's writes, not the report's rows
-        *(f"- closed {q}: answered by released {', '.join((outcome.get('by') or r['closes'])[q])}" for q in outcome['closed']),
+        *(f"- superseded {pair['old']} by {pair['new']}" for pair in outcome.get('superseded') or []),  # the board's edges, not the report's rows
+        *(f"- closed {q}: answered by released {', '.join(outcome['by'][q])}" for q in outcome['closed']),
         *(f"- dropped {rec['id']} ({rec['reason']}): it stays decided and held for a round" for rec in dropped),
         *(f"- own ruling ({x['record']}): {x['ruling']}" for x in r['rulings'] or []),
         board,
@@ -1134,12 +1134,20 @@ def not_closed(rid: str, items: list[str]) -> str:
             'record it changes at Re-check (relate) or replace it (supersedes).')
 
 
+def go_again(edited: list[str]) -> str:
+    return 'The go no longer covers the set: ' + '; '.join(edited) + '. Give the go again once the records are as you approve them.'
+
+
+def staged_row(rid: str, path: str) -> str:
+    return f'{rid}: read its corrected text from {path}: Board check staged it for the release, which writes it; the board still holds the older text.'
+
+
 WHOLE_SUPERSEDE = 'a ruling is superseded whole (a change to one rule restates the ruling in the new record)'
 
-BOARD_CHECK_NAMES = ('Name the supersedes and the answered questions: the engine records each new record again with `--replaces` (its '
-                     'revision links), its release supersedes those records, and the release closes those questions '
-                     '("Answered by released <record>"); every other action is yours. A ruling the check changes '
-                     f'goes under `changed` with its reach and, when contained, what it {TOUCHES_HINT}')
+BOARD_CHECK_NAMES = ('Name the supersedes and the answered questions: Board check writes nothing; with the go they become the release\'s '
+                     'inputs, which add them to each record\'s `replaces` and `answers`, so the release supersedes those records and closes those '
+                     'questions ("Answered by released <record>"); every other action is yours. A ruling the check changes '
+                     f'goes under `changed` with its reach and, when contained, what it {TOUCHES_HINT} (a corrected text is staged for the release too)')
 
 
 def board_check_example(first: str, names) -> dict:
