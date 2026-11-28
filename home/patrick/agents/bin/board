@@ -886,8 +886,7 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
     'one-replacer': ('replaces.one-replacer', lambda issue, board, reason, outcome, together, who: board and '; '.join(
         f"{old}: already replaced by {', '.join(rivals)}, a live record; reopened, {issue['id']} would be a second replacer: file the draft "
         f"again, or drop {old} from {', '.join(rivals)} first" for old in ruling_ids(issue, REPLACES)
-        if (rivals := list(dict.fromkeys([*board.replacer(old), *(one for one in sorted(together) if one != issue['id'] and one in board.by_id
-                                                                 and old in ruling_ids(board.by_id[one], REPLACES))]))))),
+        if (rivals := board.replacer(old)))),
     'not-superseded': ('supersedes.row', lambda issue, board, reason, outcome, together, who: f'it is superseded by {", ".join(found)}: record a revision to put it back in force (agents board ruling revise {issue["id"]})' if board and (found := superseding(board, issue['id'])) else None),
     'release-done': ('status.release-done', lambda issue, board, reason, outcome, together, who: board and issue['status'] == 'in_force' and (left := board.release_left(issue['id'])) and
                      f"its release is not done ({', '.join(write['id'] for write in left)} left): finish it first: agents board ruling release {issue['id']}"),
@@ -8256,11 +8255,17 @@ def reopen_command(board: Board, args) -> int:
     crs = [item_id for item_id in args.ids if board.by_id[item_id].get('issue_type') == CR_TYPE]
     if crs:
         raise bad_input(f"{', '.join(crs)} is a change request: closed means landed or rejected; a change that still has to land is a new change request (agents board create)")
-    together = frozenset(args.ids)
-    for item_id in args.ids:  # every id's whole reopen first, the others of the call reopened with it: a refused one leaves the others closed too
-        move(board.by_id[item_id], 'reopen', board=board, together=together, write=False)
+    named: dict[str, list[str]] = {}
+    for item_id in dict.fromkeys(args.ids):
+        for old in ruling_ids(board.by_id[item_id], REPLACES) if board.by_id[item_id].get('issue_type') == 'decision' else ():
+            named.setdefault(old, []).append(item_id)
+    if twice := {old: ids for old, ids in named.items() if len(ids) > 1}:  # rule 1 across the call, before any write (each id's guard sees one)
+        raise refuse('replaces.one-replacer', '; '.join(f"{old}: replaced by {' and '.join(ids)}; reopened together, it would have two replacers: "
+                                                        'reopen one of them' for old, ids in twice.items()))
+    for item_id in args.ids:  # every id's whole reopen first: a refused one leaves the others closed too
+        move(board.by_id[item_id], 'reopen', board=board, write=False)
     for item_id in args.ids:
-        move(board.by_id[item_id], 'reopen', board=board, together=together)
+        move(board.by_id[item_id], 'reopen', board=board)
         print(f'{item_id}: reopened')
     return 0
 

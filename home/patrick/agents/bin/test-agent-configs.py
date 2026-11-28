@@ -10791,23 +10791,18 @@ def test_board_model(root: Path) -> None:
         if converter.decision_outcome(rows["old"]) != "planned" or steps or len(left) != 1 or isinstance(left[0], converter.Blocks) \
                 or "dep add old new relates-to" not in left[0]:
             raise ValueError(f"an unmarked supersedes on a planned ruling stays whole, outcome planned, listed with its relink: {steps} {left}")
-        # An older engine's session state: its settles join a decided record's answers (the open questions only), and an open release of
-        # its form blocks --mark until abandoned (nixes-bdvj9, nixes-cugoi).
+        # An older engine's session state: its settles join a decided record's answers, the open questions only (nixes-bdvj9).
         states = Path(tempfile.mkdtemp())
-        for session, state in (("s-old", {"settles": {"d1": ["q1", "q2"], "d2": ["q3"]}, "round": {"protocol": "release", "id": "r4", "step": "approval", "repo": "/here"}}),
-                               ("s-away", {"round": {"protocol": "release", "id": "r5", "step": "approval", "repo": "/elsewhere"}}),  # another board's: not this mark's
-                               ("s-new", {"settles": {}, "round": {"protocol": "release", "id": "r9", "step": "go", "staged": {}, "repo": "/here"}})):
+        for session, state in (("s-old", {"settles": {"d1": ["q1", "q2"], "d2": ["q3"]}}), ("s-new", {"round": None})):
             (states / f"{session}.protocol").mkdir()
             (states / f"{session}.protocol" / "state.json").write_text(json.dumps(state), encoding="utf-8")
-        with patch.dict(os.environ, {"AGENT_SESSION_STATE_DIR": str(states)}), \
-                patch.object(converter.BOARD_MODULE, "beads_dir", lambda start=None: Path("/elsewhere/.beads") if str(start) == "/elsewhere" else Path("/here/.beads")):
+        with patch.dict(os.environ, {"AGENT_SESSION_STATE_DIR": str(states)}):
             left = []
             settled = converter.legacy_settles(deck, left)
-            converter.old_releases(deck, left)
         if [what for what, _ in settled] != ["d1: the questions its session state settles (q1) join its answers"] \
                 or settled[0][1].flags != ("--set-metadata", 'answers=["q0", "q1"]') \
-                or len(left) != 1 or not isinstance(left[0], converter.Blocks) or "protocol --session s-old abandon" not in left[0]:
-            raise ValueError(f"legacy settles join a decided record's answers; an old open release blocks the mark: {settled} {left}")
+                or left:
+            raise ValueError(f"legacy settles join a decided record's answers: {settled} {left}")
     # The marker is the model version bin/board owns; a converter older than the board's marker refuses and writes nothing.
     if converter.MODEL != board.MODEL or converter.MODEL_KEY != board.MODEL_KEY:
         raise ValueError("convert-stored-forms.py must take MODEL and MODEL_KEY from bin/board")
@@ -11343,7 +11338,7 @@ def test_protocol(root: Path, part: str) -> None:
         if part == "rounds-a":
             # No open round (R-B3): the null shape, `pending` null, exit 0.
             empty = shown()
-            if empty != {"version": 1, "session": "0000-lead0001", "protocol": None, "round": None, "title": None, "summary": None, "subject": None,
+            if empty != {"version": 2, "session": "0000-lead0001", "protocol": None, "round": None, "title": None, "summary": None, "subject": None,
                          "step": None, "check": None,
                          "pending": None, "questions": [], "retired": [], "batch": None, "counts": None, "progress": None, "log": [],
                          "records": [], "stopped": None, "next": None} \
@@ -11422,84 +11417,6 @@ def test_protocol(root: Path, part: str) -> None:
             if 'agents board return <cr> "<records>"' not in accept or "agents board wait <item> --on <record>" in accept \
                     or "create or reopen" in accept or "Decision records hold work items" in accept:
                 raise ValueError("Accept must rely on round holds and return a design CR directly")
-            # A stored pre-sequence pass migrates at the console's read entry points and keeps one stamp until reported.
-            migration_session = "0000-cdx00001"
-            migration_dir = state / f"{migration_session}.protocol"
-            migration_cwd = repo  # a separate no-board record folder keeps the lead session's r1 scenarios stable
-            out = proto("start", "round", "--no-board", stdin={"points": ["Legacy pass?"]}, session=migration_session, cwd=migration_cwd).stdout
-            point = re.search(r"(pt\d+) \[pasted\]", out).group(1)
-            proto("step", stdin={"classes": {point: "user"}}, session=migration_session, cwd=migration_cwd)
-            proto("step", stdin={"select": [point]}, session=migration_session, cwd=migration_cwd)
-            proto("step", stdin={**ROUND_INFO, "questions": [question("Legacy pass?", **{"for": point})]}, session=migration_session, cwd=migration_cwd)
-            before_migration = shown(session=migration_session, cwd=migration_cwd)
-            legacy_id = before_migration["pending"]["id"]
-            qid = before_migration["questions"][0]["id"]
-            def old_check(document):
-                check = document["round"]["check"]
-                check.update(pathNow=False, optionsNow=True, refineNow=["goal", "bloat"], pathScoped=False,
-                             optionsScoped=False, refineScoped=False, focusing=False)
-                document["round"]["rescope"] = {"ids": [qid], "path": False, "options": True, "refine": ["goal", "bloat"]}
-                document["round"]["pending"] = {"id": legacy_id, "command": "ground", "args": "assumptions"}
-            migration_state = migration_dir / "state.json"
-            migration_document = json.loads(migration_state.read_text(encoding="utf-8"))
-            migration_document["round"]["questions"][0]["explored"] = [
-                {"idea": "unbounded cache", "verdict": "dropped", "why": "memory cap"},
-                {"idea": "keep the cache", "verdict": "kept", "why": "already an option"}]
-            old_check(migration_document)
-            migration_state.write_text(json.dumps(migration_document), encoding="utf-8")
-            pending = json.loads(proto("pending", session=migration_session, cwd=migration_cwd).stdout)
-            scope = json.loads(proto("scope", "--origin", "plugin", stdin={"command": "step-back", "pending": pending["id"]}, session=migration_session, cwd=migration_cwd).stdout)
-            pending_again = json.loads(proto("pending", session=migration_session, cwd=migration_cwd).stdout)
-            if pending != pending_again or pending["id"] == legacy_id or pending["command"] != "step-back" or pending["args"] != f"on {qid}" \
-                    or scope["covers"] != [qid] or f"{qid}" not in scope["text"]:
-                raise ValueError(f"legacy pass reads must project one stable focused step-back: {pending} {scope}")
-            after_scope = json.loads(migration_state.read_text(encoding="utf-8"))
-            if after_scope["round"]["pending"]["id"] != legacy_id or "pathNow" not in after_scope["round"]["check"] \
-                    or "format:pass" not in after_scope.get("told", []):
-                raise ValueError(f"scope persists its told format without saving an unrelated legacy migration: {after_scope}")
-            proto("pass", "--origin", "plugin", stdin={"command": "step-back", "args": f"on {qid}", "pending": pending["id"]}, session=migration_session, cwd=migration_cwd)
-            proto("step", stdin={"pass": "step-back", "updates": [], "checked": {qid: "rechecked the question"}}, session=migration_session, cwd=migration_cwd)
-            migrated = shown(session=migration_session, cwd=migration_cwd)
-            saved = json.loads(migration_state.read_text(encoding="utf-8"))["round"]
-            if migrated["pending"]["command"] != "challenge-rulings" \
-                    or any(key in saved["check"] for key in ("pathNow", "optionsNow", "refineNow", "focusing")) \
-                    or "rescope" in saved \
-                    or saved["questions"][0].get("explored") is not None \
-                    or saved["questions"][0].get("dropped") != [{"idea": "unbounded cache", "why": "memory cap"}]:
-                raise ValueError(f"a reported legacy pass must settle into the clean step-back sequence: {migrated}; saved check={saved['check']}; rescope={'rescope' in saved}")
-            legacy_id = "legacy-without-rescope"
-            migration_document = json.loads(migration_state.read_text(encoding="utf-8"))
-            migration_document["round"]["check"].update(pathNow=True, optionsNow=False, refineNow=[],
-                                                         pathScoped=False, optionsScoped=False, refineScoped=False, focusing=False)
-            migration_document["round"].pop("rescope", None)
-            migration_document["round"]["pending"] = {"id": legacy_id, "command": "step-back", "args": "goal"}
-            migration_state.write_text(json.dumps(migration_document), encoding="utf-8")
-            pending = json.loads(proto("pending", session=migration_session, cwd=migration_cwd).stdout)
-            scope = json.loads(proto("scope", "--origin", "plugin", stdin={"command": "step-back", "pending": pending["id"]},
-                                     session=migration_session, cwd=migration_cwd).stdout)
-            if pending["id"] == legacy_id or pending != json.loads(proto("pending", session=migration_session, cwd=migration_cwd).stdout) \
-                    or scope["covers"] != [qid] or "Use this scope" not in scope["text"]:
-                raise ValueError(f"a legacy pass without a rescope migrates to one stable full step-back: {pending} {scope}")
-            challenge_document = json.loads(migration_state.read_text(encoding="utf-8"))
-            old_check(challenge_document)
-            challenge_id = "legacy-challenge-rulings"
-            challenge_document["round"]["pending"] = {"id": challenge_id, "command": "challenge-rulings", "args": f"{qid} and my rulings on them"}
-            migration_state.write_text(json.dumps(challenge_document), encoding="utf-8")
-            challenge_before = json.loads(migration_state.read_text(encoding="utf-8"))
-            challenge_pending = json.loads(proto("pending", session=migration_session, cwd=migration_cwd).stdout)
-            challenge_after = json.loads(migration_state.read_text(encoding="utf-8"))
-            if challenge_pending != {"id": challenge_id, "command": "challenge-rulings", "args": f"{qid} and my rulings on them"} \
-                    or challenge_after != challenge_before:
-                raise ValueError(f"a pending legacy challenge is left intact by step-back migration: {challenge_pending}")
-            proto("pass", "--origin", "plugin", stdin={"command": "challenge-rulings", "args": challenge_pending["args"], "pending": challenge_id},
-                  session=migration_session, cwd=migration_cwd)
-            proto("step", stdin={"pass": "challenge-rulings", "updates": [], "checked": {qid: "challenged the question"}},
-                  session=migration_session, cwd=migration_cwd)
-            after_challenge = shown(session=migration_session, cwd=migration_cwd)
-            if after_challenge["pending"] is not None or after_challenge["step"] != "ask" \
-                    or [item["question"] for item in (after_challenge["batch"] or {}).get("questions", [])] != ["Legacy pass?"]:
-                raise ValueError(f"reporting the legacy challenge advances the question to Ask: {after_challenge}")
-            proto("abandon", session=migration_session, cwd=migration_cwd)
 
             # r22-q158: a view or count the board's health JSON lacks is named, not read as no items or a zero count.
             for key, omitted, needle in (("omitItems", "toAccept", "no items view `toAccept`"),
@@ -14181,7 +14098,7 @@ def test_protocol(root: Path, part: str) -> None:
             for name, step in (("0000-stale001", "closed"), ("0000-stale002", "check")):
                 folder = state / f"{name}.protocol"
                 folder.mkdir()
-                (folder / "state.json").write_text(json.dumps({"version": 1, "round": {"step": step}}), encoding="utf-8")
+                (folder / "state.json").write_text(json.dumps({"version": 2, "round": {"step": step}}), encoding="utf-8")
                 for path in (folder / "state.json", folder):
                     os.utime(path, (old, old))
             proto("start", "round", "--no-board", stdin={"points": ["Prune?"]})
@@ -14194,13 +14111,32 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError("protocol must resolve a registered Claude session from the environment")
             refused("show", "--json", session=None, needle="no session")
             refused("show", "--json", session=None, env={"CLAUDE_CODE_SESSION_ID": "0000-unreg001"}, needle="no registered session")
-            # A state of another version is refused, never rewritten.
+            # A newer state is refused, never rewritten; an older one is read as current while nothing is open in it, and its open
+            # round takes only abandon, which writes the current version (r62-q151).
             stale = state / "0000-lead0001.protocol" / "state.json"
             stale.write_text(json.dumps({"version": 99}), encoding="utf-8")
             refused("show", "--json", needle="version 99")
             refused("start", "round", needle="version 99")
             if json.loads(stale.read_text(encoding="utf-8")) != {"version": 99}:
                 raise ValueError("protocol rewrote a state of another version")
+            old_round = {"items": [], "points": [], "classes": {}, "selected": [], "questions": [], "check": {}, "pending": None, "observed": {},
+                         "batch": None, "batchSeq": 0, "messages": [], "id": "r7", "protocol": "release", "step": "approval", "scope": "release",
+                         "title": None, "summary": None, "checks": {}, "supersedes": [], "closes": {}, "rulings": [], "conditional": None,
+                         "approval": {"records": []}, "owners": {}, "done": [], "retry": False, "stopped": None, "outcome": None,
+                         "scoped": {"done": []}, "repo": None, "set": []}  # main's new_release (f89f1971), paused at its Approval
+            stale.write_text(json.dumps({"version": 1, "seq": {}, "round": old_round, "answers": {}, "counts": None, "settles": {"x": ["q1"]}}), encoding="utf-8")
+            for verb in (("show", "--json"), ("status", "--line"), ("step",)):
+                refused(*verb, stdin={} if verb == ("step",) else None, needle="run `protocol abandon` first")
+            if json.loads(stale.read_text(encoding="utf-8"))["version"] != 1:
+                raise ValueError("a refused call rewrote an older state")
+            proto("abandon")
+            saved = json.loads(stale.read_text(encoding="utf-8"))
+            if saved["version"] != 2 or saved["round"]["step"] != "closed" or saved.get("settles") != {"x": ["q1"]}:
+                raise ValueError(f"abandon must close an older open round and write the current version, keeping other keys: {saved}")
+            saved["version"] = 1
+            stale.write_text(json.dumps(saved), encoding="utf-8")
+            if shown()["version"] != 2 or json.loads(stale.read_text(encoding="utf-8"))["version"] != 1:
+                raise ValueError("an older state with no open round reads as current, and a read saves nothing")
 
             # E: the real board path: bin/board with a fake bd (the board fixture) gives Collect its items and Related its hits.
             real = tmp / "real"
@@ -17931,7 +17867,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                 "malformed --inputs are bad input before any write": lambda case_cell=None: malformed_inputs(),
                 # two dropped drafts naming one record, reopened in one call: refused before the first reopen (nixes-mnnfk)
                 "reopen of two drafts replacing one record refuses before any write": refused(
-                    ["reopen", "r-q2x", "r-q4x"], "would be a second replacer", cell="replaces.one-replacer", actor=None,
+                    ["reopen", "r-q2x", "r-q4x"], "two replacers", cell="replaces.one-replacer", actor=None,
                     issues=[*revises(("r-q2x", "r-rule")), record("r-q4x", "decision", status="closed", metadata={"outcome": "dropped", "replaces": '["r-rule"]'})]),
                 "P4 release refuses a question it cannot close, before any write (its waiters stay)": refused(
                     RELEASE, "r-q2", cell="status.release-closes", actor=lead,

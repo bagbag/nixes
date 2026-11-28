@@ -632,7 +632,7 @@ describe('counts', () => {
   })
 
   test('the engine counts parse as ready/waiting; a bare number reads as all ready', () => {
-    const round = parseRound({ version: 1, counts: { questions: { ready: 2, held: 4, waiting: 1 }, toPlan: 5 } })
+    const round = parseRound({ version: 2, counts: { questions: { ready: 2, held: 4, waiting: 1 }, toPlan: 5 } })
     expect(round.counts).toMatchObject({ questions: { ready: 2, held: 4, waiting: 1 }, toPlan: { ready: 5, held: 0, waiting: 0 }, toAccept: { ready: 0, held: 0, waiting: 0 } })
   })
 })

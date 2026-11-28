@@ -10,7 +10,7 @@ import type {
 
 type $ = EngineInterface
 
-export const CONTRACT_VERSION = 1
+export const CONTRACT_VERSION = 2
 export const ROUND_ROLES: readonly string[] = ['lead', 'solo', 'autopilot']
 export const PASS_COMMANDS: readonly string[] = ['step-back', 'ground', 'challenge-rulings']
 

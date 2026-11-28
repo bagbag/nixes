@@ -153,7 +153,7 @@ intermediate landing.
    - a partial supersede (its new record carries `board.revises_rule`, or the
      old one the comment naming the rule) becomes `relates-to`, its comment
      kept, and `board.revises_rule` goes; a pending partial revision is listed
-     to restate as a whole ruling after the mark; a supersedes link with no
+     to restate as a whole ruling before the mark; a supersedes link with no
      partial mark on a planned ruling stays a whole replacement and is listed
      with its relink command;
    - a pending revision (a `tracks` link from the new decision to the record it
@@ -161,8 +161,6 @@ intermediate landing.
      link goes; a `tracks` link between other than two decisions is listed;
    - a decided record's questions that an older engine's session state
      settles (`settles`) and that are still open join its `answers`;
-   - an open release an older engine left in a session state is listed:
-     `protocol --session <id> abandon` before the mark;
    - closed decisions get `planned` (a close reason starting "planned"; a
      supersedes link on it stays), `superseded` (a supersedes link, or a close
      reason starting "superseded" or "Answered by released") or `dropped`

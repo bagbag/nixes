@@ -5,7 +5,12 @@ Reference for `bin/protocol` and `bin/protocol_engine/`; the README links here. 
 `bin/protocol` (installed privately in `~/.agents/bin`, run as `agents protocol`) is the protocol
 engine of deciding sessions: it owns each session's protocol state in
 `<state dir>/<session>.protocol/` (with an append-only `history.jsonl`) and
-prints the next step, one call per step; `run_cli()` (in `cli.py`) is the same
+prints the next step, one call per step. The state file and `show --json` each carry their own version
+(`STATE_VERSION` in `store.py`, `CONTRACT_VERSION` in `views.py`, which the console's matches); a change one
+of them cannot be read across raises that one (r62-q151). A state of an older version is read as current while no
+round is open in it; an open round an older engine saved takes only `protocol abandon` (it cannot resume:
+resuming could write in a form it no longer means), and a newer version is refused. No runtime code converts
+old forms; `/board-migrate` settles the board's. `run_cli()` (in `cli.py`) is the same
 CLI as a function, which the tests call in-process. `bin/protocol` is a thin
 entry; the engine is the `bin/protocol_engine/` package beside it, one module
 per concern, layered so imports never cycle (`round.py` and `release.py`
@@ -459,8 +464,7 @@ session's records`), one run per session, on a board only:
   Phase 0 replaces the draft first, handing its waiters to the replacement, which the same call brings into force). The release step runs the release until the dry run has nothing left to
   write and refuses nothing (the done rule, `status.release-done`). The state keeps
   an early `/release-round` as `stamp`, the go in effect as `go`, the staged texts as `staged` and
-  the go's stamps as `approved` (the Log says `go`); an open release saved before nixes-2ue4j is
-  /board-migrate's to settle (`--mark` refuses while one is open).
+  the go's stamps as `approved` (the Log says `go`).
 
   Known conservative behaviour (the release guards against mistakes; these
   edges fail safe and get no code): a late drop can leave a blocked record in a
@@ -586,7 +590,7 @@ joins the round and is claimed (a gone session's hold taken over, a live one's
 refused). When a pass ends with no report, the console asks the model once, then tells
 the person the round stopped and what to type.
 
-`show --json` is the console's contract (version 1; its real output in ten
+`show --json` is the console's contract (version 2; its real output in ten
 states is `claude/mods/console/tests/engine-contract.ts`, regenerated with
 `WRITE_CONSOLE_CONTRACT=1`): round title and summary, step progress, the
 questions with their recommendation and strength (and `changedBy`, the pass

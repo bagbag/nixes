@@ -31,7 +31,7 @@ export const BOARD_COUNTS = { ...COUNTS, toImplement: { ready: 90, held: 1, wait
 
 export function roundJson(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    version: 1, session: SESSION, protocol: 'round', round: 'r4', step: 'check',
+    version: 2, session: SESSION, protocol: 'round', round: 'r4', step: 'check',
     check: { cycle: 2, cap: 3, last: { 'step-back': { changes: 2, origin: 'plugin' }, ground: { changes: 0, origin: 'plugin' } } },
     pending: null,
     questions: [

@@ -503,7 +503,7 @@ def partial_supersedes(b: Board, left: list[str]) -> list[Step]:
             if target in marked or REVISES_RULE in meta(b.issues.get(target, {})):
                 steps.append((f"{issue['id']}: the partial supersedes {target} becomes relates-to (a ruling is superseded whole)",
                               Lines(issue['id'], f"dep remove {issue['id']} {target}", f"dep add {issue['id']} {target} relates-to")))
-            elif PLANNED_REASON.match(str(issue.get('close_reason') or '')) and 'outcome' not in meta(issue):
+            elif PLANNED_REASON.match(str(issue.get('close_reason') or '')):
                 left.append(f"{issue['id']}: a planned ruling superseded by {target} with no partial mark: kept as a whole replacement (outcome planned); "
                             f"if {target} revised only one of its rules, relink it: agents board bd --raw --yes dep remove {issue['id']} {target}, "
                             f"then agents board bd --raw --yes dep add {issue['id']} {target} relates-to")
@@ -562,7 +562,7 @@ def revisions(b: Board, left: list[str]) -> list[Step]:
 
 
 def session_states() -> list[tuple[str, dict]]:
-    """This machine's protocol session states (the engine's state folder), for the forms an engine before nixes-2ue4j kept there."""
+    """This machine's protocol session states (the engine's state folder), for the `settles` an engine before nixes-2ue4j kept there."""
     root = Path(BOARD_MODULE.session_registry.state_dir(os.environ))
     found = []
     for path in sorted(root.glob('*.protocol/state.json')):
@@ -598,19 +598,6 @@ def legacy_settles(b: Board, left: list[str]) -> list[Step]:
             steps.append((f"{rid}: the questions its session state settles ({', '.join(new)}) join its answers",
                           update(rid, '--set-metadata', f"answers={json.dumps([*stored, *new])}")))
     return steps
-
-
-def old_releases(b: Board, left: list[str]) -> list[Step]:
-    """A release of this board left open by an engine before nixes-2ue4j (no `staged`, or the retired Approval or Ask step) would send its
-    old Board check rows as Go's inputs: listed until its session abandons it."""
-    here = BOARD_MODULE.beads_dir()
-    for session, state in session_states():
-        r = state.get('round') if isinstance(state.get('round'), dict) else {}
-        if r.get('protocol') == 'release' and r.get('step') != 'closed' and r.get('repo') and BOARD_MODULE.beads_dir(Path(r['repo'])) == here \
-                and ('staged' not in r or 'approval' in r or 'conditional' in r or r.get('step') in ('approval', 'ask')):
-            left.append(Blocks(f"session {session}: an open release from before nixes-2ue4j ({r.get('id')}, step {r.get('step')}, {r.get('repo') or 'no board'}): "
-                               f"protocol --session {session} abandon, then restart the release after --mark (its records stay decided)"))
-    return []
 
 
 PLANNED_REASON = re.compile(r'\s*planned\b', re.IGNORECASE)  # "Planned in …", "Planned: carried into …": planning closes the ruling it claimed
@@ -787,7 +774,7 @@ def retired_metadata(b: Board, left: list[str]) -> list[Step]:
     return steps
 
 
-PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, authors, dates, partial_supersedes, revision_rules, revisions, legacy_settles, old_releases, outcomes, links, ratifications, human_gates, rulings)  # kinds first: an item is a task in a change request
+PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, authors, dates, partial_supersedes, revision_rules, revisions, legacy_settles, outcomes, links, ratifications, human_gates, rulings)  # kinds first: an item is a task in a change request
 
 
 def check_status_custom() -> None:

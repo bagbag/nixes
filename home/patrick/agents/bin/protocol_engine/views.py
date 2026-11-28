@@ -5,13 +5,16 @@ import contextlib
 import json
 from datetime import datetime, timezone
 
-from .base import CHECK_CAP, VERSION
+from .base import CHECK_CAP
 from . import words
 from .engine import Context, PROTOCOLS, by_id, fail
 from .record import release_next
 from .check import pending_view, rescope_ids
 from .collect import candidates
 from .seeds import proposal_rows
+
+
+CONTRACT_VERSION = 2  # show --json, the console's contract (its CONTRACT_VERSION): a change the console must know of raises it
 
 
 # Views
@@ -70,7 +73,7 @@ def next_run(ctx: Context) -> dict | None:
 
 def show_json(ctx: Context) -> dict:
     r = ctx.round
-    base = {'version': VERSION, 'session': ctx.store.session, 'protocol': None, 'round': None, 'title': None,
+    base = {'version': CONTRACT_VERSION, 'session': ctx.store.session, 'protocol': None, 'round': None, 'title': None,
             'summary': None, 'subject': None, 'step': None,
             'check': None, 'pending': None, 'questions': [], 'retired': [], 'batch': None, 'counts': ctx.state.get('counts'),
             'progress': None, 'log': [], 'records': [], 'stopped': stopped_view(r), 'next': None}

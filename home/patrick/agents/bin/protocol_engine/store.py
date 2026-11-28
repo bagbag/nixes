@@ -9,11 +9,13 @@ import re
 import tempfile
 from pathlib import Path
 
-from .base import ProtocolError, VERSION, utcnow
+from .base import ProtocolError, utcnow
 from .session import state_root
 
 
 # State: one JSON file per session, written atomically under a lock; history appends to its own file.
+STATE_VERSION = 2  # the state file's schema: a change that an older state cannot be read under raises it
+
 
 class Store:
     def __init__(self, session: str):
@@ -35,16 +37,26 @@ class Store:
             fcntl.flock(handle, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
             yield
 
-    def load(self) -> dict:
+    def load(self, abandoning: bool = False) -> dict:
+        """An older state with no open round is read as current (the next save writes the version); its open round, which this
+        engine cannot resume, takes only `abandon` (r62-q151)."""
         try:
             state = json.loads((self.dir / 'state.json').read_text(encoding='utf-8'))
         except FileNotFoundError:
-            return {'version': VERSION, 'session': self.session, 'seq': {}, 'round': None,
+            return {'version': STATE_VERSION, 'session': self.session, 'seq': {}, 'round': None,
                     'answers': {}, 'counts': None}
         except ValueError as error:
             raise ProtocolError(f'unreadable protocol state {self.dir / "state.json"}: {error}') from None
-        if state.get('version') != VERSION:
-            raise ProtocolError(f"protocol state version {state.get('version')} is not {VERSION}: {self.dir}")
+        version = state.get('version')
+        if version == STATE_VERSION:
+            return state
+        if type(version) is not int or version > STATE_VERSION:
+            raise ProtocolError(f"protocol state version {version} is not {STATE_VERSION}: {self.dir}")
+        r = state.get('round') if isinstance(state.get('round'), dict) else {}
+        if r.get('step') not in (None, 'closed') and not abandoning:
+            raise ProtocolError(f"run `protocol abandon` first: the open {r.get('protocol')} {r.get('id')} (step {r.get('step')}) was saved "
+                                f"by an older engine (state version {version}; this one reads {STATE_VERSION}) and cannot resume")
+        state['version'] = STATE_VERSION
         return state
 
     def save(self, state: dict) -> None:

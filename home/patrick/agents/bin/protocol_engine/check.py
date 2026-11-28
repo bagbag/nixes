@@ -59,31 +59,9 @@ def start_base(ctx: Context) -> None:
     ctx.set_pending('step-back', with_goal(ctx, ids))
 
 
-def migrate_legacy_check(ctx: Context) -> bool:
-    """Map an old path/options/refine/ground run to a confirming step-back, preserving its pending id."""
-    r = ctx.round
-    if not r or r.get('protocol') != 'round' or r.get('step') != 'check':
-        return False
-    check = r.get('check') or {}
-    pending = r.get('pending') or {}
-    legacy = any(key in check for key in ('pathNow', 'pathScoped', 'optionsNow', 'optionsScoped', 'refineNow', 'refineScoped', 'focusing'))
-    if not legacy or pending.get('command') not in ('step-back', 'ground'):
-        return False
-    ids = list((r.get('rescope') or {}).get('ids', [])) or list(check.get('focusIds', []))
-    check.clear()
-    check.update(cycle=1, cap=CHECK_CAP, expect='step-back', changes=0, last={}, converged=False,
-                 challenged=False, confirming=True, focusIds=ids, askNow=False, paused=False)
-    r['check'] = check
-    r.pop('rescope', None)
-    live = [qid for qid in ids if any(q['id'] == qid for q in r['questions'])]
-    ctx.set_pending('step-back', with_goal(ctx, live))
-    return True
-
-
 def check_enter(ctx: Context) -> str | None:
     if not ctx.round['check'].get('expect'):
         fresh_check(ctx)
-    migrate_legacy_check(ctx)
     return None
 
 

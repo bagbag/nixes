@@ -34,7 +34,7 @@ from .boards import Board, board_root
 from .engine import Context, PROTOCOLS, fail
 from .record import abandon_note, refresh_board, release_claims
 from .away import SWITCH_TO_SOLO
-from .check import migrate_legacy_check, next_cycle, pending_view, refused_formats, start_scope
+from .check import next_cycle, pending_view, refused_formats, start_scope
 from .ask import batch_back, withdraw_away
 from . import schema, words
 from .release_set import start_release
@@ -254,7 +254,7 @@ def cli(argv: list[str]) -> int:
         store = Store(session)
         write = args.command not in ('show', 'pending', 'status')  # `scope` persists its one-time told mark; `next` saves the board's release count
         with store.locked(write):
-            state = store.load()
+            state = store.load(abandoning=args.command == 'abandon')
             scope_snapshot = copy.deepcopy(state) if args.command == 'scope' else None
             open_round = state.get('round') if (state.get('round') or {}).get('step') not in (None, 'closed') else None
             if open_round:
@@ -265,7 +265,6 @@ def cli(argv: list[str]) -> int:
                 repo = str(board_root(_call.get().cwd)) if board_root(_call.get().cwd) else None
             board = Board(repo, entry.get('actor') or session[-8:]) if repo else None
             ctx = Context(store, state, entry, board)
-            migrate_legacy_check(ctx)
             if args.command == 'start':
                 args.no_board = default_records() if args.no_board else None
             require_origin(ctx, args.command, args.origin)
