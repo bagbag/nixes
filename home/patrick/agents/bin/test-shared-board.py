@@ -633,11 +633,57 @@ def t_child_ids() -> None:
     run('a', 'ruling', 'record', draft_d, str(draft))
     replacer = decision('replacement of a stopped Record')
     raw('a', 'update', replacer, '--status', 'decided', '--body-file', str(draft), '--set-metadata', f'replaces={json.dumps([draft_d])}')
+    before = items('a')
     rc, out, err, _ = run('a', 'ruling', 'release', draft_d)
-    unreleased = status_of(draft_d)
+    after = items('a')
     rerun = run('a', 'ruling', 'record', replacer, str(draft))
-    check(rc != 0 and unreleased == 'decided' and rerun[0] == 0 and status_of(draft_d) == 'closed' and linked(draft_d, replacer, 'supersedes'),
-          'record: a draft a stopped Record replaces is not released; the Record rerun finishes the replacement', (rc, err, rerun))
+    check(rc != 0 and after == before and rerun[0] == 0 and status_of(draft_d) == 'closed' and linked(draft_d, replacer, 'supersedes'),
+          'record: a draft a stopped Record replaces is not released, nothing written; the Record rerun finishes the replacement',
+          (rc, err, rerun, {key: (before.get(key), after.get(key)) for key in set(before) | set(after) if before.get(key) != after.get(key)}))
+
+    # Phase 0 finishes every draft replacement first (nixes-b8zo4). Go adds `R replaces P`, P decided, answering Q, W waiting on P: W and R
+    # released in one call leave W in force waiting on R, P closed superseded with its edge, Q closed by R.
+    def draft_world(tag: str) -> tuple[str, str, str, str]:
+        question = create('a', f'question the draft answers ({tag})', kind='decision')
+        p_rec, w_rec, r_rec = decision(f'draft P ({tag})'), decision(f'ruling W resting on P ({tag})'), decision(f'record R replacing P ({tag})')
+        run('a', 'ruling', 'record', p_rec, str(draft), '--answers', question)
+        run('a', 'ruling', 'record', w_rec, str(draft), '--waits-on', p_rec)
+        return question, p_rec, w_rec, r_rec
+
+    def draft_done(question: str, p_rec: str, w_rec: str, r_rec: str) -> bool:
+        return (status_of(w_rec) == 'in_force' and linked(w_rec, r_rec, 'blocks') and status_of(r_rec) == 'in_force'
+                and status_of(p_rec) == 'closed' and (items('a')[p_rec].get('metadata') or {}).get('outcome') == 'superseded'
+                and linked(p_rec, r_rec, 'supersedes') and status_of(question) == 'closed' and sets(r_rec, 'answers') == [question])
+
+    qa, pa, wa, ra = draft_world('Go adds the pair')
+    run('a', 'ruling', 'record', ra, str(draft))
+    go = inputs_file({ra: {'replaces': [pa], 'approved': stamp(ra)}})
+    plan = planned(wa, ra, '--inputs', go)
+    rc, out, err, _ = run('a', 'ruling', 'release', wa, ra, '--inputs', go)
+    check(writes(plan) == [('inputs', ra), ('draft', pa), ('release', ra), ('release', wa), ('close', qa)] and rc == 0 and draft_done(qa, pa, wa, ra)
+          and writes(planned(wa, ra, '--inputs', go)) == [],
+          'release --inputs: a draft Go adds is replaced in Phase 0, its waiter released on R, its question closed by R', (plan, rc, err, out))
+    # The same after a Record of R stopped after its compare-and-set (the draft's scope merged, the draft not closed).
+    qb, pb, wb, rb = draft_world('stopped Record')
+    raw('a', 'update', rb, '--status', 'decided', '--body-file', str(draft), '--set-metadata', f'replaces={json.dumps([pb])}',
+        '--set-metadata', f'answers={json.dumps([qb])}')
+    plan = planned(wb, rb)
+    rc, out, err, _ = run('a', 'ruling', 'release', wb, rb)
+    check(writes(plan) == [('draft', pb), ('release', rb), ('release', wb), ('close', qb)] and rc == 0 and draft_done(qb, pb, wb, rb),
+          'release: after a stopped Record of R, Phase 0 replaces the draft; same end state', (plan, rc, err, out))
+    # A stop in Phase 0 (the inputs written, the draft's waiter handed on and its close, not its edge): the rerun plans only what is left,
+    # the edge among them (Phase 2 finishes a closed record's edge, a draft or not).
+    qc, pc, wc, rcd = draft_world('stopped Phase 0')
+    run('a', 'ruling', 'record', rcd, str(draft))
+    go = inputs_file({rcd: {'replaces': [pc], 'approved': stamp(rcd)}})
+    stopped = [raw('a', 'update', rcd, '--set-metadata', f'replaces={json.dumps([pc])}', '--set-metadata', f'answers={json.dumps([qc])}')[0],
+               raw('a', 'dep', 'add', wc, rcd, '--type', 'blocks')[0],
+               raw('a', 'update', pc, '--status', 'closed', '--set-metadata', 'outcome=superseded')[0]]
+    plan = planned(wc, rcd, '--inputs', go)
+    rc, out, err, _ = run('a', 'ruling', 'release', wc, rcd, '--inputs', go)
+    check(stopped == [0, 0, 0] and writes(plan) == [('release', rcd), ('release', wc), ('supersede', pc), ('close', qc)] and rc == 0
+          and draft_done(qc, pc, wc, rcd) and writes(planned(wc, rcd, '--inputs', go)) == [],
+          'release: a rerun after a stop in Phase 0 plans only what is left and finishes', (stopped, plan, rc, err, out))
 
     # A hold of another live session on a draft the record would supersede refuses the record before any write.
     held, newest = decision('held old ruling'), decision('newest ruling')
@@ -803,7 +849,7 @@ def write_lock_path(side: str) -> Path:
 
 
 def t_lock() -> None:
-    """A sync's local merge waits for a protected board write: while the write lock is held the wait commits and merges nothing; freed, it syncs."""
+    """A sync waits for a protected board write: while the write lock is held the wait commits and syncs nothing; freed, it syncs."""
     settle('a', 'b')
     check(wait_until(lambda: not waits(), options.seconds * 3), 'no wait left running before the lock test', waits())
     before = commits('a')
@@ -812,8 +858,8 @@ def t_lock() -> None:
     lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open('w') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
-        time.sleep(options.seconds * 2 + 2)  # past the window: the wait is at its commit and merge
-        check(commits('a') == before and len(waits()) == 1, 'the sync waits for the held write lock: nothing committed or merged', (commits('a'), before, waits()))
+        time.sleep(options.seconds * 2 + 2)  # past the window: the wait is at its commit and sync
+        check(commits('a') == before and len(waits()) == 1, 'the sync waits for the held write lock: nothing committed or synced', (commits('a'), before, waits()))
     check(wait_until(lambda: commits('a') > before and not waits(), options.seconds * 4), 'freed, the wait commits and syncs', commits('a'))
     run('b', 'bd', '--raw', '--yes', 'dolt', 'pull')
     check(made in items('b'), 'the write reached the other clone')

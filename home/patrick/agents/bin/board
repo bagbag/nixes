@@ -1045,7 +1045,7 @@ _write_lock: dict = {}  # the board write lock this process holds: {'handle', 'd
 def board_write_lock(blocking: bool = True, start: Path | None = None) -> Iterator[bool]:
     """The local board's write lock (model.md Write lock): one flock per board database, under the agents state folder (a worktree's
     sandbox may not write the main checkout's .beads), freed by the kernel with the process. A board write command holds it from its
-    fresh read to its last write, a sync's local merge for its merge, so neither applies changes during the other. Reentrant within the
+    fresh read to its last write, a pull and a sync (commit and `bd sync`) for their whole run, so neither applies changes during the other. Reentrant within the
     process. Yields whether it is held: `blocking=False` yields False when another process holds it; no local board, False too."""
     if _write_lock:
         _write_lock['depth'] += 1
@@ -1280,29 +1280,28 @@ class Shared:
             self.pull()
             self.check_store()
 
-    def pull(self, timeout: float = PULL_TIMEOUT) -> bool:
-        """Fetches and merges the remote into the local board (the caller holds the write lock); True when it merged."""
+    def pull(self) -> None:
+        """Fetches and merges the remote into the local board; the caller holds the write lock."""
         with slot('bd', BD_SLOTS):
             child = subprocess.Popen(['bd', 'dolt', 'pull', '--remote', self.remote], cwd=self.root, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True, env=bd_env())
             try:
-                output, _ = child.communicate(timeout=timeout)
+                output, _ = child.communicate(timeout=PULL_TIMEOUT)
             except subprocess.TimeoutExpired:
                 with contextlib.suppress(OSError):
                     os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
-                self.failed(f'a pull took over {timeout:g} s')
-                return False
+                self.failed(f'a pull took over {PULL_TIMEOUT} s')
+                return
         if child.returncode == 0:
             self.succeeded()
             self.check_moved()
-            return True
+            return
         now = self.waiting()
         if now and now['conflicts']:
             self.update_state(kind='conflict', last_failure=time.time())
         else:
             self.failed(last_line(output))
-        return False
 
     def after(self) -> None:
         """A command that may have written: starts the window unless a wait is on it. Clears a conflict report once
@@ -1345,27 +1344,34 @@ class Shared:
         self.update_state(kind=kind, failures=int(self.state().get('failures') or 0) + 1, detail=detail, last_failure=time.time())
 
     def sync_once(self) -> bool:
-        """One commit, merge and send. The commit and the merge hold the board write lock, so no merge lands during a protected write;
-        the push runs outside it, and a push the remote moved past fails and pulls again on the next try. True when the wait may go on
-        trying (it succeeded, or the failure is transient)."""
-        with board_write_lock(start=self.root):
-            with slot('bd', BD_SLOTS):
-                subprocess.run(['bd', 'dolt', 'commit', '-m', f"sync {person() or socket.gethostname()}"], cwd=self.root,
-                               capture_output=True, env=bd_env())
-            if not self.pull(SYNC_TIMEOUT):
-                return self.state().get('kind') != 'conflict'
-        try:
-            with slot('bd', BD_SLOTS):
-                result = subprocess.run(['bd', 'dolt', 'push', '--remote', self.remote], cwd=self.root, capture_output=True, text=True,
-                                        timeout=SYNC_TIMEOUT, env=bd_env())
-        except subprocess.TimeoutExpired:
-            self.failed(f'a push ran over {SYNC_TIMEOUT} s', 'stuck')
-            return False
-        if result.returncode == 0:
+        """One commit and `bd sync`, both under the board write lock, so no merge lands during a protected write (model.md Write lock).
+        A sync over SYNC_TIMEOUT loses its whole process group. True when the wait may go on trying (it succeeded, or the failure is
+        transient)."""
+        with board_write_lock(start=self.root), slot('bd', BD_SLOTS):
+            subprocess.run(['bd', 'dolt', 'commit', '-m', f"sync {person() or socket.gethostname()}"], cwd=self.root,
+                           capture_output=True, env=bd_env())
+            child = subprocess.Popen(['bd', 'sync', '--remote', self.remote], cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, start_new_session=True, env=bd_env())
+            try:
+                out, err = child.communicate(timeout=SYNC_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+                self.failed(f'a sync ran over {SYNC_TIMEOUT} s', 'stuck')
+                return False
+        if child.returncode == 0:
             self.succeeded()
             self.path('pulled').touch()
+            self.check_moved()
             return True
-        self.failed(last_line(result.stderr or result.stdout))
+        if child.returncode == 2:
+            self.failed('', 'conflict')
+            return False
+        if child.returncode == 4:
+            self.failed('uncommitted changes block every sync', 'stuck')
+            return False
+        self.failed(last_line(err or out))
         return True
 
     def send(self) -> bool:
@@ -5976,17 +5982,28 @@ def settle_landed(board: Board) -> bool:
     held = {ref: sha for sha, _, ref in (row.partition(' ') for row in git_text(
         main, 'for-each-ref', '--merged', f'refs/heads/{name}', '--format=%(objectname) %(refname)', f"refs/heads/{cr_branch('')}").splitlines())}
     problems = board.__dict__.setdefault('settle_problems', {})
+
+    def vouched(cr: dict, tip: str | None) -> bool:
+        fork, m = meta(cr).get('base_sha'), meta(cr)
+        return bool(tip) and (m.get('landing') == tip or (m.get('check_tip') == tip and bool(fork) and tip != fork))
     for cr in live:
         tip = held.get(f"refs/heads/{cr_branch(cr['id'])}")
-        fork, m = meta(cr).get('base_sha'), meta(cr)
-        if tip and (m.get('landing') == tip or (m.get('check_tip') == tip and bool(fork) and tip != fork)):
+        if vouched(cr, tip):
             if model_value() not in (None, MODEL):  # a read on a board of another model writes nothing: the next command after migrate or update finishes it
                 return changed
             board.git_view = None  # finishing a landing (even a failed one) moves branches and worktrees: live reads from here on
+            read_locked = bool(_write_lock)  # a write command read the board under the lock; a read command did not
             try:
-                with board_write_lock():  # a landing write; its move compare-and-sets the row this read saw
-                    for note in finish_landing(board, cr, tip, name, main):
+                with board_write_lock():  # a landing write, on the rows as they stand under the lock (the stacked requests' bases included)
+                    now = board if read_locked else Board.load('status')
+                    found = now.by_id.get(cr['id'])
+                    if found is None or found['status'] == 'closed' or not vouched(found, tip):  # landed or changed since the read
+                        continue
+                    for note in finish_landing(now, found, tip, name, main):
                         print(f"{cr['id']}: landed on {name} (the target holds {tip[:12]}); {note}", file=sys.stderr)
+                    for one in live_crs(board) if now is not board else ():  # the command's own view shows what it wrote
+                        if row := now.by_id.get(one['id']):
+                            one.update(status=row['status'], assignee=row.get('assignee'), metadata=row.get('metadata'))
                 changed = True
             except BoardError as error:
                 problems[cr['id']] = f'the target holds {tip[:12]} but finishing the landing failed: {error}'
@@ -7834,6 +7851,47 @@ def draft_of(board: Board, old: str, new: str) -> bool:
     return issue['status'] == 'closed' and meta(issue).get('outcome') == 'superseded' and set(superseding(board, old)) <= {new}
 
 
+def draft_sets(board: Board, new: str, replaces: list[str], answers: list[str]) -> tuple[list[str], list[str]]:
+    """`new`'s sets with the unfinished scope of every draft in them merged in, drafts of drafts too (no draft outlives its
+    replacement): what a draft replaces that no other record superseded, and what it answers that is not closed superseded unless `new`
+    answers it already. So a replaced record whose release finished (closed superseded before its edge, like a stopped draft) adds
+    nothing, and the sets come out alike on the first run and after any stop. The one merge Record, ruling supersede and the release's
+    Phase 0 use."""
+    replaces, answers = list(dict.fromkeys(replaces)), list(dict.fromkeys(answers))
+    stored = set(board.answers(new))
+    for old in replaces:  # grows while it runs: a draft's drafts are new's too
+        if draft_of(board, old, new):
+            replaces += [one for one in board.revises(old) if one != new and one not in replaces and set(superseding(board, one)) <= {new}]
+            answers += [q for q in board.answers(old) if q not in answers and (q in stored or not (
+                board.by_id.get(q, {}).get('status') == 'closed' and meta(board.by_id[q]).get('outcome') == 'superseded'))]
+    return replaces, answers
+
+
+def draft_left(board: Board, new: str) -> list[str]:
+    """The drafts in `new`'s `replaces` whose replacement is not done (no `supersedes` edge to `new` yet)."""
+    return [old for old in board.revises(new) if draft_of(board, old, new) and new not in superseding(board, old)]
+
+
+def draft_state(board: Board, old: str, new: str, actor: str) -> Board:
+    """The board as replace_draft leaves it, every guard checked against `board` (supersede_check)."""
+    sets = draft_sets(board, new, board.revises(new), board.answers(new))
+    staged = post_state(board, {new: {'metadata': with_sets(board.by_id[new], *sets)}})
+    return superseded_state(staged, old, new, supersede_check(staged, old, new, actor))
+
+
+def replace_draft(board: Board, old: str, new: str, actor: str) -> None:
+    """A draft's replacement (model.md Rulings): its unfinished scope merged into `new`'s sets (one compare-and-set, when they differ),
+    then replace_one: its waiters wait on `new`, it closes superseded, and gets its `supersedes` edge. Each step is checked at its
+    write; a stop anywhere is finished by `new`'s rerun (replaces.one-replacer)."""
+    issue = board.by_id[new]
+    replaces, answers = draft_sets(board, new, board.revises(new), board.answers(new))
+    if (replaces, answers) != (board.revises(new), board.answers(new)):
+        move(issue, 'ruling supersede' if issue['status'] == 'in_force' else 'ruling record', board=board,
+             fields={REPLACES: ids_value(replaces), ANSWERS: ids_value(answers)})
+        board = Board.load('all')
+    replace_one(board, old, new, actor)
+
+
 def with_sets(issue: dict, replaces: list[str], answers: list[str]) -> dict:
     """The record's metadata with its sets as stored."""
     found = {key: value for key, value in meta(issue).items() if key not in (REPLACES, ANSWERS)}
@@ -7863,9 +7921,7 @@ def record(board: Board, args) -> int:
     named = given_ids(args.replaces, board.revises(args.id))
     if args.id in named:
         raise bad_input(f'--replaces {args.id}: not another decision ruling')
-    drafts = [old for old in named if draft_of(board, old, args.id)]  # their scope moves to this record (no draft outlives its replacement)
-    replaces = list(dict.fromkeys([*named, *(old for draft in drafts for old in board.revises(draft) if old != args.id)]))
-    answers = list(dict.fromkeys([*given_ids(args.answers, board.answers(args.id)), *(q for draft in drafts for q in board.answers(draft))]))
+    replaces, answers = draft_sets(board, args.id, named, given_ids(args.answers, board.answers(args.id)))  # the drafts' scope moves here
     premises = [(args.id, target, WAIT_LINK) for target in dict.fromkeys(args.waits_on) if not any(  # a wait already there is done (a rerun)
         a == args.id and blocking(kind) for a, _, kind in board.between(args.id, target))]
     if unknown := [target for _, target, _ in premises if target not in board.by_id]:
@@ -7882,9 +7938,11 @@ def record(board: Board, args) -> int:
     staged = post_state(board, {args.id: {'status': status, 'metadata': with_sets(issue, replaces, answers)}}, adds=premises, removes=gives_way)
     problems = [error for question in answers if (error := question_refusal(board, question, args.id, actor, at_record=True))]  # the stored answers tell a rerun
     problems += replaces_refusals(staged, args.id, replaces)
-    for draft in drafts if not problems else ():  # each draft's supersede, checked as the earlier ones leave the board
+    drafts: list[str] = []
+    while not problems and (left := [old for old in draft_left(staged, args.id) if old not in drafts]):  # each checked as the ones before leave the board
+        drafts.append(left[0])
         try:
-            staged = superseded_state(staged, draft, args.id, supersede_check(staged, draft, args.id, actor))
+            staged = draft_state(staged, left[0], args.id, actor)
         except BoardError as error:
             problems.append(error)
     plan = None
@@ -7900,7 +7958,7 @@ def record(board: Board, args) -> int:
             comment(args.id, wait_comment(target, PREMISE_FOR))
     move(issue, command, board=board, text=args.file, fields={REPLACES: ids_value(replaces), ANSWERS: ids_value(answers)})
     for draft in drafts:
-        replace_one(Board.load('all'), draft, args.id, actor)  # the writes before it are what its guards read
+        replace_draft(Board.load('all'), draft, args.id, actor)  # the writes before it are what its guards read
     confirmation = None
     if args.unratified:
         board = Board.load('all')
@@ -8183,9 +8241,9 @@ def live_waits(board: Board, item_id: str, setting_aside: set[str] | frozenset[s
 
 def release_holds_refusal(board: Board, item_id: str, together: frozenset[str]) -> str | None:
     """Why a record does not come into force (status.release-holds, nixes-9cbib): it waits on an open record that is not in force that the same
-    call (`together`) does not bring into force, or a live record replaces it (even one of the call: a displaced draft never comes into force)."""
+    call (`together`) does not bring into force, or a live record outside the call replaces it (one of the call replaced it in Phase 0)."""
     revisers = set(board.revised_by(item_id))
-    blocking = [b for b in board.release_holds(item_id) if b not in together or b in revisers]
+    blocking = [b for b in board.release_holds(item_id) if b not in together]
     if not blocking:
         return None
     return f'{item_id}: waits on ' + ', '.join(f"{b} ({'replaces it: record the replacement, which supersedes this record, or close it' if b in revisers else board.by_id.get(b, {}).get('status', 'not found')})"
@@ -8370,14 +8428,15 @@ def load_inputs(path: str | None) -> dict[str, dict]:
 
 def input_target(board: Board, rid: str, given: dict) -> tuple[tuple[str, list[str], list[str]], tuple[str, list[str], list[str]] | None]:
     """A record of Go's inputs: (its state once Phase 0 wrote it, its approved state or None). The sets are the approved ones (else the
-    stored) with the added ids; the text the corrected one, else the approved (else the stored)."""
+    stored) with the added ids and their drafts' scope (draft_sets: alike after any stop, so a rerun is not taken for an edit); the text
+    the corrected one, else the approved (else the stored)."""
     issue = board.by_id[rid]
     approved = given['approved']
     base_text = approved['text'] if approved else text_digest(issue.get('description') or '')
     base_r = approved[REPLACES] if approved else board.revises(rid)
     base_a = approved[ANSWERS] if approved else board.answers(rid)
     target = (text_digest(given['text']) if given['text'] is not None else base_text,
-              list(dict.fromkeys([*base_r, *given[REPLACES]])), list(dict.fromkeys([*base_a, *given[ANSWERS]])))
+              *draft_sets(board, rid, [*base_r, *given[REPLACES]], [*base_a, *given[ANSWERS]]))
     return target, ((approved['text'], list(approved[REPLACES]), list(approved[ANSWERS])) if approved else None)
 
 
@@ -8406,13 +8465,16 @@ def premise_order(board: Board, records: list[dict]) -> list[dict]:
 def release_plan(board: Board, ids: list[str], actor: str, inputs: dict[str, dict] | None = None) -> dict:
     """What `ruling release <ids> [--inputs]` writes, as one ordered list re-derived from the board, and nothing written (`--dry-run`
     prints it; release and `ruling record --unratified` apply it). Every check runs on the whole submitted set before any write, each
-    write against the board as the writes before it leave it (post_state): Phase 0 Go's inputs, one compare-and-set per record; Phase 1
-    the decided records into force, premise first (a displaced draft, one a live record replaces, stays out); Phase 2 each record a
-    ruling in force replaces hands its waiters on, closes superseded (a planned one keeps its outcome) and gets its `supersedes` edge
-    (supersede_check); Phase 3 the answered questions close in dependency order, handing on what waits on them (close_plan). Done writes
-    are not in it (the done rule, `Board.release_left`), so a rerun plans what is left. Returns `writes` [{write: inputs|release|supersede|
-    close, id, by}] (none when anything is refused), `skipped` (displaced drafts, questions already answered), `problems` [(id or None for
-    a set conflict, error)] and `refused` [{id, reason}]."""
+    write against the board as the writes before it leave it (post_state): Phase 0 Go's inputs, one compare-and-set per record, then
+    every decided draft a record of the call replaces is replaced (replace_draft: its scope merged in, its waiters handed on, closed
+    superseded, its edge); Phase 1 the decided records into force, premise first, each only on premises in force or brought into force by the call
+    (nixes-9cbib); Phase 2 each record in force or planned that a ruling in force replaces hands its waiters on, closes superseded (a
+    planned one keeps its outcome) and gets its `supersedes` edge (supersede_check), and one a stop left closed without its edge gets
+    the edge; Phase 3 the answered questions close in dependency
+    order, handing on what waits on them (close_plan). Done writes are not in it (the done rule, `Board.release_left`), so a rerun plans
+    what is left. Returns `writes` [{write: inputs|draft|release|supersede|close, id, by}] (none when anything is refused), `skipped`
+    (records of the call that do not come into force, superseded or replaced, and questions already answered), `problems` [(id or None
+    for a set conflict, error)] and `refused` [{id, reason}]."""
     inputs = inputs or {}
     problems: list[tuple[str | None, BoardError]] = []
     skipped: list[str] = []
@@ -8455,24 +8517,35 @@ def release_plan(board: Board, ids: list[str], actor: str, inputs: dict[str, dic
         if staged.by_id[rid]['status'] == 'decided' and (missing := missing_sections(staged.by_id[rid].get('description') or '')):
             problems.append((None if rid in texts else rid, bad_input(f"{rid}: the {'corrected ' if rid in texts else ''}record text lacks "
                                                                       f"{', '.join('## ' + name for name in missing)} (write the record first)")))
-    # A displaced draft: replaced by a record of the call (its replacement's Phase 2 closes it), or closed superseded already.
-    displaced = {rid for rid in ids if staged.by_id[rid]['status'] == 'closed' or (staged.by_id[rid]['status'] == 'decided' and set(staged.revised_by(rid)) & together)}
-    skipped += sorted(displaced)
     named = list(dict.fromkeys(old for rid in ids for old in staged.revises(rid)))
     for old in named:  # rule 1 over the whole set: a set conflict, no record's own refusal
         if len(claim := staged.replacer(old)) > 1:
             problems.append((None, refuse('replaces.one-replacer', f"{old}: replaced by {' and '.join(claim)}; a record has one replacer: release one "
                                           'of them now and the other in a later release, without it')))
+    # Phase 0, the drafts: a record another of the call replaces goes last, so its replacer takes its drafts (no edge to a record
+    # that does not come into force).
+    for rid in sorted(ids, key=lambda one: bool(set(staged.revised_by(one)) & together)) if not problems else ():
+        done: list[str] = []
+        while staged.by_id[rid]['status'] in ('decided', 'in_force') and (left := [old for old in draft_left(staged, rid) if old not in done
+                                                                                    and staged.by_id[old]['status'] == 'decided']):  # a closed one gets its edge in Phase 2
+            done.append(left[0])
+            try:
+                if refusal := replaceable_refusal(staged, left[0], rid):
+                    raise refusal
+                staged = draft_state(staged, left[0], rid, actor)
+            except BoardError as error:  # a refused pair Go's inputs added fails the inputs, not the record
+                problems.append((None if left[0] in (inputs.get(rid) or {}).get(REPLACES, []) and left[0] not in board.revises(rid) else rid, error))
+                break
+            writes.append({'write': 'draft', 'id': left[0], 'by': rid})
+    skipped += [rid for rid in ids if staged.by_id[rid]['status'] == 'closed']
     for rid in ids:  # rule 2: a question closes once, by every live record answering it, in one release
-        for question in staged.answers(rid):
+        for question in staged.answers(rid) if staged.by_id[rid]['status'] != 'closed' else ():
             if outside := [one for one in staged.answered_by(question) if one not in together]:
                 problems.append((rid, refuse('answers.one-release', f"{question}: answered by {rid} and by {', '.join(outside)}, which this call does not "
                                              'release: release them together')))
-    # A premise the call supersedes settles too: its Phase 2 hands what waits on it to its replacement, in force by then.
-    settling = together | {old for rid in ids for old in staged.revises(rid)}
-    for issue in premise_order(staged, [staged.by_id[rid] for rid in ids if staged.by_id[rid]['status'] == 'decided' and rid not in displaced]):
+    for issue in premise_order(staged, [staged.by_id[rid] for rid in ids if staged.by_id[rid]['status'] == 'decided']):
         try:  # Phase 1, the release row: its status, Who and the settled premises (status.release-holds)
-            move(staged.by_id[issue['id']], 'ruling release', board=staged, together=settling, write=False)
+            move(staged.by_id[issue['id']], 'ruling release', board=staged, together=together, write=False)
         except BoardError as error:
             problems.append((issue['id'], error))
             continue
@@ -8493,7 +8566,7 @@ def release_plan(board: Board, ids: list[str], actor: str, inputs: dict[str, dic
             writes.append(write)
     closes: dict[str, list[str]] = {}
     for rid in ids:  # Phase 3: each question with every record of the call answering it
-        for question in staged.answers(rid) if rid not in displaced else ():
+        for question in staged.answers(rid) if staged.by_id[rid]['status'] != 'closed' else ():
             closes.setdefault(question, []).append(rid)
     pending = []
     for question, records in closes.items():
@@ -8594,8 +8667,10 @@ def apply_release(plan: dict, ids: list[str], actor: str) -> None:
             staged = plan['sets'][write['id']]
             move(issue, 'ruling record', board=board, text=path, fields={REPLACES: ids_value(staged[0]), ANSWERS: ids_value(staged[1])})
             print(f"wrote the approved inputs of {write['id']}")
+        elif write['write'] == 'draft':
+            replace_draft(board, write['id'], write['by'], actor)
         elif write['write'] == 'release':  # one compare-and-set; its guards read the board as it stands
-            move(issue, 'ruling release', board=board, together=frozenset(ids) | {old for rid in ids for old in board.revises(rid)})
+            move(issue, 'ruling release', board=board, together=frozenset(ids))
             print(f"released {write['id']}: {issue.get('title', '')}")
         elif write['write'] == 'supersede':
             replace_one(board, write['id'], write['by'], actor)
@@ -8620,7 +8695,7 @@ def release(board: Board, args) -> int:
         for write in plan['writes']:
             print(write_line(write))
         for item_id in plan['skipped']:
-            print(f'{item_id}: done or displaced')
+            print(f'{item_id}: done, superseded or replaced')
         for row in plan['refused']:
             print(f"refused: {row['reason']}")
         if not plan['writes'] and not plan['refused']:
@@ -8646,6 +8721,8 @@ def write_line(write: dict) -> str:
     """A planned write as `--dry-run` prints it."""
     if write['write'] == 'inputs':
         return f"write the approved inputs of {write['id']}"
+    if write['write'] == 'draft':
+        return f"replace draft {write['id']} by {write['by']}"
     if write['write'] == 'release':
         return f"release {write['id']}"
     if write['write'] == 'supersede':
@@ -8748,23 +8825,19 @@ def supersede_waiters(board: Board, old: str, new: str) -> list[str]:
 
 
 def supersede(board: Board, args) -> int:
-    """`ruling supersede <old> --with <new>`: `new`, in force and held by the caller, replaces `old` now: rule 1, a decided `old`'s own
-    replaces and answers move to `new` (as at Record), `old` joins `new`'s `replaces`, then the release's Phase 2 for it."""
+    """`ruling supersede <old> --with <new>`: `new`, in force and held by the caller, replaces `old` now: rule 1, `old` joins `new`'s
+    `replaces` with a decided `old`'s scope (draft_sets, as at Record), then the release's writes for `new` (a decided `old` in Phase 0,
+    replace_draft; one in force or planned in Phase 2)."""
     actor = caller()
     if args.old not in board.by_id:
         raise bad_input(f'unknown {args.old}')
     new = require_open(board, [args.new])[0]
     if new.get('issue_type') != 'decision' or new['status'] != 'in_force':
         raise bad_input(f"{args.new}: {new['status']} {new.get('issue_type')}, not a ruling in force (a decided record replaces through ruling record --replaces)")
-    replaces, answers = board.revises(args.new), board.answers(args.new)
-    if draft_of(board, args.old, args.new):
-        replaces = [*replaces, *(old for old in board.revises(args.old) if old != args.new)]
-        answers = [*answers, *board.answers(args.old)]
-    replaces = list(dict.fromkeys([*replaces, args.old]))
-    answers = list(dict.fromkeys(answers))
+    replaces, answers = draft_sets(board, args.new, [*board.revises(args.new), args.old], board.answers(args.new))
     move(new, 'ruling supersede', board=board, write=False)
     staged = post_state(board, {args.new: {'metadata': with_sets(new, replaces, answers)}})
-    plan = release_plan(staged, [args.new], actor)  # its Phase 2 (and what else its release has left), as the new sets leave the board
+    plan = release_plan(staged, [args.new], actor)  # old's replacement (Phase 0 or 2) and what else its release has left, as the new sets leave the board
     problems = replaces_refusals(staged, args.new, [args.old]) + [error for _, error in plan['problems']]
     if problems:
         raise combined(problems, 'supersede refused:\n  ' + '\n  '.join(map(str, problems)))

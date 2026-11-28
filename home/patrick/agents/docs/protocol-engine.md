@@ -440,10 +440,10 @@ session's records`), one run per session, on a board only:
   Owner writes and Release, so a resumed release submits what a
   fresh one would (nixes-rrnyt). The board owns the rules (nixes-mph93): the
   engine asks `board ruling release <ids> --inputs <file> --dry-run --json` for the
-  candidates, and the board answers with its write list (`writes`: each inputs write, release,
+  candidates, and the board answers with its write list (`writes`: each inputs write, draft replacement, release,
   supersede and close in the order the release writes them, each checked by the
-  guards that write runs, on the board as the earlier writes leave it), what is done or
-  displaced (`skipped`: a record of the set another of the set replaces leaves it as `replaced`) and its
+  guards that write runs, on the board as the earlier writes leave it), what does not come into
+  force (`skipped`: a record of the set another of the set replaces leaves it as `replaced`) and its
   refusals; an empty set asks the board nothing. The go stamps each submitted record's state (text digest, `replaces`,
   `answers`) into the inputs; a record changed since is refused (`status.release-inputs`) and the release asks
   for the go again. A record the board refuses leaves for a round with the board's
@@ -454,8 +454,8 @@ session's records`), one run per session, on a board only:
   check report and, at Release, holds the step, writing nothing: a close whose
   question has an unsettled blocker outside the call or hands on a wait a wait
   rule refuses (a cycle), or a set conflict (`replaces.one-replacer`). So a record waiting on a dropped record
-  leaves too, while one waiting on a draft the set replaces releases with the replacement (a premise
-  the call supersedes settles). The release step runs the release until the dry run has nothing left to
+  leaves too, while one waiting on a draft the set replaces releases with the replacement (the release's
+  Phase 0 replaces the draft first, handing its waiters to the replacement, which the same call brings into force). The release step runs the release until the dry run has nothing left to
   write and refuses nothing (the done rule, `status.release-done`). The state keeps
   an early `/release-round` as `stamp`, the go in effect as `go`, the staged texts as `staged` and
   the go's stamps as `approved` (the Log says `go`); an open release saved before nixes-2ue4j (no

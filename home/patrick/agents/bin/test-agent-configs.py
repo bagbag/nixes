@@ -2770,6 +2770,9 @@ def loaded_board(root: Path, tmp_path: Path):
                     # Ranking may resolve closed blockers omitted from the status snapshot in one batch.
                     expected = fake_reads
                     break
+        if expected and fake_reads == [expected[0], "list", *expected[1:]] and any(
+                (issue.get("metadata") or {}).get("landing") or (issue.get("metadata") or {}).get("check_tip") for issue in fake.issues):
+            expected = fake_reads  # a read command finishing a vouched landing reads the board again under the write lock (settle_landed)
         # A command refused before its last read (unknown id, wrong holder) stops early.
         if fake_reads != expected and not (code != 0 and fake_reads == expected[:len(fake_reads)]):
             raise ValueError(f"board {argv[0]} must read {expected}, read {fake_reads}: {fake.calls}")
@@ -5256,10 +5259,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                 carried = [record("fx-a", "in_force"), record("fx-b", "decided", "fx-a"), record("fx-d", "in_force", assignee="lead0001")]
                 fake = Fake(carried)
                 code, output, _ = invoke(["ruling", "supersede", "fx-b", "--with", "fx-d"], fake, "lead0001")
-                if code or fake.writes()[:1] != [["update", "fx-d", "--if-assignee", "lead0001", "--if-status", "in_force", "--set-metadata", 'replaces=["fx-a", "fx-b"]',
+                # the decided fx-b is a draft, replaced in the release's Phase 0; the in-force fx-a it carried, in Phase 2
+                if code or fake.writes()[:1] != [["update", "fx-d", "--if-assignee", "lead0001", "--if-status", "in_force", "--set-metadata", 'replaces=["fx-b", "fx-a"]',
                                                   "--unset-metadata", "answers", "--json"]] \
-                        or [w[1] for w in fake.writes() if w[0] == "close"] != ["fx-a", "fx-b"] \
-                        or [stdin for args, stdin in fake.calls if args[0] == "batch"] != ["dep add fx-a fx-d supersedes\n", "dep add fx-b fx-d supersedes\n"]:
+                        or [w[1] for w in fake.writes() if w[0] == "close"] != ["fx-b", "fx-a"] \
+                        or [stdin for args, stdin in fake.calls if args[0] == "batch"] != ["dep add fx-b fx-d supersedes\n", "dep add fx-a fx-d supersedes\n"]:
                     raise ValueError(f"board ruling supersede must move a decided record's sets to the new one and supersede them: {fake.writes()}\n{output}")
                 busy = [*carried, record("fx-z", "open", "fx-b")]
                 fake = Fake(busy)
@@ -9310,8 +9314,8 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
             "config set": {"set_config", "setup", "share", "move_board"}, "config unset": {"move_board"},
             "init": {"setup", "fresh_join", "to_server"}, "backup": {"to_server"}, "flatten": {"move_board"},
             "dolt start": {"ensure_server"}, "dolt stop": {"stop_server"}, "dolt pull": {"Shared.pull"}, "dolt remote": {"share", "move_board"},
-            "dolt commit": {"setup", "share", "fresh_join", "move_board", "Shared.sync_once"}, "dolt push": {"move_board", "send_first", "Shared.sync_once"},
-            "sync": {"move_board", "send_first"},
+            "dolt commit": {"setup", "share", "fresh_join", "move_board", "Shared.sync_once"}, "dolt push": {"move_board", "send_first"},
+            "sync": {"move_board", "send_first", "Shared.sync_once"},
         }
         passers = {"bd", "bd_checked", "run_bd"}
         two_word = {"config", "gate", "comments", "dolt", "label"}
@@ -9673,7 +9677,7 @@ elif args[:1] == ["release"] and not list(itertools.takewhile(lambda a: not a.st
 elif args[:1] == ["release"] and "--dry-run" in args:
     # The board's write list, from the config: Go's inputs (--inputs) add to each record's `replaces`/`answers` (item metadata); each named decided
     # record is released (a decided row of the health config waits on its blockedBy, refused unless named too); each record a named one
-    # replaces and not closed is superseded by it; one replaced by two named records is a set conflict (no id); an answered question needs
+    # replaces and not closed is superseded by it (a decided one, a draft, in Phase 0, before the releases); one replaced by two named records is a set conflict (no id); an answered question needs
     # an open question this actor may close; config "editedAfterGo": records the go's stamp no longer matches (cell status.release-inputs).
     items = config.get("items", {})
     named = list(itertools.takewhile(lambda a: not a.startswith("--"), args[1:]))
@@ -9704,9 +9708,10 @@ elif args[:1] == ["release"] and "--dry-run" in args:
             refused.append({"id": q, "reason": f"{q}: held by {row['assignee']}; hand it off before closing it", "cell": "status.release"})
     pending_inputs = [i for i in named if given.get(i, {}).get("text") or any(
         set(given.get(i, {}).get(key) or []) - set(json.loads((items.get(i, {}).get("metadata") or {}).get(key) or "[]")) for key in ("replaces", "answers"))]
-    writes = [*({"write": "inputs", "id": i} for i in pending_inputs),
+    drafts = [(old, by) for old, by in linked if items.get(old, {}).get("status", "decided") == "decided"]  # Phase 0 replaces them
+    writes = [*({"write": "inputs", "id": i} for i in pending_inputs), *({"write": "draft", "id": old, "by": by} for old, by in drafts),
               *({"write": "release", "id": i} for i in named if items.get(i, {}).get("status", "decided") == "decided" and i not in displaced),
-              *({"write": "supersede", "id": old, "by": by} for old, by in linked),
+              *({"write": "supersede", "id": old, "by": by} for old, by in linked if (old, by) not in drafts),
               *({"write": "close", "id": q, "by": [i for qq, i in closes if qq == q]} for q in dict.fromkeys(q for q, _ in closes) if items.get(q, {}).get("status") != "closed")]
     print(json.dumps({"writes": [] if refused else writes, "skipped": [*displaced, *(q for q, _ in closes if items.get(q, {}).get("status") == "closed")], "refused": refused}))
 elif args[:1] in (["release"], ["supersede"]):
@@ -13396,6 +13401,17 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"rulings": [{"record": "fx-d3", "ruling": "r", "why": "w", "alternative": "a", "fails": "f", "evidence": "e", "sure": False}]}, cwd=repo)
             if shown(cwd=repo)["round"] is not None or "own ruling not sure: r" not in json.loads((session_dir / "state.json").read_text())["dropReasons"]["fx-d3"]:
                 raise ValueError(f"a set whose every record leaves ends the release with their reasons: {shown(cwd=repo)}")
+            edit_state(lambda document: document.update(dropReasons={}))
+            # Design L test 7: the empty set asks the board nothing. A premise hit at Board check takes the only record out before
+            # the board is asked for its plan: no `ruling release` call at all (Board check's own reads of the record come before).
+            proto("start", "release", "fx-d3", cwd=repo)
+            proto("step", stdin={"records": {"fx-d3": "unchanged"}}, cwd=repo)
+            calls()
+            proto("step", stdin={"checks": {"fx-d3": {**nones, "premise": [{"item": "fx-q9", "action": "wait"}]}}}, cwd=repo)
+            if asked := [c["args"] for c in calls() if c["args"][:1] == ["ruling"]]:
+                raise ValueError(f"the empty set must make no board ruling call: {asked}")
+            if shown(cwd=repo)["round"] is not None:
+                raise ValueError(f"a premise hit on the only record ends the release: {shown(cwd=repo)}")
             edit_state(lambda document: document.update(dropReasons={}))
             patch_config(items={rid: row for rid, row in items.items() if rid != "fx-d3"})
             calls()
