@@ -25,8 +25,11 @@ class Board:
 
     def run(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
         command = [env()['PROTOCOL_BOARD']] if env().get('PROTOCOL_BOARD') else [sys.executable, str(BOARD)]
-        return subprocess.run([*command, *args], input=stdin, capture_output=True, text=True, cwd=self.repo,
-                              env={**env(), 'BEADS_ACTOR': self.actor})
+        try:
+            return subprocess.run([*command, *args], input=stdin, capture_output=True, text=True, cwd=self.repo,
+                                  env={**env(), 'BEADS_ACTOR': self.actor})
+        except OSError as error:  # the round's checkout moved or went: a refusal, so best-effort callers (abandon) still finish
+            raise ProtocolError(f"board at {self.repo}: {error}") from None
 
     def checked(self, *args: str, stdin: str | None = None) -> str:
         result = self.run(*args, stdin=stdin)

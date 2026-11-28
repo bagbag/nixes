@@ -48,10 +48,10 @@ class Store:
         except ValueError as error:
             raise ProtocolError(f'unreadable protocol state {self.dir / "state.json"}: {error}') from None
         version = state.get('version')
-        if version == STATE_VERSION:
-            return state
         if type(version) is not int or version > STATE_VERSION:
             raise ProtocolError(f"protocol state version {version} is not {STATE_VERSION}: {self.dir}")
+        if version == STATE_VERSION:
+            return state
         r = state.get('round') if isinstance(state.get('round'), dict) else {}
         if r.get('step') not in (None, 'closed') and not abandoning:
             raise ProtocolError(f"run `protocol abandon` first: the open {r.get('protocol')} {r.get('id')} (step {r.get('step')}) was saved "

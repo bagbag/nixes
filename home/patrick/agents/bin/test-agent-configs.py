@@ -14137,6 +14137,14 @@ def test_protocol(root: Path, part: str) -> None:
             stale.write_text(json.dumps(saved), encoding="utf-8")
             if shown()["version"] != 2 or json.loads(stale.read_text(encoding="utf-8"))["version"] != 1:
                 raise ValueError("an older state with no open round reads as current, and a read saves nothing")
+            # An older round whose checkout is gone: abandon's claim release fails as a refusal, and the round still closes.
+            old_check = {**old_round, "protocol": "round", "id": "r8", "step": "check", "repo": str(tmp / "moved-away"), "claimed": ["x-1"]}
+            stale.write_text(json.dumps({**saved, "round": old_check}), encoding="utf-8")
+            proto("abandon", process=True)  # the real Board.run: the in-process fake board changes into the folder itself
+            if json.loads(stale.read_text(encoding="utf-8"))["round"]["step"] != "closed":
+                raise ValueError("abandon must close an older round whose checkout is gone")
+            stale.write_text(json.dumps({"version": 2.0}), encoding="utf-8")
+            refused("show", "--json", needle="version 2.0")
 
             # E: the real board path: bin/board with a fake bd (the board fixture) gives Collect its items and Related its hits.
             real = tmp / "real"
