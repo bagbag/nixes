@@ -1092,18 +1092,23 @@ def write_lock_released() -> Iterator[None]:
 
 @contextlib.contextmanager
 def cr_lock_released(cr: dict) -> Iterator[None]:
-    """write_lock_released around a change request's check or setup, then its row read again under the lock: what follows stores a
-    result, refreshes or lands on what the check saw, so a change meanwhile to its status, holder or review state refuses it."""
+    """write_lock_released around a change request's check or setup, with its row read under the lock before and after: what follows
+    stores a result, refreshes or lands on what the check saw, so a change meanwhile to its status, holder or review state refuses it.
+    The baseline is the row as it stands, the command's own earlier writes included (the snapshot dict may lag them)."""
     if not _write_lock:  # not held (no local board): nothing is released, nothing to read again
         yield
         return
-    seen = (cr.get('status'), cr.get('assignee') or '', opened_tip(cr))
+
+    def row() -> dict:
+        found = next(iter(bd_show([cr['id']], comments=False)), {})
+        return {'status': found.get('status'), 'holder': found.get('assignee') or '', 'review': opened_tip(found)} if found else {}
+    seen = row()
     with write_lock_released():
         yield
-    now = next(iter(bd_show([cr['id']], comments=False)), {})
-    if (now.get('status'), now.get('assignee') or '', opened_tip(now)) != seen:
+    now = row()
+    if now != seen:
         raise fault(f"{cr['id']}: changed during the check (now {now.get('status') or 'gone'}"
-                     f"{', held by ' + now['assignee'] if now.get('assignee') else ''}): run it again")
+                    f"{', held by ' + now['holder'] if now.get('holder') else ''}): run it again")
 
 
 def read_mark(beads: Path) -> dict | None:

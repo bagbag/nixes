@@ -35,6 +35,7 @@ import yaml
 # A wait ends on its condition; this deadline only ends a hang, so it is sized for a loaded machine (full checks run suites in parallel).
 HANG_GUARD = 120
 
+
 # User-only: Claude `disable-model-invocation: true` plus Codex's implicit-invocation policy.
 USER_ONLY_SKILLS = {"ask-advisor", "board-migrate", "question-me", "release-round", "retro", "role", "explain", "start-round", "round-intake", "cr-review"}
 EXPLICIT_ONLY_SKILLS = USER_ONLY_SKILLS
@@ -2690,10 +2691,17 @@ def loaded_board(root: Path, tmp_path: Path):
 
             return [args for args in self.writes() if not only_metadata(args)]
 
+    @contextlib.contextmanager
+    def fake_write_lock(blocking=True, start=None):
+        yield bool(board._write_lock)
+
     def invoke(argv, fake, actor="", now="2026-10-22T15:30:00+00:00"):
         board._prefix.clear()  # read once per process, as the real command does
         output, errors = io.StringIO(), io.StringIO()
-        with patch.object(board.subprocess, "run", fake), \
+        locked = bool(board._write_lock)  # a test holding the lock (patch.dict(board._write_lock)) takes the locked path
+        # The fake board takes no real write lock, wherever the suite runs (from a worktree, beads_dir finds the main checkout's .beads):
+        # a command sees the lock held only where a test sets board._write_lock itself. The lock is the real-bd suite's (t_lock).
+        with patch.object(board.subprocess, "run", fake), patch.object(board, "board_write_lock", fake_write_lock), \
                 patch.object(board, "utcnow", lambda: datetime.fromisoformat(shift_dates(now))), patch.object(board, "has_board", lambda: True), \
                 patch.dict(os.environ, {"BEADS_ACTOR": actor, "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), \
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
@@ -2773,8 +2781,8 @@ def loaded_board(root: Path, tmp_path: Path):
         if expected and fake_reads == [expected[0], "list", *expected[1:]] and any(
                 (issue.get("metadata") or {}).get("landing") or (issue.get("metadata") or {}).get("check_tip") for issue in fake.issues):
             expected = fake_reads  # a read command finishing a vouched landing reads the board again under the write lock (settle_landed)
-        if code != 0 and "changed during the check" in errors.getvalue():
-            expected = fake_reads  # a check with the lock released reads the change request again (cr_lock_released), then stops
+        if locked and [r for r in fake_reads if r != "show"] == [r for r in expected if r != "show"]:
+            expected = fake_reads  # under a held lock a check reads its change request before and after (cr_lock_released)
         # A command refused before its last read (unknown id, wrong holder) stops early.
         if fake_reads != expected and not (code != 0 and fake_reads == expected[:len(fake_reads)]):
             raise ValueError(f"board {argv[0]} must read {expected}, read {fake_reads}: {fake.calls}")
@@ -8431,7 +8439,9 @@ def test_board(root: Path, board_env, part: str) -> None:
                         commit(repo_root, "base-moves.txt", "b\n", "main moves under ed7")
                         view_of("ed7", issues7, edit=False)
                         Path(wt7, "e7.txt").write_text("changed\n", encoding="utf-8")
-                        code, _, errors, fake = edits("ed7", tip7, "--commit", "-m", "Fix", "--no-gate", "docs", issues=issues7)
+                        # Under a held lock (as on a local board): the checks' re-read compares with the row as the command's own writes left it.
+                        with open(Path(wt7).parent / "ed7-lock", "w") as lock_file, patch.dict(board._write_lock, {"handle": lock_file}):
+                            code, _, errors, fake = edits("ed7", tip7, "--commit", "-m", "Fix", "--no-gate", "docs", issues=issues7)
                         rebased7, main7 = git("rev-parse", "refs/heads/cr/ed7"), git("rev-parse", "main", cwd=repo_root)
                         if code or git("merge-base", rebased7, main7) != main7 \
                                 or f"check_tip={rebased7}" not in flat(fake) or f"check_base_tip={main7}" not in flat(fake) or "check_kind=none" not in flat(fake):
