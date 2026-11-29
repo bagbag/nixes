@@ -29,6 +29,10 @@ export const COUNTS = {
 /** `board console` counts: the round's, plus the agent steps the board adds. */
 export const BOARD_COUNTS = { ...COUNTS, toImplement: { ready: 90, held: 1, waiting: 1 }, deferred: { ready: 4, held: 0, waiting: 0 } }
 
+/** `board console` held rows: `count` decided records held by `holder` (the session's actor, or `actor/worker`). */
+export const decided = (count: number, holder = '617adf08'): { id: string; holder: string; status: string; mark: null }[] =>
+  Array.from({ length: count }, (_, i) => ({ id: `fx-d${holder.length}${i}`, holder, status: 'decided', mark: null }))
+
 export function roundJson(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     version: 3, session: SESSION, protocol: 'round', round: 'r4', step: 'check',

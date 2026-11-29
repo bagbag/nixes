@@ -173,8 +173,8 @@ export type ConsoleRound = {
   records: ConsoleRecord[]
   /** The last release, when it stopped: shown while no run is open, its records wait for a round. */
   stopped: { run: string; reason: string; ids: string[] } | null
-  /** What follows a close, the engine's knowledge: the release of the decided records the session holds (their count, read from the board at the last close or `protocol next`), and the model's stored proposal (`protocol next --set`). Null while a run is open or nothing waits; `rounds` is present, possibly empty, once a proposal is stored: an empty one offers only a compaction. */
-  next: { release?: { count: number }; rounds?: ConsoleProposal[] } | null
+  /** What follows a close: the model's stored proposal (`protocol next --set`). Null while a run is open or none is stored; `rounds` may be empty: an empty proposal offers only a compaction. The release is not here: its count is the console's (`releasableCount`). */
+  next: { rounds: ConsoleProposal[] } | null
   note: string | null
   /** The line the person reads after a dialog, from `answer --origin dialog`. */
   echo: string | null
@@ -195,8 +195,8 @@ export type ConsoleSession = {
 
 export type ConsoleAgent = { id: string; description: string; type: string; status: string }
 
-/** A hold on the board: its holder (actor, or actor/worker) and the board's idle or gone mark. */
-export type ConsoleHeld = { id: string; holder: string; mark: 'idle' | 'gone' | null }
+/** A hold on the board: its holder (actor, or actor/worker), the item's status and the board's idle or gone mark. */
+export type ConsoleHeld = { id: string; holder: string; status: string; mark: 'idle' | 'gone' | null }
 
 /** `board console` and this session's workers. */
 export type ConsoleBoard = {

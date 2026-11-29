@@ -22,40 +22,55 @@ export async function home($: $): Promise<string> {
   return value
 }
 
-async function registry($: $, args: readonly string[]): Promise<Ran> {
-  const ran = await $.process.run([binary(await home($), 'session'), ...args], { timeoutMs: 10_000 })
+export type Ran = { exitCode: number; stdout: string; stderr: string }
+
+/** The one place a tool of `~/.agents/bin` runs: its raw result. The board resolves the caller's actor from CLAUDE_CODE_SESSION_ID (board derived_actor). */
+async function run($: $, tool: string, args: readonly string[], options: { timeoutMs: number; stdin?: string; env?: Record<string, string> }): Promise<Ran> {
+  const ran = await $.process.run([`${await home($)}/.agents/bin/${tool}`, ...args], options)
   return { exitCode: ran.exitCode, stdout: ran.stdout, stderr: ran.stderr }
+}
+
+/** A run's stdout once it exited 0, else the failure naming `label`. */
+function stdoutOf(label: string, ran: Ran): string {
+  if (ran.exitCode !== 0) throw new EngineError(`${label}: exit ${ran.exitCode}: ${ran.stderr.trim() || ran.stdout.trim()}`)
+  return ran.stdout
+}
+
+function jsonOf(label: string, ran: Ran): unknown {
+  const out = stdoutOf(label, ran)
+  try {
+    return JSON.parse(out)
+  } catch {
+    throw new EngineError(`${label}: output is not JSON`)
+  }
+}
+
+function registry($: $, args: readonly string[]): Promise<Ran> {
+  return run($, 'session', args, { timeoutMs: 10_000 })
 }
 
 /** The registry's state dir (`session state-dir`, its owner); console-accept-notified markers live there. */
 export async function stateDir($: $): Promise<string> {
-  const ran = await registry($, ['state-dir'])
-  if (ran.exitCode !== 0 || ran.stdout.trim() === '') throw new EngineError(`session state-dir: exit ${ran.exitCode}: ${ran.stderr.trim()}`)
-  return ran.stdout.trim()
+  const out = stdoutOf('session state-dir', await registry($, ['state-dir'])).trim()
+  if (out === '') throw new EngineError('session state-dir: exit 0: no directory')
+  return out
 }
-const binary = (homeDir: string, name: string): string => `${homeDir}/.agents/bin/${name}`
-
-export type Ran = { exitCode: number; stdout: string; stderr: string }
 
 /** $.process.run's maximum: a Record of a large round runs for minutes (r4-q12). */
 const PROTOCOL_TIMEOUT_MS = 600_000
 
 /** Runs `protocol --session <id> <args>`; the tool relays this raw result. */
 export async function protocol($: $, session: string, args: readonly string[], stdin?: string): Promise<Ran> {
-  const homeDir = await home($)
-  const ran = await $.process.run([binary(homeDir, 'protocol'), '--session', session, ...args],
-    { timeoutMs: PROTOCOL_TIMEOUT_MS, ...(stdin === undefined ? {} : { stdin }) })
-  return { exitCode: ran.exitCode, stdout: ran.stdout, stderr: ran.stderr }
+  return run($, 'protocol', ['--session', session, ...args], { timeoutMs: PROTOCOL_TIMEOUT_MS, ...(stdin === undefined ? {} : { stdin }) })
 }
 
 async function protocolJson($: $, session: string, args: readonly string[], stdin?: unknown): Promise<unknown> {
-  const ran = await protocol($, session, args, stdin === undefined ? undefined : JSON.stringify(stdin))
-  if (ran.exitCode !== 0) throw new EngineError(`protocol ${args.join(' ')}: exit ${ran.exitCode}: ${ran.stderr.trim() || ran.stdout.trim()}`)
-  try {
-    return JSON.parse(ran.stdout)
-  } catch {
-    throw new EngineError(`protocol ${args.join(' ')}: output is not JSON`)
-  }
+  return jsonOf(`protocol ${args.join(' ')}`, await protocol($, session, args, stdin === undefined ? undefined : JSON.stringify(stdin)))
+}
+
+/** Runs a protocol verb whose answer is not read; a failure throws. */
+async function protocolSend($: $, session: string, verb: string, origin: 'plugin' | 'composer' | 'bridge', report: unknown): Promise<void> {
+  stdoutOf(`protocol ${verb}`, await protocol($, session, [verb, '--origin', origin], JSON.stringify(report)))
 }
 
 export async function show($: $, session: string): Promise<ConsoleRound> {
@@ -83,8 +98,7 @@ export async function pass($: $, session: string, origin: ConsolePassOrigin, inp
 /** Tells the engine the console dropped a stale action (logged in the round's history). */
 export async function dropped($: $, session: string, action: ConsoleAction): Promise<void> {
   const report = action.kind === 'pass' ? { kind: action.kind, id: action.id } : { kind: action.kind, marker: action.marker }
-  const ran = await protocol($, session, ['dropped', '--origin', 'plugin'], JSON.stringify(report))
-  if (ran.exitCode !== 0) throw new EngineError(`protocol dropped: exit ${ran.exitCode}: ${ran.stderr.trim()}`)
+  await protocolSend($, session, 'dropped', 'plugin', report)
 }
 
 /** What a /console-continue did (r7-q24): the pending pass it queued, the batch it reopened, or the step it woke the model at; none of them when it started nothing. */
@@ -92,8 +106,7 @@ export type ConsoleNudge = { pass?: string; batch?: string; step?: string }
 
 /** Logs a /console-continue or Continue press in the round's history, with what it did. */
 export async function nudged($: $, session: string, report: ConsoleNudge): Promise<void> {
-  const ran = await protocol($, session, ['nudged', '--origin', 'plugin'], JSON.stringify(report))
-  if (ran.exitCode !== 0) throw new EngineError(`protocol nudged: exit ${ran.exitCode}: ${ran.stderr.trim()}`)
+  await protocolSend($, session, 'nudged', 'plugin', report)
 }
 
 /**
@@ -117,8 +130,7 @@ export async function stampRelease($: $, session: string, origin: 'composer' | '
 
 /** Relays a person's chat message while a round is open (R-B9: the engine's quote check reads it). */
 export async function say($: $, session: string, origin: 'composer' | 'bridge', said: string): Promise<void> {
-  const ran = await protocol($, session, ['say', '--origin', origin], JSON.stringify({ text: said }))
-  if (ran.exitCode !== 0) throw new EngineError(`protocol say: exit ${ran.exitCode}: ${ran.stderr.trim()}`)
+  await protocolSend($, session, 'say', origin, { text: said })
 }
 
 /** `--origin`/`--session` or any prefix of them, bare or `=value`: the engine's argparse takes abbreviations, the last value winning. */
@@ -156,27 +168,15 @@ export function toolArgv(args: readonly string[]): { argv: string[] } | { refusa
 }
 
 export async function statusLine($: $, session: string): Promise<string> {
-  const ran = await protocol($, session, ['status', '--line'])
-  if (ran.exitCode !== 0) throw new EngineError(`protocol status --line: exit ${ran.exitCode}: ${ran.stderr.trim()}`)
-  return ran.stdout.trim()
+  return stdoutOf('protocol status --line', await protocol($, session, ['status', '--line'])).trim()
 }
 
-// The board resolves the caller's actor from CLAUDE_CODE_SESSION_ID (board derived_actor).
-async function board($: $, session: string, args: readonly string[]): Promise<Ran> {
-  const homeDir = await home($)
-  const ran = await $.process.run([binary(homeDir, 'board'), ...args],
-    { timeoutMs: 60_000, env: { CLAUDE_CODE_SESSION_ID: session } })
-  return { exitCode: ran.exitCode, stdout: ran.stdout, stderr: ran.stderr }
+function board($: $, session: string, args: readonly string[]): Promise<Ran> {
+  return run($, 'board', args, { timeoutMs: 60_000, env: { CLAUDE_CODE_SESSION_ID: session } })
 }
 
 async function boardJson($: $, session: string, args: readonly string[]): Promise<unknown> {
-  const ran = await board($, session, args)
-  if (ran.exitCode !== 0) throw new EngineError(`board ${args.join(' ')}: exit ${ran.exitCode}: ${ran.stderr.trim()}`)
-  try {
-    return JSON.parse(ran.stdout)
-  } catch {
-    throw new EngineError(`board ${args.join(' ')}: output is not JSON`)
-  }
+  return jsonOf(`board ${args.join(' ')}`, await board($, session, args))
 }
 
 /** One board item's fields for the pane's slot (`board show <id> --json`, one call); a failing or unreadable call throws. */
@@ -195,7 +195,7 @@ export async function boardRead($: $, session: string, id: string): Promise<{ te
 
 /** `board review open <id>`: the board opens the item for your review in its own worktree, on its own branch, and prints the path to open (stdout); a refusal comes back as `error` (its stderr). */
 export async function boardReviewOpen($: $, session: string, id: string): Promise<{ open: string | null; error: string | null }> {
-  const ran = await $.process.run([binary(await home($), 'board'), 'review', 'open', id], { timeoutMs: 60_000, env: { CLAUDE_CODE_SESSION_ID: session } })
+  const ran = await board($, session, ['review', 'open', id])
   const open = ran.stdout.trim().split('\n').pop()?.trim() ?? ''
   if (ran.exitCode === 0 && open !== '') return { open, error: null }
   return { open: null, error: ran.stderr.trim() || ran.stdout.trim() || `exit ${ran.exitCode}` }
@@ -227,7 +227,7 @@ export async function boardViews($: $, session: string): Promise<ConsoleBoard> {
 /** The repository's scratch line (`scratch status --line`) for the pane; null when there is none, and when scratch fails or is missing: the line is a courtesy, never an error row. */
 export async function scratchLine($: $): Promise<string | null> {
   try {
-    const ran = await $.process.run([binary(await home($), 'scratch'), 'status', '--line'], { timeoutMs: 10_000 })
+    const ran = await run($, 'scratch', ['status', '--line'], { timeoutMs: 10_000 })
     const line = ran.exitCode === 0 ? ran.stdout.trim() : ''
     return line === '' ? null : line
   } catch {
@@ -256,17 +256,14 @@ export function parseBoardConsole(raw: unknown): Omit<ConsoleBoard, 'agents' | '
 
 /** The registry entry (`session show`, its owner), or null while the session has no registered role. */
 export async function readRole($: $, session: string): Promise<ConsoleRole | null> {
-  const ran = await registry($, ['show', session])
-  if (ran.exitCode !== 0) throw new EngineError(`session show: exit ${ran.exitCode}: ${ran.stderr.trim()}`)
-  const raw = record(JSON.parse(ran.stdout))
+  const raw = record(JSON.parse(stdoutOf('session show', await registry($, ['show', session]))))
   const role = text(raw.role)
   return role === '' ? null : { session, role, actor: text(raw.actor), tool: text(raw.tool) }
 }
 
 /** Sets a named session's worker count, this session's or another's (`session set-workers`). */
 export async function setWorkers($: $, session: string, workers: string): Promise<void> {
-  const ran = await registry($, ['set-workers', session, '--workers', workers])
-  if (ran.exitCode !== 0) throw new EngineError(`session set-workers: exit ${ran.exitCode}: ${ran.stderr.trim()}`)
+  stdoutOf('session set-workers', await registry($, ['set-workers', session, '--workers', workers]))
 }
 
 // Parsing: the engine owns the shape; a missing field reads as empty, a wrong version fails.
@@ -277,6 +274,7 @@ const list = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
 const count = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) ? value : 0
 const nullableText = (value: unknown): string | null => typeof value === 'string' ? value : null
+const texts = (value: unknown): string[] => list(value).map(text).filter(one => one !== '')
 
 export function parsePending(value: unknown): ConsolePending | null {
   if (value === null || value === undefined) return null
@@ -320,10 +318,10 @@ function parseQuestion(value: unknown): ConsoleQuestion {
     title: text(raw.title) || text(raw.text),
     kind: 'decision',
     status: (STATUSES.includes(status) ? status : 'draft') as ConsoleQuestion['status'],
-    waitsOn: list(raw.waitsOn).map(text).filter(id => id !== ''),
+    waitsOn: texts(raw.waitsOn),
     waitsFor: nullableText(raw.waitsFor),
-    settles: list(raw.settles).map(text).filter(id => id !== ''),
-    holds: list(raw.holds).map(text).filter(id => id !== ''),
+    settles: texts(raw.settles),
+    holds: texts(raw.holds),
     overlaps: list(raw.overlaps).map(one => ({ id: text(record(one).id), title: text(record(one).title), outcome: nullableText(record(one).outcome) })).filter(one => one.id !== ''),
     answer: nullableText(raw.answer),
     answeredAt: nullableText(raw.answeredAt),
@@ -351,29 +349,24 @@ function parseProgress(value: unknown): ConsoleProgress | null {
   return {
     items: count(raw.items), points: count(raw.points), classified: count(raw.classified),
     candidates: typeof raw.candidates === 'number' ? raw.candidates : null,
-    selected: list(raw.selected).map(text).filter(id => id !== ''),
+    selected: texts(raw.selected),
   }
 }
 
 function parseNext(value: unknown): ConsoleRound['next'] {
   const raw = record(value)
-  const release = record(raw.release)
   const rounds = list(raw.rounds).map((one): ConsoleProposal => {
     const proposed = record(one)
     const estimate = record(proposed.estimate)
     const titles = record(proposed.idTitles)
-    const ids = list(proposed.ids).map(text).filter(id => id !== '')
+    const ids = texts(proposed.ids)
     return {
       ids, idTitles: Object.fromEntries(ids.map(id => [id, text(titles[id])])), title: text(proposed.title), summary: text(proposed.summary),
       estimate: typeof estimate.questions === 'number' && typeof estimate.unblocks === 'number' ? { questions: estimate.questions, unblocks: estimate.unblocks } : null,
       why: text(proposed.why), fresh: proposed.fresh === true,
     }
   }).filter(one => one.title !== '')
-  const next: NonNullable<ConsoleRound['next']> = {
-    ...(count(release.count) === 0 ? {} : { release: { count: count(release.count) } }),
-    ...(Array.isArray(raw.rounds) ? { rounds } : {}),
-  }
-  return Object.keys(next).length === 0 ? null : next
+  return Array.isArray(raw.rounds) ? { rounds } : null
 }
 
 export function parseRound(value: unknown): ConsoleRound {
@@ -399,12 +392,12 @@ export function parseRound(value: unknown): ConsoleRound {
     questions: list(raw.questions).map(parseQuestion),
     retired: list(raw.retired).map(parseRetired).filter(one => one.id !== ''),
     batch: batch === null ? null : { marker: text(batch.marker), questions: list(batch.questions) as ConsoleDialogQuestion[], notice: text(batch.notice) },
-    dropped: list(raw.dropped).map(text).filter(id => id !== ''),
+    dropped: texts(raw.dropped),
     progress: parseProgress(raw.progress),
     log: list(raw.log).map(one => ({ at: text(record(one).at), text: text(record(one).text) })).filter(one => one.text !== ''),
     records: list(raw.records).map(parseRecord).filter(one => one.id !== ''),
     stopped: raw.stopped === null || raw.stopped === undefined ? null
-      : { run: text(record(raw.stopped).run), reason: text(record(raw.stopped).reason), ids: list(record(raw.stopped).ids).map(text).filter(id => id !== '') },
+      : { run: text(record(raw.stopped).run), reason: text(record(raw.stopped).reason), ids: texts(record(raw.stopped).ids) },
     next: parseNext(raw.next),
     isContextLarge: false,
     note: nullableText(raw.note),
@@ -431,10 +424,10 @@ function parseCr(value: unknown): ConsoleCr {
       state: oneOf(check.state, CHECK_STATES as readonly ConsoleCheckState[]) ?? 'unchecked', tip: nullableText(check.tip), baseTip: nullableText(check.baseTip),
       at: nullableText(check.at), result: oneOf(check.result, ['pass', 'fail']),
       kind: oneOf(check.kind, ['full', 'targeted', 'none']) ?? 'full', command: nullableText(check.command), reason: nullableText(check.reason),
-      newFailures: Array.isArray(check.newFailures) ? list(check.newFailures).map(text).filter(one => one !== '') : null,
+      newFailures: Array.isArray(check.newFailures) ? texts(check.newFailures) : null,
       baseCount: typeof check.baseCount === 'number' ? check.baseCount : null, tipCount: typeof check.tipCount === 'number' ? check.tipCount : null,
     },
-    parent: nullableText(raw.parent), children: list(raw.children).map(text).filter(id => id !== ''),
+    parent: nullableText(raw.parent), children: texts(raw.children),
     unblocks: count(raw.unblocks), unblocksDirect: count(raw.unblocksDirect), shares: count(raw.shares), milestone: nullableText(raw.milestone),
     after: nullableText(raw.after), open: oneOf(raw.open, ['review', 'look']),
     priority: typeof raw.priority === 'number' ? raw.priority : 9, ownPriority: typeof raw.ownPriority === 'number' ? raw.ownPriority : 9,
@@ -451,26 +444,26 @@ function parseCr(value: unknown): ConsoleCr {
 function parseProblem(value: unknown): ConsoleProblem {
   const raw = record(value)
   const next = record(raw.next)
-  return { kind: text(raw.kind), text: text(raw.text), next: { action: text(next.action), command: nullableText(next.command), paths: list(next.paths).map(text).filter(one => one !== '') } }
+  return { kind: text(raw.kind), text: text(raw.text), next: { action: text(next.action), command: nullableText(next.command), paths: texts(next.paths) } }
 }
 
 function parseReview(value: unknown): ConsoleReview | null {
   if (value === null || value === undefined) return null
   const raw = record(value)
-  return { opened: text(raw.opened), edited: typeof raw.edited === 'boolean' ? raw.edited : null, files: list(raw.files).map(text).filter(one => one !== '') }
+  return { opened: text(raw.opened), edited: typeof raw.edited === 'boolean' ? raw.edited : null, files: texts(raw.files) }
 }
 
 function parseRetired(value: unknown): ConsoleRetired {
   const raw = record(value)
   return {
-    id: text(raw.id), title: text(raw.title), covers: list(raw.covers).map(text).filter(one => one !== ''), reason: text(raw.reason),
+    id: text(raw.id), title: text(raw.title), covers: texts(raw.covers), reason: text(raw.reason),
     ruling: text(raw.ruling), why: text(raw.why), alternative: text(raw.alternative), fails: text(raw.fails), evidence: text(raw.evidence),
   }
 }
 
 function parseHeld(value: unknown): ConsoleHeld {
   const raw = record(value)
-  return { id: text(raw.id), holder: text(raw.holder), mark: raw.mark === 'idle' || raw.mark === 'gone' ? raw.mark : null }
+  return { id: text(raw.id), holder: text(raw.holder), status: text(raw.status), mark: raw.mark === 'idle' || raw.mark === 'gone' ? raw.mark : null }
 }
 
 function parseSession(value: unknown): ConsoleSession {
@@ -481,7 +474,7 @@ function parseSession(value: unknown): ConsoleSession {
     role: text(raw.role),
     actor: text(raw.actor),
     tool: text(raw.tool),
-    pulls: list(raw.pulls).map(text).filter(pull => pull !== ''),
+    pulls: texts(raw.pulls),
     holds: count(raw.holds),
     workers: workers === null ? null : { active: count(workers.active), cap: count(workers.cap) },
     state: text(raw.state),

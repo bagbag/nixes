@@ -22,10 +22,17 @@ export const pullsText = (pulls: readonly string[]): string =>
  * hold idle or gone. The pane lists their holds in one line instead of session rows.
  */
 export function staleSessions(board: ConsoleBoard): Set<string> {
-  const holdsOf = (actor: string) => board.held.filter(one => one.holder === actor || one.holder.startsWith(`${actor}/`))
   return new Set(board.sessions.filter(one => one.state === 'gone'
-    || (one.state === '' && one.holds > 0 && holdsOf(one.actor).every(hold => hold.mark !== null))).map(one => one.actor))
+    || (one.state === '' && one.holds > 0 && holdsOf(board, one.actor).every(hold => hold.mark !== null))).map(one => one.actor))
 }
+
+/** The holds of one session: its own and its workers' (`actor/worker`). */
+const holdsOf = (board: ConsoleBoard, actor: string): ConsoleBoard['held'] =>
+  board.held.filter(one => one.holder === actor || one.holder.startsWith(`${actor}/`))
+
+/** What a bare release takes: the decided records this session holds (board console's facts, workers' included) minus the ones a release dropped or stopped (the engine's `dropped`). */
+export const releasableCount = (board: ConsoleBoard | null, role: ConsoleRole | null, round: ConsoleRound | null): number =>
+  board === null || role === null || round === null ? 0 : holdsOf(board, role.actor).filter(one => one.status === 'decided' && !round.dropped.includes(one.id)).length
 
 export const staleHolds = (board: ConsoleBoard, stale: Set<string>): { id: string; actor: string }[] =>
   board.held.map(one => ({ id: one.id, actor: one.holder.split('/')[0] ?? '' })).filter(one => stale.has(one.actor))

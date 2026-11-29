@@ -15,7 +15,7 @@ import type { DialogInput } from './gate'
 import { drawBand, drawPane, drawPlaced, PANE_MIN_COLUMNS, suggestions } from './pane'
 import { addGate, deferCommand, getBoard, getGate, getPass, getPrinted, getPersonOrigin, getRole, getRound, releaseRefresh, setAskSent, setPaneDismissed, setPersonOrigin, setPrinted, setRound, setTurnRunning, takeDeferred } from './state'
 import {
-  compactedNote, consoleText, DECLINED_TEXT, declinedNote, keepRoundText, NO_QUESTION_TEXT, protocolCallText, protocolResultText, STALE_PASS_TEXT, toolFailedText, TOOL_IDLE_TEXT, unsavedNote,
+  compactedNote, consoleText, DECLINED_TEXT, declinedNote, keepRoundText, NO_QUESTION_TEXT, protocolCallText, protocolResultText, releasableCount, STALE_PASS_TEXT, toolFailedText, TOOL_IDLE_TEXT, unsavedNote,
 } from './words'
 
 const PROTOCOL_TOOL = 'mcp__console__protocol'
@@ -271,7 +271,7 @@ export const register: Register = on => {
     const args = e.args.trim() || '1'  // bare /start-round is row 1
     const ctx = await context($)
     const round = ctx.isRoundRole ? await refreshRound($, ctx.session) : null
-    const row = suggestions(round).find(one => one.kind === 'round' && String(one.number) === args)
+    const row = suggestions(round, 0).find(one => one.kind === 'round' && String(one.number) === args)
     if (row === undefined || row.kind !== 'round' || !row.isCompacting) return next(e)
     $.clock.after(0, () => compactThenStart($, args, row.title).catch(failOpen($, 'starting the next round')))
     return { text: '' }
@@ -290,7 +290,7 @@ export const register: Register = on => {
     if (ctx.isRoundRole) await refreshRound($, ctx.session)
     const board = ctx.isActive ? await refreshBoard($, ctx) : await getBoard($)
     const round = await getRound($)
-    return { text: consoleText(role, board, round, ctx.isRoundRole, role.role === 'autopilot' ? [] : suggestions(round)) }
+    return { text: consoleText(role, board, round, ctx.isRoundRole, role.role === 'autopilot' ? [] : suggestions(round, releasableCount(board, role, round))) }
   })
 
   on('command.run', { command: 'console-item' }, async ($, e) => {

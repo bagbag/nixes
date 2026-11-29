@@ -40,7 +40,7 @@ unblocks ~M items`, plus `· compacts first` for a
 stored proposal without rounds, shows only then too), the first row recommended
 in the theme's `suggestion` color; the summary is a dim wrapping second line, the
 model's `why` the Start's hover hint; a click on a row that names ids lists the
-leading questions by title, each opening its item; Release Round and a compact-only proposal show here too; none of it while the role is
+leading questions by title, each opening its item; Release Round (M records: the decided records this session and its workers hold, the console's join of `board console`'s `held` rows (with their status) and the engine's `dropped` ids from `show`; none held, no row) and a compact-only proposal show here too; none of it while the role is
 autopilot, which nobody starts a round or a release for), else the open run (title,
 summary, step words, questions: up to 10 of any kind show whole, beyond that 10
 show, the asked ones and the 2 latest answered first, then upcoming, held and

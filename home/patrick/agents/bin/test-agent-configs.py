@@ -3977,7 +3977,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         raise ValueError("the console's contract counts name steps board console does not count")
                 if {key: value for key, value in console_json.items() if key != "items"} != {  # items: checked against the held items above
                                     "sessions": position_view["sessions"],
-                                    "held": [{"id": h["id"], "holder": h["holder"], "mark": h["mark"]} for h in position_view["held"]]}:
+                                    "held": [{"id": h["id"], "holder": h["holder"], "mark": h["mark"], "status": h["status"]} for h in position_view["held"]]}:
                     raise ValueError(f"board console must equal the health counts, mine items and position sessions: {text[:1500]}")
                 # The accept queue is computed once per console run, and handed to the rows' refresh mark.
                 # The fixture holds unheld accept-stage requests, whose claimability asks for the queue's head.

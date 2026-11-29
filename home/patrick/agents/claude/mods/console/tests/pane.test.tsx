@@ -2,11 +2,11 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { cr } from './board-console-contract'
-import { BATCH, HOME, NO_ROUND, notices, PANE_PROPS, roundJson, SESSION, world } from './fixture'
+import { BATCH, decided, HOME, NO_ROUND, notices, PANE_PROPS, roundJson, SESSION, world } from './fixture'
 import { parseBoardConsole, parseRound } from '../hooks/engine'
 import type { ConsoleBoard } from '../types'
 import { suggestions } from '../hooks/pane'
-import { consoleText, openDialogText, protocolCallText, protocolResultText, pullsText, recommendationText, roundWords, suggestionText } from '../hooks/words'
+import { consoleText, openDialogText, protocolCallText, protocolResultText, pullsText, recommendationText, releasableCount, roundWords, suggestionText } from '../hooks/words'
 
 const PANE = { plugin: 'console', component: 'Pane', requestId: 'console', props: PANE_PROPS } as const
 const BAND = {
@@ -397,7 +397,7 @@ describe('band', () => {
   const closed = (next: unknown) => roundJson({ round: null, step: null, check: null, pending: null, batch: null, questions: [], next })
 
   test('after a close with records to release the band offers Release Round in the suggestion color', async ($, on) => {
-    const { w, clock } = world(on, { round: closed({ release: { count: 3 } }) })
+    const { w, clock } = world(on, { round: closed(null), held: decided(3) })
     await ready($, clock)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
     expect(await texts(ui)).toContain('3 records decided ·')
@@ -414,7 +414,7 @@ describe('band', () => {
   })
 
   test('the band and the pane show the count of decided records the session holds: one Release Round takes all of them', async ($, on) => {
-    const { clock } = world(on, { round: closed({ release: { count: 5 } }) })
+    const { clock } = world(on, { round: closed(null), held: [...decided(4), ...decided(1, '617adf08/worker1')] })
     await ready($, clock)
     const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
     expect(await texts(band)).toContain('5 records decided ·')
@@ -472,7 +472,7 @@ describe('band', () => {
     const lead = { session: SESSION, role: 'lead', actor: '617adf08', tool: 'claude' }
     const solo = { ...lead, role: 'solo' }
     const autopilot = { ...lead, role: 'autopilot' }
-    const proposed = { rounds: [{ ids: [], title: 'Cache questions', summary: 'one store', estimate: { questions: 3, unblocks: 8 }, why: 'same module', fresh: false }], release: { count: 2 } }
+    const proposed = { rounds: [{ ids: [], title: 'Cache questions', summary: 'one store', estimate: { questions: 3, unblocks: 8 }, why: 'same module', fresh: false }] }
     const closedWith = (next: unknown) => roundJson({ round: null, step: null, check: null, pending: null, batch: null, questions: [], next })
 
     test("while autopilot a Solo button is in the band and the Actions; a press runs /role solo as the person's press", async ($, on) => {
@@ -542,7 +542,7 @@ describe('band', () => {
     })
 
     test('while autopilot the pane hides the proposals, Start and Release Round; solo shows them', async ($, on) => {
-      const { clock } = world(on, { role: autopilot, round: closedWith(proposed) })
+      const { clock } = world(on, { role: autopilot, round: closedWith(proposed), held: decided(2) })
       await ready($, clock)
       let pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
       expect(await pane.find({ key: 'sg-round-0-start' })).toBeUndefined()
@@ -557,7 +557,7 @@ describe('band', () => {
     })
 
     test('while solo an Autopilot button is in the Actions only; a press runs /role autopilot', async ($, on) => {
-      const { w, clock } = world(on, { role: solo, round: closedWith(proposed) })
+      const { w, clock } = world(on, { role: solo, round: closedWith(proposed), held: decided(2) })
       await ready($, clock)
       const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
       expect(await texts(pane)).toContain('the next step, proposed')
@@ -1195,31 +1195,42 @@ describe('suggestions', () => {
   const parsed = (next: unknown) => ({ ...parseRound(closed(next)), isContextLarge: true })
 
   test('suggestions() offers rounds first (the first recommended), then Release Round, then a compact-only proposal', () => {
-    expect(suggestions(null)).toEqual([])
-    expect(suggestions(parsed(null))).toEqual([])
-    expect(suggestions(parsed({ release: { count: 3 } }))).toEqual([
+    expect(suggestions(null, 3)).toEqual([])
+    expect(suggestions(parsed(null), 0)).toEqual([])
+    expect(suggestions(parsed(null), 3)).toEqual([
       { kind: 'release', key: 'release', count: 3, isRecommended: true }])
-    expect(suggestions(parsed(PROPOSED)).map(one => [one.kind, one.key, one.isRecommended])).toEqual([['round', 'round-0', true], ['round', 'round-1', false]])
-    expect(suggestions(parsed(PROPOSED))[1]).toMatchObject({ ids: ['tstdl-c'], idTitles: { 'tstdl-c': 'Retry backoff' }, number: 2, fresh: true, isCompacting: true })
-    expect(suggestions(parsed(PROPOSED))[0]).toMatchObject({ ids: [], idTitles: {}, number: 1, fresh: false, isCompacting: false })
-    expect(suggestions(parsed({ ...PROPOSED, release: { count: 1 } })).map(one => [one.kind, one.isRecommended]))
+    expect(suggestions(parsed(PROPOSED), 0).map(one => [one.kind, one.key, one.isRecommended])).toEqual([['round', 'round-0', true], ['round', 'round-1', false]])
+    expect(suggestions(parsed(PROPOSED), 0)[1]).toMatchObject({ ids: ['tstdl-c'], idTitles: { 'tstdl-c': 'Retry backoff' }, number: 2, fresh: true, isCompacting: true })
+    expect(suggestions(parsed(PROPOSED), 0)[0]).toMatchObject({ ids: [], idTitles: {}, number: 1, fresh: false, isCompacting: false })
+    expect(suggestions(parsed(PROPOSED), 1).map(one => [one.kind, one.isRecommended]))
       .toEqual([['round', true], ['round', false], ['release', false]])
-    expect(suggestions(parsed({ rounds: [] }))).toEqual([{ kind: 'compact', key: 'compact', isRecommended: true }])
+    expect(suggestions(parsed({ rounds: [] }), 0)).toEqual([{ kind: 'compact', key: 'compact', isRecommended: true }])
     // a proposal with rounds has no Compact suggestion of its own
-    expect(suggestions(parsed({ rounds: [PROPOSED.rounds[0]] })).map(one => one.kind)).toEqual(['round'])
+    expect(suggestions(parsed({ rounds: [PROPOSED.rounds[0]] }), 0).map(one => one.kind)).toEqual(['round'])
+  })
+
+  test('the release count is the session\'s held decided records, its workers\' included, minus the round\'s dropped ones', () => {
+    const held = [...decided(3), ...decided(1, '617adf08/worker1'), ...decided(2, 'bbbb2222'), { id: 'fx-open', holder: '617adf08', status: 'open', mark: null }]
+    const board = { ...parseBoardConsole({ held }), agents: [], scratch: null, error: null }
+    const lead = { session: SESSION, role: 'lead', actor: '617adf08', tool: 'claude' }
+    const closedRound = (dropped: string[]) => parseRound(roundJson({ round: null, step: null, check: null, pending: null, batch: null, questions: [], next: null, dropped }))
+    expect(releasableCount(board, lead, closedRound([]))).toBe(4)
+    expect(releasableCount(board, lead, closedRound([held[0]!.id, held[3]!.id]))).toBe(2)
+    expect(releasableCount(board, lead, closedRound(held.map(one => one.id)))).toBe(0)
+    expect(releasableCount(null, lead, closedRound([]))).toBe(0)
   })
 
   test('below the size limit no row compacts first and a compact-only proposal is not offered', () => {
     const small = (next: unknown) => parseRound(closed(next))
     expect(small(PROPOSED).isContextLarge).toBe(false)
-    expect(suggestions(small(PROPOSED)).map(one => one.kind === 'round' ? one.isCompacting : 'other')).toEqual([false, false])
-    expect(suggestions(small({ rounds: [] }))).toEqual([])
-    expect(suggestions(small({ rounds: [], release: { count: 1 } })).map(one => one.kind)).toEqual(['release'])
+    expect(suggestions(small(PROPOSED), 0).map(one => one.kind === 'round' ? one.isCompacting : 'other')).toEqual([false, false])
+    expect(suggestions(small({ rounds: [] }), 0)).toEqual([])
+    expect(suggestions(small({ rounds: [] }), 1).map(one => one.kind)).toEqual(['release'])
   })
 
   test('suggestions() stays empty while a round is open', () => {
-    expect(suggestions(parseRound(roundJson()))).toEqual([])
-    expect(suggestions(parseRound(roundJson({ next: PROPOSED })))).toEqual([])
+    expect(suggestions(parseRound(roundJson()), 3)).toEqual([])
+    expect(suggestions(parseRound(roundJson({ next: PROPOSED })), 3)).toEqual([])
   })
 
   test('the pane lists a row per round with its Start, the recommended one in the suggestion color; a row that names ids opens them inline', async ($, on) => {
@@ -1283,7 +1294,7 @@ describe('suggestions', () => {
   })
 
   test('Release Round and a compact-only proposal show among the proposals, and their Actions twins take the suggestion color exactly then', async ($, on) => {
-    const { w, clock } = world(on, { round: closed({ release: { count: 3 } }) })
+    const { w, clock } = world(on, { round: closed(null), held: decided(3) })
     await ready($, clock)
     let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     const color = async (text: string) => (await ui.findAll({ type: 'Text', text })).filter(one => one.text === text).map(one => one.props.color)
@@ -1295,6 +1306,7 @@ describe('suggestions', () => {
     expect(w.commands).toEqual([{ command: 'release-round', args: '' }])
     await ui.unmount()
     w.round = closed({ rounds: [] })
+    w.held = []  // nothing decided is held: no release row
     await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
     await clock.settle()
     ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -1315,7 +1327,7 @@ describe('suggestions', () => {
   })
 
   test('a press returns before its engine call: a slow release stamp runs after it, then the command (the press budget)', async ($, on) => {
-    const { w, clock } = world(on, { round: closed({ release: { count: 3 } }) })
+    const { w, clock } = world(on, { round: closed(null), held: decided(3) })
     await ready($, clock)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     let release = () => {}
@@ -1552,20 +1564,20 @@ describe('suggestions', () => {
     })
 
     test('suggestionText: the title, the model\'s estimates, and what Start does first', () => {
-      const rows = suggestions(parsed(PROPOSED)).flatMap(one => one.kind === 'round' ? [suggestionText(one)] : [])
+      const rows = suggestions(parsed(PROPOSED), 0).flatMap(one => one.kind === 'round' ? [suggestionText(one)] : [])
       expect(rows).toEqual(['Cache questions · ~3 questions · unblocks ~8 items', 'Queue retry · ~1 question · unblocks ~5 items · compacts first'])
-      const old = suggestions(parsed(OLD))[0]
+      const old = suggestions(parsed(OLD), 0)[0]
       expect(old?.kind === 'round' ? suggestionText(old) : '').toBe('Old row')
     })
 
     test('/console text lists a line per proposal with its summary and the command to type', () => {
       const role = { session: SESSION, role: 'lead', actor: '617adf08', tool: 'claude' } as never
       const round = parsed(PROPOSED)
-      const text = consoleText(role, null, round, true, suggestions(round))
+      const text = consoleText(role, null, round, true, suggestions(round, 0))
       expect(text).toContain('Suggestions\n  1. Cache questions · ~3 questions · unblocks ~8 items · Which cache store both modules use. · type /start-round 1\n')
       expect(text).toContain("  2. Queue retry · ~1 question · unblocks ~5 items · compacts first · How a failed queue job is retried, the user's way. · type /start-round 2")
       expect(consoleText(role, null, round, true, [])).not.toContain('Suggestions')
-      expect(consoleText(role, null, round, false, suggestions(round))).not.toContain('Suggestions')  // an agent has no rounds
+      expect(consoleText(role, null, round, false, suggestions(round, 0))).not.toContain('Suggestions')  // an agent has no rounds
     })
   })
 })

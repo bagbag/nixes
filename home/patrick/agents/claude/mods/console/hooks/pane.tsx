@@ -8,7 +8,7 @@ import type { ConsoleBoard, ConsoleCr, ConsoleItem, ConsoleQuestion, ConsoleReco
 import { crPressKey, pressAcceptCr, pressContinue, pressOpenCr, pressOpenItem, pressOpenOverlaps, pressOpenSettles, pressOpenSuggestion, pressRequestReviewCr, pressReturnCr, pressUpdateCr, pressRole, pressRun, pressStart, pressView, pressWalkCr, pressWorkers, queuedRuns, runKey } from './core'
 import { isRoundOpen, RELEASE_COMMAND, ROUND_ROLES, START_COMMAND } from './engine'
 import { getBoard, getExpanded, getFocus, getOpened, getPass, getPlaced, getPressing, getRole, getRound, getRoundError, getTurnRunning, setFocus, toggleExpanded } from './state'
-import { answerText, canUpdateCr, COUNT_GROUPS, countText, crDetailsText, crFailureParts, crFileHref, crMarks, crNewCountText, crKind, crPriorityHint, crPriorityText, crRowCheckText, crRows, crRowStageText, crSummaryText, crTreeText, crUnblocksHint, crUnblocksText, displayId, displayIds, fitText, canAcceptCr, isCrAccepting, GROUND_BASE, plural, pullsText, recommendationMark, recommendationText, roleText, roundWords, runNoun, staleHolds, staleSessions, startHint, STEP_BACK_BASE, suggestionText } from './words'
+import { answerText, canUpdateCr, COUNT_GROUPS, countText, crDetailsText, crFailureParts, crFileHref, crMarks, crNewCountText, crKind, crPriorityHint, crPriorityText, crRowCheckText, crRows, crRowStageText, crSummaryText, crTreeText, crUnblocksHint, crUnblocksText, displayId, displayIds, fitText, canAcceptCr, isCrAccepting, GROUND_BASE, plural, pullsText, recommendationMark, recommendationText, roleText, roundWords, releasableCount, runNoun, staleHolds, staleSessions, startHint, STEP_BACK_BASE, suggestionText } from './words'
 import type { CrKind, LensCommand } from './words'
 
 type $ = EngineInterface
@@ -35,18 +35,18 @@ const COUNT_LABEL_WIDTH = Math.max(...COUNT_GROUPS.map(group => group.key.length
 const SESSION_COLUMNS = { role: 7, tool: 8, actor: 10, pulls: 9, holds: 9, workers: 13, state: 9 } as const
 
 /**
- * The steps to offer while no run is open: the model's proposed rounds (the first recommended), then the pending release,
- * then a compact-only proposal (a stored proposal without rounds). Only a large context compacts: the model knows a round reuses nothing, the console knows
+ * The steps to offer while no run is open: the model's proposed rounds (the first recommended), then the pending release
+ * (`releasable` records: `releasableCount`), then a compact-only proposal (a stored proposal without rounds). Only a large context compacts: the model knows a round reuses nothing, the console knows
  * there is something to drop (r21). Nothing while a run is open (the band's own state); a dialog does not hide them, a run may start behind it (r2-q10); the pane, the band and
  * the Actions twins all read this one function.
  */
-export function suggestions(round: ConsoleRound | null): ConsoleSuggestion[] {
-  if (round === null || isRoundOpen(round) || round.next === null) return []
-  const { release, rounds } = round.next
+export function suggestions(round: ConsoleRound | null, releasable: number): ConsoleSuggestion[] {
+  if (round === null || isRoundOpen(round)) return []
+  const rounds = round.next?.rounds
   const isLarge = round.isContextLarge
   const found: ConsoleSuggestion[] = [
     ...(rounds ?? []).map((one, i) => ({ ...one, kind: 'round' as const, key: `round-${i}`, number: i + 1, isCompacting: one.fresh && isLarge, isRecommended: false })),
-    ...(release === undefined ? [] : [{ kind: 'release' as const, key: 'release', count: release.count, isRecommended: false }]),
+    ...(releasable === 0 ? [] : [{ kind: 'release' as const, key: 'release', count: releasable, isRecommended: false }]),
     ...(rounds !== undefined && rounds.length === 0 && isLarge ? [{ kind: 'compact' as const, key: 'compact', isRecommended: false }] : []),
   ]
   return found.map((one, i) => ({ ...one, isRecommended: i === 0 }))
@@ -88,6 +88,17 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
   /** The id column: as wide as the widest id shown in it. */
   const idWidth = (ids: readonly string[]) => Math.max(0, ...ids.map(id => shown(id).length)) + ID_GAP
   const dimId = (id: string) => <Text color="inactive">{shown(id)}</Text>
+  /** The one id/title row: `before` (a state or step column), the id (it opens the item), `after`, then the title; `rowHover` covers the row, `idHover` the id. */
+  const idTitleRow = (o: { key: string; button: string; id: string; title: string; width: number; onOpen: () => void; before?: any; after?: any; rowHover?: string; idHover?: string }) => (
+    <Box key={o.key} flexDirection="row" hover={o.rowHover === undefined ? undefined : { scope: o.rowHover }}>
+      {o.before}
+      <Box key={`${o.key}-idbox`} width={o.width} flexShrink={0} hover={o.idHover === undefined ? undefined : { scope: o.idHover }}>
+        <Button key={o.button} plain onPress={o.onOpen}>{dimId(o.id)}</Button>
+      </Box>
+      {o.after}
+      <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{o.title}</Text></Box>
+    </Box>
+  )
   const CrRow = (props: { id: string; rowKey: string; title: string; idLabel: any; showKey: string; kind: CrKind; branch?: string; rail?: string; idWidth: number; striped: boolean; actions: any[]; actionWidth?: number; barHover: string; onOpen: () => void; lineTwo: any; children?: any }) => {
     const { id, rowKey, title, idLabel, showKey, kind, branch = '', rail = '', idWidth: width, striped, actions, actionWidth, barHover, onOpen, lineTwo, children } = props
     return (
@@ -117,7 +128,7 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
   const isCommandQueued = (command: string) => queued.some(key => key === command || key.startsWith(`${command} `))
   const isRoundRole = role !== null && ROUND_ROLES.includes(role.role)
   const isAutopilot = role?.role === 'autopilot'  // away: nothing is proposed to start, and no release (the engine refuses both)
-  const suggested = isRoundRole && !isAutopilot ? suggestions(round) : []
+  const suggested = isRoundRole && !isAutopilot ? suggestions(round, releasableCount(board, role, round)) : []
 
   const banner = (key: string, title: string, meta: string, top: number) => (
     <Box key={key} flexDirection="row" columnGap={1} marginTop={top} alignItems="flex-start">
@@ -182,12 +193,8 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
     return (
       <Box key={`open-ov-${question}`} flexDirection="column" paddingLeft={2}>
         <Text color="inactive">each needs an outcome before asking; click an id to open it</Text>
-        {opened.overlaps.map(one => (
-          <Box key={`ov-${question}-${one.id}`} flexDirection="row">
-            <Box width={idWidth(opened.overlaps.map(other => other.id))} flexShrink={0}><Button key={`ov-${question}-${one.id}-open`} plain onPress={() => pressOpenItem($, one.id, question)}>{dimId(one.id)}</Button></Box>
-            <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{one.title}</Text></Box>
-          </Box>
-        ))}
+        {opened.overlaps.map(one => idTitleRow({ key: `ov-${question}-${one.id}`, button: `ov-${question}-${one.id}-open`, id: one.id, title: one.title,
+          width: idWidth(opened.overlaps.map(other => other.id)), onOpen: () => pressOpenItem($, one.id, question) }))}
       </Box>
     )
   }
@@ -198,12 +205,8 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
     return (
       <Box key={`open-sg-${key}`} flexDirection="column" paddingLeft={2}>
         <Text color="inactive">click an id to open it</Text>
-        {opened.leads.map(one => (
-          <Box key={`sg-${key}-${one.id}`} flexDirection="row">
-            <Box width={idWidth(opened.leads.map(other => other.id))} flexShrink={0}><Button key={`sg-${key}-${one.id}-open`} plain onPress={() => pressOpenItem($, one.id, key)}>{dimId(one.id)}</Button></Box>
-            <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{one.title}</Text></Box>
-          </Box>
-        ))}
+        {opened.leads.map(one => idTitleRow({ key: `sg-${key}-${one.id}`, button: `sg-${key}-${one.id}-open`, id: one.id, title: one.title,
+          width: idWidth(opened.leads.map(other => other.id)), onOpen: () => pressOpenItem($, one.id, key) }))}
       </Box>
     )
   }
@@ -270,13 +273,8 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
           hint.add(`item-${item.id}`, `${shown(item.id)}: open its summary here`)
           return (
             <Box key={`${prefix}-${item.id}`} flexDirection="column">
-              <Box flexDirection="row">
-                <Box key={`${prefix}-${item.id}-idbox`} width={width} flexShrink={0} hover={{ scope: `item-${item.id}` }}>
-                  <Button key={`${prefix}-${item.id}-show`} plain onPress={() => pressOpenItem($, item.id)}>{dimId(item.id)}</Button>
-                </Box>
-                <Box width={13} flexShrink={0}><Text color={second(item).color}>{second(item).text}</Text></Box>
-                <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{item.title}</Text></Box>
-              </Box>
+              {idTitleRow({ key: `${prefix}-${item.id}-row`, button: `${prefix}-${item.id}-show`, id: item.id, title: item.title, width, onOpen: () => pressOpenItem($, item.id),
+                idHover: `item-${item.id}`, after: <Box width={13} flexShrink={0}><Text color={second(item).color}>{second(item).text}</Text></Box> })}
               {slot(item.id)}
             </Box>
           )
@@ -287,6 +285,41 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
   }
 
   // Board block
+
+  // One session's row: role, tool, actor, pulls, holds, the workers cap (a select where it can be set) and state.
+  const sessionRow = (session: ConsoleSession) => {
+      if (session.pulls.length > 0) hint.add(`pulls-${session.session}`, `${session.actor} pulls: ${session.pulls.join(', ')}`)
+      hint.add(`workers-${session.session}`, `How many workers ${session.actor} keeps running`)
+    return (
+      <Box key={`session-${session.session}`} flexDirection="row">
+        <Box width={SESSION_COLUMNS.role} flexShrink={0}><Text>{roleText(session.role)}</Text></Box>
+        <Box width={SESSION_COLUMNS.tool} flexShrink={0}><Text color="inactive">{session.tool || '?'}</Text></Box>
+        <Box width={SESSION_COLUMNS.actor} flexShrink={0}><Text color="inactive">{session.actor}</Text></Box>
+        <Box width={SESSION_COLUMNS.pulls} flexShrink={0} hover={{ scope: `pulls-${session.session}` }}><Text color="inactive">{pullsText(session.pulls)}</Text></Box>
+        <Box width={SESSION_COLUMNS.holds} flexShrink={0}><Text color="inactive">holds {session.holds}</Text></Box>
+        <Box width={SESSION_COLUMNS.workers} flexShrink={0}>
+          {/* Over the cap: a worker ended without its stop event (Codex after an error) and still counts for 15 min. */}
+          {session.workers !== null && Select !== undefined && session.role !== 'lead' && session.state !== 'gone' ? (
+            <Box flexDirection="row" hover={{ scope: `workers-${session.session}` }}>
+              <Text color={session.workers.active > session.workers.cap ? 'warning' : 'inactive'}>{`workers ${session.workers.active}/`}</Text>
+              <Select
+                key={`workers-${session.session}`}
+                value={String(session.workers.cap)}
+                options={[...new Set([...WORKER_CHOICES, session.workers.cap])].sort((a, b) => a - b).map(value => ({ value: String(value) }))}
+                onSelect={(value: string) => { void pressWorkers($, session.session, value) }}
+              />
+            </Box>
+          ) : (
+            <Text color={session.workers !== null && session.workers.active > session.workers.cap ? 'warning' : 'inactive'}>
+              {session.workers === null ? '' : `workers ${session.workers.active}/${session.workers.cap}`}
+            </Text>
+          )}
+        </Box>
+        <Text color={SESSION_COLOR[session.state] ?? 'inactive'}>{session.state || 'unknown'}</Text>
+      </Box>
+    )
+  }
+
 
   const boardBlock = (who: ConsoleRole, view: ConsoleBoard | null) => {
     const rows: any[] = [banner('board-banner', 'Board', `${who.role} ${who.actor}${view?.isMissing === true ? ' · no board' : ''}`, 0)]
@@ -333,38 +366,7 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
       const sessions = capped('sessions', view.sessions.filter(one => !stale.has(one.actor)).sort((a, b) => rank(a) - rank(b)))
       rows.push(
         <Box key="board-sessions" flexDirection="column" marginTop={1}>
-          {sessions.shown.map(session => {
-            if (session.pulls.length > 0) hint.add(`pulls-${session.session}`, `${session.actor} pulls: ${session.pulls.join(', ')}`)
-            hint.add(`workers-${session.session}`, `How many workers ${session.actor} keeps running`)
-            return (
-            <Box key={`session-${session.session}`} flexDirection="row">
-              <Box width={SESSION_COLUMNS.role} flexShrink={0}><Text>{roleText(session.role)}</Text></Box>
-              <Box width={SESSION_COLUMNS.tool} flexShrink={0}><Text color="inactive">{session.tool || '?'}</Text></Box>
-              <Box width={SESSION_COLUMNS.actor} flexShrink={0}><Text color="inactive">{session.actor}</Text></Box>
-              <Box width={SESSION_COLUMNS.pulls} flexShrink={0} hover={{ scope: `pulls-${session.session}` }}><Text color="inactive">{pullsText(session.pulls)}</Text></Box>
-              <Box width={SESSION_COLUMNS.holds} flexShrink={0}><Text color="inactive">holds {session.holds}</Text></Box>
-              <Box width={SESSION_COLUMNS.workers} flexShrink={0}>
-                {/* Over the cap: a worker ended without its stop event (Codex after an error) and still counts for 15 min. */}
-                {session.workers !== null && Select !== undefined && session.role !== 'lead' && session.state !== 'gone' ? (
-                  <Box flexDirection="row" hover={{ scope: `workers-${session.session}` }}>
-                    <Text color={session.workers.active > session.workers.cap ? 'warning' : 'inactive'}>{`workers ${session.workers.active}/`}</Text>
-                    <Select
-                      key={`workers-${session.session}`}
-                      value={String(session.workers.cap)}
-                      options={[...new Set([...WORKER_CHOICES, session.workers.cap])].sort((a, b) => a - b).map(value => ({ value: String(value) }))}
-                      onSelect={(value: string) => { void pressWorkers($, session.session, value) }}
-                    />
-                  </Box>
-                ) : (
-                  <Text color={session.workers !== null && session.workers.active > session.workers.cap ? 'warning' : 'inactive'}>
-                    {session.workers === null ? '' : `workers ${session.workers.active}/${session.workers.cap}`}
-                  </Text>
-                )}
-              </Box>
-              <Text color={SESSION_COLOR[session.state] ?? 'inactive'}>{session.state || 'unknown'}</Text>
-            </Box>
-            )
-          })}
+          {sessions.shown.map(sessionRow)}
           {more('sessions', sessions.hidden, 'sessions')}
           {holds.length > 0 && (
             <Box key="stale-holds" flexDirection="row" flexWrap="wrap">
@@ -563,13 +565,8 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
         if (one.reason !== null) hint.add(`rec-${one.id}`, `${shown(one.id)}: ${one.reason}`)
         return (
           <Box key={`rec-${one.id}`} flexDirection="column">
-            <Box flexDirection="row" hover={one.reason === null ? undefined : { scope: `rec-${one.id}` }}>
-              <Box width={10} flexShrink={0}><Text color={RECORD_COLOR[one.state]}>{one.state}</Text></Box>
-              <Box key={`rec-${one.id}-idbox`} width={idWidth(open.records.map(other => other.id))} flexShrink={0}>
-                <Button key={`rec-${one.id}-show`} plain onPress={() => pressOpenItem($, one.id)}>{dimId(one.id)}</Button>
-              </Box>
-              <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{one.title}</Text></Box>
-            </Box>
+            {idTitleRow({ key: `rec-${one.id}-row`, button: `rec-${one.id}-show`, id: one.id, title: one.title, width: idWidth(open.records.map(other => other.id)), onOpen: () => pressOpenItem($, one.id),
+              before: <Box width={10} flexShrink={0}><Text color={RECORD_COLOR[one.state]}>{one.state}</Text></Box>, ...(one.reason === null ? {} : { rowHover: `rec-${one.id}` }) })}
             {slot(one.id)}
           </Box>
         )
@@ -666,25 +663,56 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
       </Box>
     )
   }
+  type CrFact = { key: string; text: string; color: string; hover?: string }
+  type CrColumn = 'priority' | 'unblocks'
+  /** One request's line-two parts: the aligned columns and the right group; their hovers are added here. */
+  const crFacts = (cr: ConsoleCr) => {
+    const check = crRowCheckText(cr)
+    const count = crNewCountText(cr)
+    const marks = crMarks(cr, boardPrefix).filter(mark => mark.isProblem || mark.isWarning === true)  // the quiet ones are the summary's
+    const held = crTreeText(cr)
+    hint.add(`bar-${cr.id}`, crRowStageText(cr))
+    const unblocks = crUnblocksText(cr)
+    if (unblocks !== null) hint.add(`unblocks-${cr.id}`, crUnblocksHint(cr, boardPrefix))
+    const raised = crPriorityHint(cr, boardPrefix)
+    if (raised !== null) hint.add(`priority-${cr.id}`, raised)
+    const columns: (CrFact & { key: CrColumn })[] = [
+      { key: 'priority', text: crPriorityText(cr), color: 'inactive', ...(raised === null ? {} : { hover: `priority-${cr.id}` }) },
+      { key: 'unblocks', text: unblocks ?? '', color: 'inactive', ...(unblocks === null ? {} : { hover: `unblocks-${cr.id}` }) },
+    ]
+    // the right group, flush against the right edge, in this order: the marks, the held word, the new-failure count and the check state
+    const rest: CrFact[] = [
+      ...(cr.acceptance?.noAgentReviewReason ? [{ key: 'no-agent-review', text: `no agent review: ${cr.acceptance.noAgentReviewReason}`, color: 'warning' }] : []),
+      ...(cr.acceptance?.delta && !cr.acceptance.fullChange ? [{ key: 'delta', text: 'delta since your look', color: 'suggestion' }] : []),
+      ...marks.map(mark => ({ key: `mark-${mark.text}`, text: mark.text, color: mark.isProblem ? 'error' : 'warning' })),
+      ...(held === null ? [] : [{ key: 'held', text: held, color: 'warning' }]),
+      ...(count === null ? [] : [{ key: 'new', text: count, color: 'error' }]),
+      ...(check === null ? [] : [{ key: 'check', text: check, color: CHECK_COLOR[cr.check.state] }]),
+    ]
+    return { columns, rest }
+  }
   const crBlock = (view: ConsoleBoard | null) => {
     if (view === null || (view.crs.length === 0 && view.queued === 0 && view.waitingOnYou === 0)) return []
     const pulls = view.sessions.find(one => one.session === role?.session)?.pulls ?? []
     const rows: any[] = [banner('cr-banner', 'Change requests', crSummaryText(view), 1)]
     if (view.crs.length > 0) {
       const queue = capped('crs', crRows(view.crs), CR_ROWS_SHOWN)
+      // A row's buttons, once: the layout takes their width, the row draws them.
       const buttonsOf = (cr: ConsoleCr) => {
         const accepting = isCrAccepting(cr)
-        const opening = cr.view === 'code' && cr.open !== null
-        const landing = canAcceptCr(cr)
-        const updating = canUpdateCr(cr, isRoundRole, pulls)
-        const review = accepting && !!cr.acceptance?.noAgentReviewReason
         const walking = accepting && (role?.role === 'lead' || role?.role === 'solo')  // /cr-review runs in a deciding session only
-        return {
-          accepting, opening, landing, review, updating, walking,
-          width: buttonsWidth([...(accepting && walking ? [CR_BUTTONS.walk] : []), ...(opening ? [CR_BUTTONS.open] : []), ...(accepting ? [...(landing ? [CR_BUTTONS.accept] : []), ...(review ? [CR_BUTTONS.review] : []), CR_BUTTONS.return] : []), ...(updating ? [CR_BUTTONS.update] : [])]),
-          openHint: cr.open === 'review' ? `Opens ${shown(cr.id)} for your review in its worktree: its change as Outgoing Changes, your edits as Changes`
-            : `Opens ${shown(cr.id)}'s worktree as a look (it is not waiting for your Accept): nothing is recorded, edits there are the agent's work`,
-        }
+        const buttons: { name: keyof typeof CR_BUTTONS; onPress: () => Promise<void>; hint: string; color?: string; isDim?: boolean }[] = [
+          ...(walking ? [{ name: 'walk' as const, onPress: () => pressWalkCr($, cr), hint: 'Sends the walk-through request', color: 'suggestion' }] : []),
+          ...(cr.view === 'code' && cr.open !== null ? [{ name: 'open' as const, onPress: () => pressOpenCr($, cr), color: 'suggestion',
+            hint: cr.open === 'review' ? `Opens ${shown(cr.id)} for your review in its worktree: its change as Outgoing Changes, your edits as Changes`
+              : `Opens ${shown(cr.id)}'s worktree as a look (it is not waiting for your Accept): nothing is recorded, edits there are the agent's work` }] : []),
+          ...(accepting && canAcceptCr(cr) ? [{ name: 'accept' as const, onPress: () => pressAcceptCr($, cr), hint: 'Sends the accept request; your session lands it', color: 'success', isDim: true }] : []),
+          ...(accepting && cr.acceptance?.noAgentReviewReason ? [{ name: 'review' as const, onPress: () => pressRequestReviewCr($, cr), hint: 'Requests agent review of the uncovered delta', color: 'suggestion' }] : []),
+          ...(accepting ? [{ name: 'return' as const, onPress: () => pressReturnCr($, cr), hint: 'Puts the return request in your prompt, ready for your changes', isDim: true }] : []),
+          ...(canUpdateCr(cr, isRoundRole, pulls) ? [{ name: 'update' as const, onPress: () => pressUpdateCr($, cr, isRoundRole), color: 'suggestion',
+            hint: isRoundRole ? 'Sends the update request: your session dispatches the refresh' : 'Sends the refresh request: rebase, checks and the range-diff' }] : []),
+        ]
+        return { buttons, width: buttonsWidth(buttons.map(one => CR_BUTTONS[one.name])) }
       }
       const crIdWidth = idWidth(queue.shown.map(one => one.cr.id))
       // The priority and `unblocks N` stand in columns as wide as the widest shown row, so the parts after them start at one place.
@@ -700,45 +728,15 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
           </Box>
           {queue.shown.map(({ cr, branch, rail }, index) => {
             hint.add(`item-${cr.id}`, `${shown(cr.id)}: open its summary here`)
-            const check = crRowCheckText(cr)
-            const count = crNewCountText(cr)
-            const marks = crMarks(cr, boardPrefix).filter(mark => mark.isProblem || mark.isWarning === true)  // the quiet ones are the summary's
-            const held = crTreeText(cr)
+            const { columns, rest } = crFacts(cr)
             const buttons = buttonsOf(cr)
-            hint.add(`bar-${cr.id}`, crRowStageText(cr))
-            const unblocks = crUnblocksText(cr)
-            if (unblocks !== null) hint.add(`unblocks-${cr.id}`, crUnblocksHint(cr, boardPrefix))
-            const raised = crPriorityHint(cr, boardPrefix)
-            if (raised !== null) hint.add(`priority-${cr.id}`, raised)
-            const columns: { key: keyof typeof widths; text: string; color: string; hover?: string }[] = [
-              { key: 'priority', text: crPriorityText(cr), color: 'inactive', ...(raised === null ? {} : { hover: `priority-${cr.id}` }) },
-              { key: 'unblocks', text: unblocks ?? '', color: 'inactive', ...(unblocks === null ? {} : { hover: `unblocks-${cr.id}` }) },
-            ]
-            // the right group, flush against the right edge, in this order: the marks, the held word, the new-failure count and the check state
-            const rest: { key: string; text: string; color: string }[] = [
-              ...(cr.acceptance?.noAgentReviewReason ? [{ key: 'no-agent-review', text: `no agent review: ${cr.acceptance.noAgentReviewReason}`, color: 'warning' }] : []),
-              ...(cr.acceptance?.delta && !cr.acceptance.fullChange ? [{ key: 'delta', text: 'delta since your look', color: 'suggestion' }] : []),
-              ...marks.map(mark => ({ key: `mark-${mark.text}`, text: mark.text, color: mark.isProblem ? 'error' : 'warning' })),
-              ...(held === null ? [] : [{ key: 'held', text: held, color: 'warning' }]),
-              ...(count === null ? [] : [{ key: 'new', text: count, color: 'error' }]),
-              ...(check === null ? [] : [{ key: 'check', text: check, color: CHECK_COLOR[cr.check.state] }]),
-            ]
             const rightWidth = rest.reduce((sum, one) => sum + one.text.length, 0) + PART_GAP * Math.max(0, rest.length - 1)
-            const actions = [
-              ...(buttons.accepting && buttons.walking ? [act(crPressKey('walk', cr.id), CR_BUTTONS.walk, () => pressWalkCr($, cr), 'Sends the walk-through request', 'suggestion')] : []),
-              ...(buttons.opening ? [act(crPressKey('open', cr.id), CR_BUTTONS.open, () => pressOpenCr($, cr), buttons.openHint, 'suggestion')] : []),
-              ...(buttons.accepting ? [
-                ...(buttons.landing ? [act(crPressKey('accept', cr.id), CR_BUTTONS.accept, () => pressAcceptCr($, cr), 'Sends the accept request; your session lands it', 'success', true)] : []),
-                ...(buttons.review ? [act(crPressKey('review', cr.id), CR_BUTTONS.review, () => pressRequestReviewCr($, cr), 'Requests agent review of the uncovered delta', 'suggestion')] : []),
-                act(crPressKey('return', cr.id), CR_BUTTONS.return, () => pressReturnCr($, cr), 'Puts the return request in your prompt, ready for your changes', undefined, true),
-              ] : []),
-              ...(buttons.updating ? [act(crPressKey('update', cr.id), CR_BUTTONS.update, () => pressUpdateCr($, cr, isRoundRole), isRoundRole ? 'Sends the update request: your session dispatches the refresh' : 'Sends the refresh request: rebase, checks and the range-diff', 'suggestion')] : []),
-            ]
+            const actions = buttons.buttons.map(one => act(crPressKey(one.name, cr.id), CR_BUTTONS[one.name], one.onPress, one.hint, one.color, one.isDim))
             // line two: the milestone shrinks first, down to MILESTONE_MIN; what still does not fit wraps to a next line
             const room = e.props.bodyColumns - 1 - rail.length - crIdWidth - alignedWidth - (rest.length === 0 ? 0 : rightWidth + 1) - 1  // the bar, the id column, the columns, the right group with its gap and a spare cell
             const milestone = cr.milestone === null ? null : fitText(cr.milestone, Math.max(MILESTONE_MIN, room))
             if (cr.milestone !== null && milestone !== cr.milestone) hint.add(`milestone-${cr.id}`, `${shown(cr.id)} belongs to: ${cr.milestone}`)
-            const fact = (one: { key: string; text: string; color: string; hover?: string }) => {
+            const fact = (one: CrFact) => {
               const text = <Text key={`cr-${cr.id}-${one.key}`} color={one.color}>{one.text}</Text>
               return one.hover === undefined ? text : <Box key={`cr-${cr.id}-${one.key}-box`} flexShrink={0} hover={{ scope: one.hover }}>{text}</Box>
             }
@@ -822,6 +820,7 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
 export async function drawBand($: $, e: { props: RenderPropsOf['AbovePrompt'] } & Parameters<$['ui']['resolve']>[0]) {
   const role = await getRole($)
   const round = await getRound($)
+  const board = await getBoard($)
   const isAutopilot = role?.role === 'autopilot'
   if (e.props.hasSurvey || role === null || !ROUND_ROLES.includes(role.role) || (round === null && !isAutopilot)) return undefined
   const { Box, Text, Button } = $.ui.resolve(e) as any
@@ -836,7 +835,7 @@ export async function drawBand($: $, e: { props: RenderPropsOf['AbovePrompt'] } 
         </Box>
       )
     }
-    const top = round === null ? undefined : suggestions(round)[0]
+    const top = suggestions(round, releasableCount(board, role, round))[0]
     if (top === undefined) return undefined
     const what = top.kind === 'round' ? `${suggestionText(top)} ·`
       : top.kind === 'release' ? `${plural(top.count, 'record')} decided ·`

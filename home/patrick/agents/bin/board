@@ -4400,7 +4400,7 @@ def console_json(board: Board, args) -> dict:
             'items': [item for item in mine_json(board, args)['items'] if item['type'] != CR_TYPE],  # held CRs show in crs
             'crs': crs_json(board, listed, queue), 'waitingOnYou': answering, 'queued': queued,
             'sessions': position['sessions'],
-            'held': [{'id': h['id'], 'holder': h['holder'], 'mark': h['mark']} for h in position['held']]}
+            'held': [{'id': h['id'], 'holder': h['holder'], 'mark': h['mark'], 'status': h['status']} for h in position['held']]}
 
 
 def no_board_json() -> dict:
@@ -10167,7 +10167,7 @@ def build_parser():
     sub.add_argument('--timeout', type=float, metavar='SECONDS', help='give up with exit 3 after this long (default: never)')
     sub.add_argument('--interval', type=float, metavar='SECONDS', help=f'gap between reads (default {WATCH_SECONDS})')
     add('mine', 'items held by this session and its workers', mine, [scope, listing])
-    sub = add('console', 'JSON for the console pane from one snapshot: {noBoard, prefix, counts, forYou, items (mine), crs, waitingOnYou, queued, sessions, held (position)}, and sync, queueLine on a shared board',
+    sub = add('console', 'JSON for the console pane from one snapshot: {noBoard, prefix, counts, forYou, items (mine), crs, waitingOnYou, queued, sessions, held (position, with status)}, and sync, queueLine on a shared board',
               console, [scope])
     sub.set_defaults(items=set(), limit=0)
     sub = add('slot', 'run a command (a test run) niced under one unit of the machine-wide test pool of 5 (a full check takes 2): it waits until the unit is free and its exit '
