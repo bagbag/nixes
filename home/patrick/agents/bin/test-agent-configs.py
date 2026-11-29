@@ -9421,6 +9421,12 @@ else:
                 result, calls = run_fake("create", "--graph", str(files["why.json"]))
                 if (result.returncode != 0) != refused or refused != ("needs its reason" in result.stderr) or bool(writes_of(calls, "create")) == refused:
                     raise ValueError(f"a look before over a look-after default needs its reason (refused: {refused}): {result.returncode} {result.stderr!r}")
+            for text, refused in (("Plain.\n", True), ("Take a look at the screenshot.\n", True), ("Plain.\nThe look is before: it opens a one-way door.\n", False)):
+                files["why.md"] = Path(repo, "why.md")
+                files["why.md"].write_text(text, encoding="utf-8")
+                result, calls = run_fake("create", "T", "-t", "change-request", "--look", "before", "--description-file", str(files["why.md"]))
+                if (result.returncode != 0) != refused or refused != ("needs its reason" in result.stderr) or bool(writes_of(calls, "create")) == refused:
+                    raise ValueError(f"create --look before over a look-after default needs a reason line naming the value ({text!r}): {result.returncode} {result.stderr!r}")
         finally:
             del env["FAKE_LOOK"]
         # a decision names what it holds up; a long description is a decision's record, not a work item's

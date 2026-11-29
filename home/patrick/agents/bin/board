@@ -7243,8 +7243,8 @@ def type_refusal(types: list[str]) -> str | None:
 
 def setting_reason(issue: dict, name: str) -> str | None:
     """The line of an item's text that names the reason for its own `name` setting: the first sentence or line of its description,
-    design or notes that mentions the setting (plan.md Cut work)."""
-    word = re.compile(rf'\b{name}\b', re.IGNORECASE)
+    design or notes that mentions the setting with one of its values ("look before", "the look is after"; plan.md Cut work)."""
+    word = re.compile(rf"\b{name}\b[\s:=]*(?:is\s+|to\s+)?\b(?:{'|'.join(CR_SETTINGS[name])})\b", re.IGNORECASE)
     text = '\n'.join(str(issue.get(field) or '') for field in ('description', 'design', 'notes'))
     return next((line.strip() for line in re.split(r'(?<=[.!?])\s+|\n', text) if word.search(line)), None)
 
@@ -9490,8 +9490,8 @@ def setup(args) -> int:
     server = beads_metadata(beads).get('dolt_mode') == 'server'
     changed = []
     for key, value in (*LOCAL_CONFIG, *TRAVELLING_CONFIG, *(SERVER_CONFIG if server else ()), *(SHARED_CONFIG if read_mark(beads) else ()),
-                       *(((MODEL_KEY, MODEL),) if created else ()),
-                       *(((SETTINGS['look'], LOOK_DEFAULT),) if created and SETTINGS['look'] not in dict(wanted) else ()), *wanted):  # an existing board gets its marker from board-migrate, never from a rerun
+                       *(((MODEL_KEY, MODEL),) if created else ()),  # an existing board gets its marker from board-migrate, never from a rerun
+                       *(((SETTINGS['look'], LOOK_DEFAULT),) if created and SETTINGS['look'] not in dict(wanted) else ()), *wanted):
         old = current_setting(key)
         if old != value:
             bd_checked('config', 'set', key, value)

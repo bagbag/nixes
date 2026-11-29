@@ -43,7 +43,7 @@ Who holds it is the holder field, not a status; the model's tables print from
   on real data, messages to outside parties), not on the landing. Give a CR
   `look` `before` only with a named one-way or scope reason (the risk test is
   Decision authority in decision-protocol): over a `look` `after` default the board refuses
-  `before` until the CR's description, design or notes hold a line mentioning the look;
+  `before` until the CR's description, design or notes hold a line naming the look and its value (`look before`);
   a `before` default needs none. A new board's default is `after`; an existing one
   keeps its setting.
 - **Worktree** `<main>/.worktrees/<cr-id>` on `cr/<cr-id>` (`<main>`: first
