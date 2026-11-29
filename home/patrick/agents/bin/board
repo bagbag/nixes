@@ -8261,7 +8261,7 @@ def require_holds_declared(waits: Waits, new: dict[str, str], value: str | None)
 
 def apply_waits(made: dict[str | None, str], waits: Waits, types: dict[str, str]) -> int:
     """board wait's effects for the links that made existing and new items wait on the items just created ({plan key: new id}), on a board read
-    after the create: a decision says why in its own words, a gate or a milestone's member needs none. 1 when a wait could not be written or an
+    after the create: a decision says why in its own words, a gate or a milestone's member needs none. 1 when a reason or hand-back could not be written or an
     id is missing."""
     todo = {key: (ids, keys) for key, (ids, keys) in waits.items() if ids or keys}
     if not todo:
@@ -8277,7 +8277,7 @@ def apply_waits(made: dict[str | None, str], waits: Waits, types: dict[str, str]
         failed = record_holds(after, new_id, [*ids, *(made[k] for k in keys if k in made)],
                               DECISION_HOLD_REASON if types[key] == 'decision' else None)
         if failed:
-            problems.append(f"{new_id} created, but {', '.join(failed)} do not wait on it: agents board wait {' '.join(failed)} --on {new_id}")
+            problems.append(f"{new_id} created with its waits, but the reason comment or hand-back of {', '.join(failed)} failed: agents board wait {' '.join(failed)} --on {new_id}")
     for problem in problems:
         print(f'board: {problem}', file=sys.stderr)
     return 1 if problems else 0
@@ -8343,13 +8343,13 @@ def plan_with_queue(plan: dict) -> None:
             node['labels'] = [*(node.get('labels') or []), QUEUE_PREFIX + person()]
 
 
-def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: list[str] = (), dry_run: bool = False,
+def create_plan(plan: dict, board: Board | None, verb: str = 'create', dry_run: bool = False,
                 for_: str | None = None, declared: str | None = None, public: bool = False) -> tuple[dict[str, str], Waits, list[tuple[str, str, str]]]:
     """`bd create --graph` of a validated plan, the one creation of records with their links. Every rule of a new record runs here, for every
     creation path (create, create --graph, and create_item's follow-ups, revisions and confirmations), before anything is written: the type
     (issue_type.types), labels (labels.form, queue.route; `for_` is `--for`), the long fields' size (content.size), the settings
-    (setting.values), found_in (discovered-from.origin), the waits' for comments (comments.size), then edge_rules on the plan's links, parents and
-    `holds` (`board` holds the existing ends; `verb` writes them); `public`: a call of a filing verb or `create`, whose decisions say what they hold up
+    (setting.values), found_in (discovered-from.origin), the waits' for comments (comments.size), then edge_rules on the plan's links and parents
+    (`board` holds the existing ends; `verb` writes them); `public`: a call of a filing verb or `create`, whose decisions say what they hold up
     (require_holds_declared, `declared` its --holds as given), where the board's own creations settled that themselves. Atomic: bd rolls the whole plan back. Works on a copy, so a dry run and the
     real run of one plan judge the same input. Returns ({key: id}, the waits apply_waits writes, the plan's waits_on as (waiter key, target,
     for)); `dry_run`: the checks only, no ids."""
@@ -8398,11 +8398,11 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
         elif any(a == key and b == found and blocking(kind) for a, b, kind in links):
             raise refuse('discovered-from.origin', f'{key}: found in {found} and waiting on it: bd keeps one link per pair, so a found record has no wait on its '
                          f'source of its own; wait on it from its change request (agents board wait <change request> --on {found} --for "<input>")')
-    if board is None and (holds or any(end not in types for a, b, _ in links for end in (a, b) if not end.startswith('external:'))
+    if board is None and (any(end not in types for a, b, _ in links for end in (a, b) if not end.startswith('external:'))
                           or any(parent not in types for found in parents.values() for parent in found)):
         board = Board.load('all')
     loose = {node['key'] for node in nodes if (node.get('metadata') or {}).get(NO_COMMIT) is True}
-    _, waits = edge_rules(board, links, verb, types, holds, parents, fors={(waiter, target) for waiter, target, why in given if why}, loose=loose)
+    _, waits = edge_rules(board, links, verb, types, (), parents, fors={(waiter, target) for waiter, target, why in given if why}, loose=loose)
     if shared is not None and acting() and (refusal := plan_queue_refusal(plan)):
         raise refusal
     if for_:
@@ -8493,7 +8493,7 @@ def finish_revision_holds(new: str, holds: list[str]) -> None:
     """The hold-release effects of a revision's holds (record_holds), done again by a rerun that finds the revision."""
     failed = record_holds(Board.load('all'), new, holds) if holds else []
     if failed:
-        raise fault(f"{new} created, but {', '.join(failed)} do not wait on it: agents board wait {' '.join(failed)} --on {new}")
+        raise fault(f"{new} created with its waits, but the reason comment or hand-back of {', '.join(failed)} failed: agents board wait {' '.join(failed)} --on {new}")
 
 
 def tagged(tag: str) -> str | None:
@@ -10241,7 +10241,10 @@ def write_plan(plan: dict, verb: str, args, holds_value: str | None = None) -> i
     named = parse_holds(holds_value) if holds_value is not None else []
     if named:  # --holds is the question's blocking edges in its own create graph: no stop leaves the question without its waits (nixes-hmpuj)
         held = [{'from_id': one, 'to_key': key, 'type': 'blocks'} for key, type_ in types.items() if type_ == 'decision' for one in dict.fromkeys(named)]
-        plan = {**plan, 'edges': [*(plan.get('edges') or []), *held]}
+        pairs = {(edge['from_id'], edge['to_key']) for edge in held}  # a wait wins over any other link of the pair: bd keeps one edge per pair
+        edges = [edge for edge in plan.get('edges') or []
+                 if (edge.get('from_id'), edge.get('to_key')) not in pairs and (edge.get('to_id'), edge.get('from_key')) not in pairs]
+        plan = {**plan, 'edges': [*edges, *held]}
     made, waits, given = create_plan(plan, None, verb, dry_run=args.dry_run, for_=getattr(args, 'for_', None), declared=holds_value, public=True)  # every rule, then the write
     if args.dry_run:
         print('valid')

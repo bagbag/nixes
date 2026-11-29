@@ -5075,6 +5075,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                     return code_bd, out_bd.getvalue(), err_bd.getvalue(), fake_bd
                 nodes = [{"key": "q", "title": "q", "type": "decision", "description": "d"}, {"key": "t", "title": "t", "type": "task", "description": "d", "no_commit": True}]
                 waiting_t = [nodes[0], dict(nodes[1], waits_on=[{"on": "q", "for": "its ruling"}])]
+                # A wait wins over a relate: the plan's relates-to between a held item and the question gives way to the one blocks edge in the graph.
+                relate_plan = {"nodes": [{"key": "q", "title": "q", "type": "decision", "description": "d"}, {"key": "t", "title": "t", "type": "task", "description": "d", "no_commit": True}], "edges": [{"from_id": ready, "to_key": "q", "type": "relates-to"}]}
+                for extra_args in (["--dry-run"], []):
+                    code, output, errors, fake = bd_graph(relate_plan, "--holds", ready, *extra_args)
+                    sent = [json.loads(Path(a[2]).read_text(encoding="utf-8")) for a, _ in fake.calls if a[0] == "create"]
+                    if code or (extra_args and sent) or (not extra_args and [one.get("edges") for one in sent] != [[{"from_id": ready, "to_key": "q", "type": "blocks"}]]):
+                        raise ValueError(f"--holds replaces a relates-to of the pair in the one graph: {code} {errors} {sent}")
                 code, output, errors, fake = bd_graph({"nodes": waiting_t, "edges": []}, "--holds", ready)
                 if code or any((w[:2] == ["update", ready] and w[2:4] == ["--assignee", ""]) for w in fake.writes()) or not any(w[:3] == ["comments", "add", ready] for w in fake.writes()) or not any(w[:3] == ["comments", "add", "fx-task"] for w in fake.writes()) \
                         or not any(a[0] == "create" for a, _ in fake.calls):
