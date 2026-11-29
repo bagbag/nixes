@@ -479,9 +479,6 @@ def slot_command(args) -> int:
     return code if code >= 0 else 128 - code
 
 
-BD_GLOBALS: list[str] = []  # bd's global flags (-C, --actor, --db …) of the `board bd` call being run, for the reads and writes it makes
-
-
 def bd(*args: str, stdin: str | None = None, server: bool = True, verb: str | None = None, transaction: bool = False,
        cwd: Path | None = None) -> subprocess.CompletedProcess:
     """bd with `args`, retrying the write errors above; `verb` is bd's command when global flags precede it (the raw passthrough); `transaction`: the
@@ -492,7 +489,7 @@ def bd(*args: str, stdin: str | None = None, server: bool = True, verb: str | No
     verb = verb or (args[0] if args else '')
     for retry in range(1, WRITE_RETRIES + 2):
         with slot('bd', BD_SLOTS):
-            result = subprocess.run(['bd', *BD_GLOBALS, *args], input=stdin, capture_output=True, text=True, env=bd_env(), cwd=cwd)
+            result = subprocess.run(['bd', *args], input=stdin, capture_output=True, text=True, env=bd_env(), cwd=cwd)
         if result.returncode == 0 or retry > WRITE_RETRIES:
             return result
         if not transaction:
@@ -2243,10 +2240,6 @@ class Board:
             return [*self.cr_waits(issue)[0], *self.cr_stuck(issue)]
         return self.planning_blockers(issue)
 
-    def step_kind(self, issue: dict) -> str | None:
-        """The pull kind of an item, a change request in work included (the work pull that holds it)."""
-        return self.kind(issue)
-
     def claimable(self, issue: dict) -> str | None:
         kind = self.kind(issue)
         if kind is None or issue.get('assignee') or filed_for(issue):
@@ -2465,7 +2458,6 @@ class WorkUnlocks:
                 continue
             record = board.by_id.get(blocker)
             closed = record['status'] == 'closed' if record else blocker in board._closed_blockers
-            kind = record.get('issue_type') if record else board._closed_blockers.get(blocker)
             parent = board.cr_of(blocker) if record or blocker in board._outside else None
             if parent and parent != blocker:
                 if board.is_open(parent):
@@ -2837,7 +2829,7 @@ def next_data(board: Board, args) -> dict:
             wait(issue, f"you hold it; waits on {', '.join(blockers)}", held=True)
         else:
             lead = f'you hold {len(holds)}; finish before starting; ' if n == 0 and len(holds) > 1 else ''
-            add(issue, hold_step(issue), f"{lead}{board.step_kind(issue) or issue.get('issue_type')}; {row_reason(board, issue)}", held=True)
+            add(issue, hold_step(issue), f"{lead}{board.kind(issue) or issue.get('issue_type')}; {row_reason(board, issue)}", held=True)
     if caller.worker:
         return {'caller': caller, 'rows': [row for _, row in sorted(rows, key=lambda pair: pair[0])], 'waits': waits, 'dispatch': None}
 
@@ -3290,7 +3282,7 @@ def position_data(board: Board, args) -> dict:
                 if entry.get('actor') in holding
                 or (project is not None and entry.get('project') == project and recent(entry))]
     kinds = {kind: {'ready': sum(1 for _, ready_kind in ready if ready_kind == kind),
-                    'held': sum(1 for issue in items if board.step_kind(issue) == kind and held_by_a_session(issue) and not board.waits_of(issue)),
+                    'held': sum(1 for issue in items if board.kind(issue) == kind and held_by_a_session(issue) and not board.waits_of(issue)),
                     'waiting': sum(1 for issue in items if board.kind(issue) == kind and board.waits_of(issue)),
                     'sessions': sum(1 for entry in sessions if kind in session_kinds(entry, ROLE_HANDLES) and liveness(entry) != 'GONE')}
              for kind in KINDS}
@@ -4704,7 +4696,7 @@ def hold_worktree(board: Board, issue: dict) -> str | None:
         raise fault(f"{issue['id']}: worktree {wt} is not a directory; restore or remove it")
     # A present directory git cannot read as this worktree (restored files, a broken pointer) must not pass for one: git would walk up to the
     # parent checkout and report its state as the CR's. The caller's transfer is refused, naming the path.
-    top = git(wt, 'rev-parse', '--show-toplevel', check=False)
+    top = git(wt, 'rev-parse', '--show-toplevel', check=False, errors='surrogateescape')
     if top.returncode != 0:
         raise fault(f"{issue['id']}: worktree {wt} cannot be read: {top.stderr.strip() or 'git exit ' + str(top.returncode)}")
     if Path(top.stdout.strip()).resolve() != wt.resolve():
@@ -5522,7 +5514,7 @@ def linked_worktree(wt: Path) -> bool:
     is no worktree: git would resolve every command in it to the main checkout."""
     if not (wt / '.git').is_file():
         return False
-    top = git(wt, 'rev-parse', '--show-toplevel', check=False)
+    top = git(wt, 'rev-parse', '--show-toplevel', check=False, errors='surrogateescape')
     return top.returncode == 0 and Path(top.stdout.strip()).resolve() == wt.resolve()
 
 
@@ -5852,6 +5844,8 @@ def cr_problems(board: Board, cr: dict, info: dict, refresh_id: str | None) -> l
     the console and the text views name the same step. A stale check is refresh work only at the queue head and never
     while open for the user's review (`refresh_id`); a stop on the user's edit commit is merged with the user (change-requests.md Rebase)."""
     cid, m = cr['id'], meta(cr)
+    if (pending := pending_landings(board)) and any(cid == one['id'] for one, _ in pending.landed):
+        return [{'kind': 'landing-pending', 'text': 'landing pending', 'next': {'action': 'wait'}}]  # nothing else matters: the next write closes it
     stale_next = {'action': 'refresh', 'command': f'agents board cr refresh {cid}'} if cid == refresh_id \
         else {'action': 'merge'} if stopped_on_user_edit(board, cr) else {'action': 'wait'}
     out = []
@@ -5879,9 +5873,6 @@ def cr_problems(board: Board, cr: dict, info: dict, refresh_id: str | None) -> l
     if accepting:
         if info['state'] != 'current':  # every state needs_refresh counts
             out.append({'kind': 'check', 'text': f"check {info['state']}", 'next': stale_next})
-    if pending := pending_landings(board):
-        if any(cid == one['id'] for one, _ in pending[2]):
-            out.append({'kind': 'landing-pending', 'text': 'landing pending', 'next': {'action': 'wait'}})
     if info['blocked']:
         out.append({'kind': 'land-blocked', 'text': f"land blocked: {', '.join(info['blocked'])}", 'next': {'action': 'ask-user', 'paths': info['blocked']}})
     return out
@@ -5976,7 +5967,7 @@ def cr_deviations(board: Board, root: str | None) -> list[tuple[str, str, str]]:
     scope = {i['id'] for i in board.scoped(root)}
     pending = pending_landings(board)
     found = [(cr['id'], 'cr-landing', f"the target holds {tip[:12]}: the landing is pending, and the next claim, handover or cr land finishes it")
-             for cr, tip in (pending[2] if pending else []) if cr['id'] in scope]
+             for cr, tip in (pending.landed if pending else []) if cr['id'] in scope]
     live = [i for i in live_crs(board) if i['id'] in scope]
     if live:
         found += [(live[0]['id'], 'cr-settings', problem) for problem in settings_problems(board)]
@@ -6263,12 +6254,21 @@ def vouched_landing(cr: dict, tip: str | None) -> bool:
     return bool(tip) and (m.get('landing') == tip or (m.get('check_tip') == tip and bool(fork) and tip != fork))
 
 
-def pending_landings(board: Board) -> tuple[Path, str, list[tuple[dict, str]]] | None:
-    """(the main checkout, the target branch, the change requests whose vouched tip the target holds yet are not closed (A6: ff and close are two
-    writes), with that tip), from one read of the CR branches; None when the board has no target to read. Reads only."""
-    if '_pending_landings' in board.__dict__:
-        return board._pending_landings
-    board._pending_landings = None
+class PendingLandings(NamedTuple):
+    main: Path
+    target: str
+    landed: list[tuple[dict, str]]  # (the change request, the vouched tip the target holds)
+
+
+def pending_landings(board: Board) -> PendingLandings | None:
+    """The change requests whose vouched tip the target holds yet are not closed (A6: ff and close are two writes), from one read of the CR
+    branches; None when the board has no target to read. Reads only; kept on the board until a landing moves what it read."""
+    if '_pending_landings' not in board.__dict__:
+        board._pending_landings = read_pending_landings(board)
+    return board._pending_landings
+
+
+def read_pending_landings(board: Board) -> PendingLandings | None:
     live = [i for i in live_crs(board) if in_work(i) or i['status'] in ('in_review', PASSED)]
     if not live:
         return None
@@ -6281,26 +6281,23 @@ def pending_landings(board: Board) -> tuple[Path, str, list[tuple[dict, str]]] |
         return None
     held = {ref: sha for sha, _, ref in (row.partition(' ') for row in git_text(
         main, 'for-each-ref', '--merged', f'refs/heads/{name}', '--format=%(objectname) %(refname)', f"refs/heads/{cr_branch('')}").splitlines())}
-    board._pending_landings = main, name, [(cr, tip) for cr in live if vouched_landing(cr, tip := held.get(f"refs/heads/{cr_branch(cr['id'])}"))]
-    return board._pending_landings
+    return PendingLandings(main, name, [(cr, tip) for cr in live if vouched_landing(cr, tip := held.get(f"refs/heads/{cr_branch(cr['id'])}"))])
 
 
 def settle_landed(board: Board) -> None:
-    """The next CR-aware write finishes what a failed second write left (a read only shows it, `cr_deviations`, nixes-in813), under the write lock
-    that write holds. A failure is said on stderr and never stops the command."""
-    if (found := pending_landings(board)) is None:
+    """The next CR-aware write finishes what a failed second write left (a read only shows it, `cr_deviations`, nixes-in813); the write holds the
+    write lock. The change requests it finished are `board.landed_now`, for the verb that named one. A failure is said on stderr and never stops
+    the command."""
+    if (pending := pending_landings(board)) is None:
         return
-    main, name, landed = found
-    board.__dict__.pop('_pending_landings')  # what the landings below move is read again
-    for cr, tip in landed:
+    del board._pending_landings  # what the landings below move is read again
+    board.landed_now = set()
+    for cr, tip in pending.landed:
         board.git_view = None  # finishing a landing (even a failed one) moves branches and worktrees: live reads from here on
         try:
-            with board_write_lock():  # a landing write, on the rows as they stand under the lock (the stacked requests' bases included)
-                row = board.by_id.get(cr['id'])
-                if row is None or row['status'] == 'closed' or not vouched_landing(row, tip):  # landed or changed since the read
-                    continue
-                for note in finish_landing(board, row, tip, name, main):
-                    print(f"{cr['id']}: landed on {name} (the target holds {tip[:12]}); {note}", file=sys.stderr)
+            for note in finish_landing(board, cr, tip, pending.target, pending.main):
+                print(f"{cr['id']}: landed on {pending.target} (the target holds {tip[:12]}); {note}", file=sys.stderr)
+            board.landed_now.add(cr['id'])
         except BoardError as error:
             print(f"{cr['id']}: the target holds {tip[:12]} but finishing the landing failed: {error}", file=sys.stderr)
 
@@ -6509,7 +6506,6 @@ def route_uncovered(board: Board, cr: dict, info: dict) -> bool:
 
 
 def request_review(board: Board, args) -> int:
-    actor = derived_actor() or 'user'
     cr = cr_arg(board, args.id, 'request-review')
     try:  # the send to review row: a passed CR (the user's Accept), its Who, unheld or the caller's (status.row)
         move(cr, 'send to review', board=board, write=False)
@@ -6609,6 +6605,9 @@ def return_item(board: Board, args) -> None:
 
 
 def land(board: Board, args) -> int:
+    if args.id in getattr(board, 'landed_now', ()):  # the command's own settle_landed finished this landing (its note is above): nothing left to land
+        print(f"landed {args.id} on {board_setting(board, 'target')}")
+        return 0
     caller_actor = derived_actor() or 'user'
     cr = cr_arg(board, args.id, 'land')
     if not may_attend(board):
@@ -7179,7 +7178,7 @@ def cr_edits(board: Board, args) -> int:
 
 def author_stamp(main: Path, commit: str) -> str:
     """Author name, email and time of a commit: what a rebase or a merge keeps of a commit it replays."""
-    return git(main, 'log', '-1', '--format=%an|%ae|%at', commit, check=False).stdout.strip()
+    return git(main, 'log', '-1', '--format=%an|%ae|%at', commit, check=False, errors='surrogateescape').stdout.strip()
 
 
 def record_merged(board: Board, args, main: Path) -> int:

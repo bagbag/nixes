@@ -2347,7 +2347,7 @@ def test_shared_board(root: Path) -> None:
             return subprocess.CompletedProcess(command, 1 if first else 0, stdout, message if first else "")
 
         with patch.object(board.subprocess, "run", fake_run), patch.object(board, "ensure_server", lambda *a: None), patch.object(board, "bd_env", lambda: {}), \
-                patch.object(board.time, "sleep", lambda s: None), patch.object(board, "BD_GLOBALS", []), \
+                patch.object(board.time, "sleep", lambda s: None), \
                 patch.object(board, "find_shared", lambda *a: SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: None) if is_shared else None), \
                 patch.object(board.sys, "stdin", SimpleNamespace(isatty=lambda: False, read=lambda: "")), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -7100,9 +7100,9 @@ def test_board(root: Path, board_env, part: str) -> None:
                         git("merge", "-q", "--ff-only", "cr/f6bad")
                         with patch.object(board, "finish_landing", lambda *a, **k: (_ for _ in ()).throw(board.BoardError("bd close refused: assignee is x"))):
                             fake = Fake(issues)
-                            _, _, errors = invoke(["unclaim", "f6bad"], fake, "lead0001")
+                            code, _, errors = invoke(["unclaim", "f6bad"], fake, "lead0001")
                             _, report, _ = invoke(["check"], Fake(fake.issues), "lead0001")
-                        if "f6bad  cr-landing" not in report or "bd close refused" not in errors:
+                        if code or "f6bad  cr-landing" not in report or "bd close refused" not in errors:
                             raise ValueError(f"F6: a landing that cannot be finished must be said by the write, stop nothing and stay a check deviation (pending): {errors}\n{report}")
 
                         # F7: no landing while a worktree rebases or bisects the target.
@@ -7762,16 +7762,24 @@ def test_board(root: Path, board_env, part: str) -> None:
                         # A landed tip closes its CR on the next CR-aware write (A6: ff and close are two writes; reads only read, nixes-in813); a fresh branch is not mistaken for landed.
                         landed_issues, landed_tip, landed_wt = make_cr("derived", "z.txt", "z\n", base="main")
                         git("merge", "-q", "--ff-only", landed_tip)
+                        pending_fakes = {name: Fake(landed_issues) for name in ("next", "check", "console")}
+                        outputs = {}
+                        for name, one in pending_fakes.items():
+                            outputs[name] = invoke([name], one, "lead0001")[1]
+                            if one.writes() or not landed_wt.exists():
+                                raise ValueError(f"board {name} must finish no landing (nixes-in813): {one.writes()} {landed_wt.exists()}")
+                        pending_rows = json.loads(outputs["console"])["crs"]
+                        if "derived  cr-landing" not in outputs["check"] or [[one["kind"] for one in row["problems"]] for row in pending_rows] != [["landing-pending"]]:
+                            raise ValueError(f"check and the console must show a pending landing, alone on its row: {outputs['check']}\n{pending_rows}")
                         fake = Fake(landed_issues)
-                        invoke(["next"], fake, "lead0001")
-                        _, pending_report, _ = invoke(["check"], Fake(landed_issues), "lead0001")
-                        pending_rows = json.loads(invoke(["console"], Fake(landed_issues), "lead0001")[1])["crs"]
-                        if fake.writes() or "derived  cr-landing" not in pending_report \
-                                or not any(one["kind"] == "landing-pending" for row in pending_rows for one in row["problems"]):
-                            raise ValueError(f"a read must finish no landing, and check and the console must show it pending: {fake.writes()}\n{pending_report}\n{pending_rows}")
+                        code, out, errors = invoke(["cr", "land", "derived", "--tip", landed_tip, "--base", landed_tip], fake, "lead0001")
+                        if code or "landed derived on" not in out or not any(w[:2] == ["close", "derived"] for w in fake.writes()) or landed_wt.exists():
+                            raise ValueError(f"cr land on a pending landing must report it landed, exit 0: {code} {out} {errors} {fake.writes()}")
+                        landed_issues, landed_tip, landed_wt = make_cr("derived2", "z2.txt", "z\n", base="main")
+                        git("merge", "-q", "--ff-only", landed_tip)
                         fake = Fake(landed_issues)
-                        code, _, errors = invoke(["unclaim", "derived"], fake, "lead0001")
-                        if not any(w[:2] == ["close", "derived"] for w in fake.writes()) or landed_wt.exists():
+                        code, _, errors = invoke(["unclaim", "derived2"], fake, "lead0001")
+                        if not any(w[:2] == ["close", "derived2"] for w in fake.writes()) or landed_wt.exists():
                             raise ValueError(f"a CR whose tip main holds must be closed by the next CR-aware write: {fake.writes()} {errors}")
                         fresh_tip = git("rev-parse", "HEAD")
                         git("worktree", "add", "-q", "-b", "cr/freshcr", str(Path(repo_root, ".worktrees", "freshcr")), fresh_tip)

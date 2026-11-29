@@ -840,7 +840,7 @@ def rehearse() -> int:
     checkpoints = here.with_name('convert-design-checkpoints.py')
     rows = [json.loads(line) for line in exported.splitlines() if line.strip()]
     branches = [row['id'] for row in rows if row.get('issue_type') == 'change-request' and row.get('status') not in ('closed', None)
-                and subprocess.run(['git', 'rev-parse', '--verify', '-q', f'refs/heads/cr/{row["id"]}'], capture_output=True).returncode == 0]
+                and BOARD_MODULE.rev(Path('.'), f'refs/heads/cr/{row["id"]}')]
     common = subprocess.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], capture_output=True, text=True).stdout.strip()
     main_tree = Path(common).parent if common else Path.cwd()
     worktrees = [cr for cr in branches if (main_tree / '.worktrees' / cr / '.git').is_file()]

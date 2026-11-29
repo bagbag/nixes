@@ -281,7 +281,7 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `command start` | any | cr | status.row, meta.base, actor.none |
 | `bd` | any | any | raw.door |
 
-`command start` is `settle_landed`, which runs before every CR-aware write (the verbs whose `Verb.cr_aware` is set): it finishes an interrupted landing (`finish_landing`: the landing move and the stacked CRs' `base`) under the write lock that command holds. Reads (`health`, `next`, `position`, `console`, `check`, `mine`) only read: they show the change request as it stands and finish nothing (ruling nixes-in813). `Shared.before` and `_sync-wait` are the other writers that are not parser verbs. `field export`, `field discard` and `ruling check-replaces` have no cells: they write no record.
+`command start` is `settle_landed`, which runs before every CR-aware write (the verbs whose `Verb.cr_aware` is set): it finishes an interrupted landing (`finish_landing`: the landing move and the stacked CRs' `base`) under the write lock that command holds. Reads (`health`, `next`, `position`, `console`, `check`, `mine`) only read: they show the change request as it stands and finish nothing (ruling nixes-in813): `check` reports `cr-landing`, and the health, next and console rows carry `landing pending` alone. `cr land` on a change request this settle just finished reports it landed and exits 0. `Shared.before` and `_sync-wait` are the other writers that are not parser verbs. `field export`, `field discard` and `ruling check-replaces` have no cells: they write no record.
 
 ## After the fact (look after)
 

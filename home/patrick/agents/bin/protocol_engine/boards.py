@@ -165,7 +165,7 @@ def question_holds(ctx: Context, ids: list[str]) -> dict[str, str]:
         if opened:
             row = rows.get(qid) or {}
             counts = (row.get('holds'), row.get('holdsAll'))
-            if not counts or not all(isinstance(count, int) for count in counts):
+            if not all(isinstance(count, int) for count in counts):
                 raise ProtocolError(f"`agents board show --json` has no reach for question `{qid}`")
             result[qid] = f"{', '.join(opened)} (holds {counts[0]}/{counts[1]})"
     return result
