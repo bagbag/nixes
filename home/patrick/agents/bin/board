@@ -2777,7 +2777,7 @@ def row_reason(board: Board, issue: dict) -> str:
     if board.is_cr(issue['id']) and issue['status'] in ('in_review', PASSED):
         info = cr_info(board, issue)
         problems = cr_problems(board, issue, info, refresh_target(board))
-        if info['state'] != 'current' and problems[:1] != [PENDING_PROBLEM]:  # a pending landing stands alone: its check no longer matters
+        if info['state'] != 'current' and not landing_pending(board, issue['id']):  # a pending landing stands alone: its check no longer matters
             parts.append(f"check {check_label(issue, info['state'])}")
         parts += [problem_line(one) for one in problems if one['kind'] != 'check']
     return '; '.join(parts)
@@ -3169,7 +3169,7 @@ def health(board: Board, args) -> None:
     if pending := pending_landings(board):
         landing = [cr['id'] for cr, _ in pending.landed if cr['id'] in shown]
         if landing:
-            print(f"landing pending: {', '.join(landing)} ({LANDING_RECOVERY})")
+            print(f"landing pending: {', '.join(landing)} ({landing_recovery()})")
     waiting = [i for i in accept_queue(board) if i['id'] in shown]
     if waiting:
         stale = [i for i in waiting if cr_info(board, i)['state'] != 'current']
@@ -5847,7 +5847,8 @@ def cr_milestone(board: Board, cr_id: str) -> str | None:
 
 
 PENDING_PROBLEM = {'kind': 'landing-pending', 'text': 'landing pending', 'next': {'action': 'wait'}}
-LANDING_RECOVERY = 'any CR-aware write finishes it first; agents board cr land <id> (no --tip/--base) finishes it and reports it landed'
+def landing_recovery(cid: str = '<id>') -> str:
+    return f'any CR-aware write finishes it first; agents board cr land {cid} (no --tip/--base) finishes it and reports it landed'
 
 
 def cr_problems(board: Board, cr: dict, info: dict, refresh_id: str | None) -> list[dict]:
@@ -5977,7 +5978,7 @@ def cr_deviations(board: Board, root: str | None) -> list[tuple[str, str, str]]:
     """Change requests that cannot work as set: invalid settings, a live worktree or branch missing."""
     scope = {i['id'] for i in board.scoped(root)}
     pending = pending_landings(board)
-    found = [(cr['id'], 'cr-landing', f"the target holds {tip[:12]}: the landing is pending: {LANDING_RECOVERY}")
+    found = [(cr['id'], 'cr-landing', f"the target holds {tip[:12]}, the landing is pending: {landing_recovery(cr['id'])}")
              for cr, tip in (pending.landed if pending else []) if cr['id'] in scope]
     live = [i for i in live_crs(board) if i['id'] in scope]
     if live:
@@ -6380,7 +6381,7 @@ def land_core(board: Board, cr: dict, main: Path, tip: str, base_tip: str) -> li
     try:
         notes = finish_landing(board, cr, branch_tip, name, main)
     except BoardError as error:
-        raise LandedError(f'{cid}: {name} now holds {branch_tip[:12]}, but finishing the landing failed ({error}); {LANDING_RECOVERY}') from None
+        raise LandedError(f'{cid}: {name} now holds {branch_tip[:12]}, but finishing the landing failed ({error}); {landing_recovery(cid)}') from None
     board._cr.clear()
     for other in after:
         try:
