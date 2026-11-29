@@ -10413,7 +10413,7 @@ def build_parser():
         sub = add(name, text, run)
         sub.epilog = f'{FIELD_RULE} ({FIELD_LIMIT_TEXT})\n{sub.epilog}'
         if parent:
-            sub.add_argument('parent', type=board_id, metavar='CHANGE_REQUEST', help='the open change request the item joins; its labels (not its queue) are copied')
+            sub.add_argument('parent', type=board_id, metavar='CHANGE_REQUEST', help='the open change request the item joins; its labels are copied except its queue and kind')
         sub.add_argument('title', metavar='TITLE')
         if kind:
             sub.add_argument('--kind', required=True, choices=KIND_LABELS, help='what sort of work: stored as the label kind:<kind>')

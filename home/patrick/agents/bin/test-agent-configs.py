@@ -9463,9 +9463,9 @@ else:
                                   ("Plain.\nThe look is before: it opens a one-way door.\n", False), ("Set `look` to `before`: the migration is one-way.\n", False)):
                 files["why.md"] = Path(repo, "why.md")
                 files["why.md"].write_text(text, encoding="utf-8")
-                result, calls = run_fake("create", "T", "-t", "change-request", "--look", "before", "--description-file", str(files["why.md"]))
+                result, calls = run_fake("file", "T", "--kind", "bug", "--look", "before", "--description-file", str(files["why.md"]))
                 if (result.returncode != 0) != refused or refused != ("needs its reason" in result.stderr) or bool(writes_of(calls, "create")) == refused:
-                    raise ValueError(f"create --look before over a look-after default needs a reason line naming the value ({text!r}): {result.returncode} {result.stderr!r}")
+                    raise ValueError(f"file --look before over a look-after default needs a reason line naming the value ({text!r}): {result.returncode} {result.stderr!r}")
         finally:
             del env["FAKE_LOOK"]
         # a decision names what it holds up; a long description is a decision's record, not a work item's
