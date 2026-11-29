@@ -1303,6 +1303,7 @@ def t_setup() -> None:
     check(rc == 0 and meta.get('dolt_mode') == 'embedded' and meta.get('dolt_database') == 'setupproj', 'setup --embedded: a new embedded board, named after the project', (err + out, meta))
     wrong = {key: setting('setupproj', key) for key in SETTINGS if setting('setupproj', key) != SETTINGS[key]}
     check(not wrong, 'setup: a new board gets every setting', wrong)
+    check(setting('setupproj', 'custom.board.look') == 'after', 'setup: a new board looks after unless --look says otherwise', setting('setupproj', 'custom.board.look'))
     check('*.db' in out and 'kept.db' in out, 'setup: reports the exclude line hiding a tracked project file', out)
     check(not git('status', '--short', cwd=ROOT / 'setupproj').strip() and not (ROOT / 'setupproj/AGENTS.md').exists()
           and not git('config', '--get', 'core.hooksPath', cwd=ROOT / 'setupproj').strip(), 'setup: no project files, agent files or hooks',
