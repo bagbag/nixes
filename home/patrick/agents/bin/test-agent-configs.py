@@ -2778,9 +2778,6 @@ def loaded_board(root: Path, tmp_path: Path):
                     # Ranking may resolve closed blockers omitted from the status snapshot in one batch.
                     expected = fake_reads
                     break
-        if expected and fake_reads == [expected[0], "list", *expected[1:]] and any(
-                (issue.get("metadata") or {}).get("landing") or (issue.get("metadata") or {}).get("check_tip") for issue in fake.issues):
-            expected = fake_reads  # a read command finishing a vouched landing reads the board again under the write lock (settle_landed)
         if locked and [r for r in fake_reads if r != "show"] == [r for r in expected if r != "show"]:
             expected = fake_reads  # under a held lock a check reads its change request before and after (cr_lock_released)
         # A command refused before its last read (unknown id, wrong holder) stops early.
@@ -5333,7 +5330,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 with contextlib.redirect_stdout(help_output):
                     board.main(["help"])
                 for name in ("show", "cr", "ruling", "wait", "related", "handover"):
-                    if f"usage: agents board {name}" not in help_output.getvalue() or board.EXAMPLES[name] not in help_output.getvalue():
+                    if f"usage: agents board {name}" not in help_output.getvalue() or board.VERBS[name].example not in help_output.getvalue():
                         raise ValueError(f"board help lacks {name} or its example")
                 with contextlib.redirect_stdout(io.StringIO()) as sub_help:
                     try:
@@ -5347,7 +5344,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         pass
                 if board.FIELD_RULE not in " ".join(create_help.getvalue().split()):
                     raise ValueError(f"board create --help must print the field rule:\n{create_help.getvalue()}")
-                if not sub_help.getvalue().rstrip().endswith(f"example: {board.EXAMPLES['wait']}"):
+                if not sub_help.getvalue().rstrip().endswith(f"example: {board.VERBS['wait'].example}"):
                     raise ValueError(f"board wait --help must end with its example:\n{sub_help.getvalue()}")
 
                 # r15-q80/q90: the old flat names are unknown verbs; board names the group command, asking bd nothing. A verb bd knows
@@ -5394,13 +5391,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                     except SystemExit as stop:
                         if stop.code:
                             raise ValueError(f"board cr land --help: {stop.code}") from None
-                if "usage: agents board cr land" not in land_help.getvalue() or not land_help.getvalue().rstrip().endswith(f"example: {board.EXAMPLES['cr land']}"):
+                if "usage: agents board cr land" not in land_help.getvalue() or not land_help.getvalue().rstrip().endswith(f"example: {board.VERBS['cr land'].example}"):
                     raise ValueError(f"board cr land must parse and end its help with its example:\n{land_help.getvalue()}")
                 for group, verbs in (("cr", ("land", "refresh", "reject")), ("ruling", ("record", "revise", "release", "supersede"))):
                     with contextlib.redirect_stdout(io.StringIO()) as listing:
                         code = board.main([group])
                     for verb in verbs:
-                        if code or f"usage: agents board {group} {verb}" not in listing.getvalue() or board.EXAMPLES[f"{group} {verb}"] not in listing.getvalue():
+                        if code or f"usage: agents board {group} {verb}" not in listing.getvalue() or board.VERBS[f"{group} {verb}"].example not in listing.getvalue():
                             raise ValueError(f"board {group} must list {verb} with its example:\n{listing.getvalue()}")
                 if "agents board cr" not in help_output.getvalue() or "agents board ruling" not in help_output.getvalue():
                     raise ValueError("board help must list the groups cr and ruling")
@@ -6204,9 +6201,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                         git("merge", "-q", "--ff-only", "cr/sl1", cwd=target_wt)
                         waiting, waiting_tip, waiting_wt = make_cr("sl2", "sl2.txt", "2\n")
                         Path(target_wt, "sl2.txt").write_text("local edit\n", encoding="utf-8")
-                        rows = json.loads(invoke(["console"], Fake([*landed, *waiting]), "lead0001")[1])["crs"]
+                        fake = Fake([*landed, *waiting])
+                        settle_out = invoke(["unclaim", "sl2"], fake, "lead0001")  # a CR-aware write finishes the landing; a read (console) only shows it
+                        closed_now = [{**issue, "status": "closed"} if any(w[:2] == ["close", issue["id"]] for w in fake.writes()) else issue for issue in fake.issues]
+                        rows = json.loads(invoke(["console"], Fake(closed_now), "lead0001")[1])["crs"]
                         if [c["id"] for c in rows] != ["sl2"] or (cr_problem(rows[0], "land-blocked") or {}).get("next") != {"action": "ask-user", "paths": ["sl2.txt"]} or landed_wt.exists():
-                            raise ValueError(f"board console after a settled landing must read the live worktrees: {rows} {landed_wt.exists()}")
+                            raise ValueError(f"board console after a settled landing must read the live worktrees: {rows} {landed_wt.exists()} {settle_out}")
                         git("worktree", "remove", "--force", str(waiting_wt))
                         git("worktree", "remove", "--force", str(target_wt))
                         git("branch", "-D", "cr/sl2")
@@ -7093,16 +7093,17 @@ def test_board(root: Path, board_env, part: str) -> None:
                         issues[0] = cr_issue("f6ff", "in_progress", assignee="aaaa1111", base="main", base_sha=issues[0]["metadata"]["base_sha"], setup_sha=issues[0]["metadata"]["setup_sha"])
                         git("merge", "-q", "--ff-only", "cr/f6ff")
                         fake = Fake(issues)
-                        invoke(["next"], fake, "lead0001")
+                        invoke(["unclaim", "f6ff"], fake, "lead0001")
                         if any(w[:2] == ["close", "f6ff"] for w in fake.writes()) or not wt.exists():
                             raise ValueError("F6: a branch the target merely contains, with no vouching, was taken for landed")
                         issues, tip, wt = make_cr("f6bad", "f6b.txt", "x\n")
                         git("merge", "-q", "--ff-only", "cr/f6bad")
                         with patch.object(board, "finish_landing", lambda *a, **k: (_ for _ in ()).throw(board.BoardError("bd close refused: assignee is x"))):
-                            code, _, errors = invoke(["next"], Fake(issues), "lead0001")
-                            _, report, _ = invoke(["check"], Fake(issues), "lead0001")
-                        if code != 0 or "f6bad  cr-landing" not in report or "bd close refused" not in report:
-                            raise ValueError(f"F6: a landing that cannot be finished must be a check deviation and stop nothing: {code} {errors}\n{report}")
+                            fake = Fake(issues)
+                            _, _, errors = invoke(["unclaim", "f6bad"], fake, "lead0001")
+                            _, report, _ = invoke(["check"], Fake(fake.issues), "lead0001")
+                        if "f6bad  cr-landing" not in report or "bd close refused" not in errors:
+                            raise ValueError(f"F6: a landing that cannot be finished must be said by the write, stop nothing and stay a check deviation (pending): {errors}\n{report}")
 
                         # F7: no landing while a worktree rebases or bisects the target.
                         issues, tip, wt = make_cr("f7", "f7.txt", "x\n")
@@ -7758,18 +7759,25 @@ def test_board(root: Path, board_env, part: str) -> None:
                         if not git("branch", "--list", "cr/cas"):
                             raise ValueError("a failed claim removed a branch that moved past the tip it was created at")
 
-                        # A landed tip closes its CR on the next read (A6: ff and close are two writes); a fresh branch is not mistaken for landed.
+                        # A landed tip closes its CR on the next CR-aware write (A6: ff and close are two writes; reads only read, nixes-in813); a fresh branch is not mistaken for landed.
                         landed_issues, landed_tip, landed_wt = make_cr("derived", "z.txt", "z\n", base="main")
                         git("merge", "-q", "--ff-only", landed_tip)
                         fake = Fake(landed_issues)
-                        code, _, errors = invoke(["next"], fake, "lead0001")
+                        invoke(["next"], fake, "lead0001")
+                        _, pending_report, _ = invoke(["check"], Fake(landed_issues), "lead0001")
+                        pending_rows = json.loads(invoke(["console"], Fake(landed_issues), "lead0001")[1])["crs"]
+                        if fake.writes() or "derived  cr-landing" not in pending_report \
+                                or not any(one["kind"] == "landing-pending" for row in pending_rows for one in row["problems"]):
+                            raise ValueError(f"a read must finish no landing, and check and the console must show it pending: {fake.writes()}\n{pending_report}\n{pending_rows}")
+                        fake = Fake(landed_issues)
+                        code, _, errors = invoke(["unclaim", "derived"], fake, "lead0001")
                         if not any(w[:2] == ["close", "derived"] for w in fake.writes()) or landed_wt.exists():
-                            raise ValueError(f"a CR whose tip main holds must be closed by the next read: {fake.writes()} {errors}")
+                            raise ValueError(f"a CR whose tip main holds must be closed by the next CR-aware write: {fake.writes()} {errors}")
                         fresh_tip = git("rev-parse", "HEAD")
                         git("worktree", "add", "-q", "-b", "cr/freshcr", str(Path(repo_root, ".worktrees", "freshcr")), fresh_tip)
                         fresh = [cr_issue("freshcr", "in_progress", assignee="aaaa1111", base="main", base_sha=fresh_tip, setup_sha=fresh_tip), cr_item("freshcr.i", "freshcr")]
                         fake = Fake(fresh)
-                        invoke(["next"], fake, "lead0001")
+                        invoke(["unclaim", "freshcr"], fake, "lead0001")
                         if any(w[0] == "close" for w in fake.writes()):
                             raise ValueError("a CR without a commit past its fork point was taken for landed")
 
@@ -9390,7 +9398,7 @@ else:
         for words, usage in ((("show",), "usage: agents board show"), (("cr", "land"), "usage: agents board cr land"), (("field", "apply"), "usage: agents board field apply"),
                              (("create",), "usage: agents board create")):
             result, _ = run_fake("help", *words)
-            example = board.EXAMPLES[" ".join(words)]
+            example = board.VERBS[" ".join(words)].example
             if result.returncode != 0 or usage not in result.stdout or not result.stdout.rstrip().endswith(f"example: {example}") or "usage: agents board [-h]" in result.stdout:
                 raise ValueError(f"board help {words} must print that verb's help and example: {result.returncode} {result.stdout!r} {result.stderr!r}")
         for words in (("nonsense",), ("cr", "nonsense"), ("show", "extra")):
@@ -16912,7 +16920,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     problems += [f"cell {cell} is named by no verb row" for cell in sorted(set(cells) - {t[3] for t in tuples} - {"meta.checkpoint"})]
 
     # The parser's verbs, from the parser itself: every verb but the reads and the three that write no record has a row, and so do the writers
-    # that are no verb (settle_landed before every CR_AWARE command, Shared.before, _sync-wait).
+    # that are no verb (settle_landed before every CR-aware write, Shared.before, _sync-wait).
     built = {}
 
     def capture(self, *args, **kwargs):
@@ -16930,7 +16938,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
             nested = [a for a in sub._actions if isinstance(a, argparse._SubParsersAction)]
             verbs |= {f"{name} {verb}" for a in nested for verb in a.choices} if nested else {name}
     no_record = {"field export", "field discard", "ruling check-replaces", "help"}
-    writers = (verbs - board.READS - no_record) | {"command start", "Shared.before", "_sync-wait"}
+    writers = (verbs - {name for name, row in board.VERBS.items() if row.reads} - no_record) | {"command start", "Shared.before", "_sync-wait"}
     tabled = {verb for verb, *_ in rows}
     problems += [f"write verb {verb} has no row in model.md's verb table" for verb in sorted(writers - tabled)]
     problems += [f"verb row {verb} is no parser write verb or non-verb writer" for verb in sorted(tabled - writers)]
@@ -17582,7 +17590,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                                    patches=(*land_git, (board, "check_pair", lambda cr: {"result": "pass", "tip": "t1", "baseTip": "b1"}))),
                        ("handover", "look-after"): handover_case(["handover", "r-ir", "reviewed"], update_has("r-ir", "--status", "passed"), agent,  # its landing refused: it waits passed
                                                                  W(r_ir={"assignee": agent, "metadata": {"author": roleless, "reviewing_tip": "t1", "look": "after"}})),
-                       ("command start", "any"): wrote(["next"], lambda w, f: any(x[:2] == ["close", "r-ir"] for x in w), issues=landed_world, actor=solo, patches=landed_git),
+                       ("command start", "any"): wrote(["unclaim", "r-t"], lambda w, f: any(x[:2] == ["close", "r-ir"] for x in w), issues=landed_world, actor=solo, patches=landed_git),  # any CR-aware write
                        ("cr edits", "any"): wrote(["cr", "edits", "r-cr", "--tip", "t1", "--commit"], update_has("r-cr", "--status", "in_review"), issues=land_world, actor=lead,
                                                   patches=(*land_git, *handover_git, (board, "review_read", lambda b, i: {**edits, "opened": "t1", "dirty": False, "commits": ["c1"]})))})
     add("status.who-planner", {  # the row's Who naming a planner: a status.row refusal

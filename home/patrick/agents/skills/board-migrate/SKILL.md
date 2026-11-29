@@ -97,8 +97,10 @@ setup`, `agents board check` and `agents board bd --raw` still work. Scripts:
 which `agents board setup` writes on a board it creates and never on an existing
 one. A change request that changes stored forms raises `MODEL` and adds its
 conversions to the converter, which refuses a board whose marker is higher
-than its own. Run this once after a model change set is installed, not per
-intermediate landing.
+than its own. The converter keeps every conversion while any shipped bundle
+(setup tarball) predates it: another person's older board still needs it; a
+conversion goes only once no shipped bundle predates it. Run this once after a
+model change set is installed, not per intermediate landing.
 
 1. **Inspect.** The user pauses every session that writes the board. Run
    `agents board check --limit 0` and `agents board holders`; save one

@@ -9,7 +9,7 @@
 Every write is a raw bd write, because the board's own write verbs refuse a board without the marker. A rerun finds
 what is left, so an interruption needs no cleanup. The converter writes only what the model maps one to one: a case that
 needs a choice is listed ("for the user:") and left for the agent to settle under the skill before --mark.
-Identical writes of a phase go out as one multi-id `bd update` and one `bd batch`, and each phase reads the board once.
+Identical writes of a phase go out as one multi-id `bd update` and one `bd batch`, and a phase reads the board again only after one that wrote.
 """
 from __future__ import annotations
 
@@ -73,8 +73,9 @@ def snapshot() -> dict[str, dict]:
     return {row['id']: row for row in rows if row.get('_type', 'issue') == 'issue'}
 
 
-def meta(issue: dict) -> dict:
-    return issue.get('metadata') if isinstance(issue.get('metadata'), dict) else {}
+def config_value(key: str) -> str:
+    """bd's value for a setting, '' when unset."""
+    return json.loads(read('bd', 'config', 'get', '--json', key) or '{}').get('value') or ''
 
 
 def edges(issue: dict) -> list[tuple[str, str]]:
@@ -276,7 +277,7 @@ def kinds(b: Board, left: list[str]) -> list[Step]:
 
 
 def default_look() -> str:
-    return json.loads(read('bd', 'config', 'get', '--json', 'custom.board.look') or '{}').get('value') or ''
+    return config_value('custom.board.look')
 
 
 def statuses(b: Board, left: list[str]) -> list[Step]:
@@ -342,11 +343,12 @@ def load_board():
 
 BOARD_MODULE = load_board()
 MODEL_KEY, MODEL = BOARD_MODULE.MODEL_KEY, BOARD_MODULE.MODEL
+meta = BOARD_MODULE.meta
 
 
 def refuse_newer_board() -> None:
     """The marker is the model version: a converter older than the board's marker would downgrade or misread it."""
-    value = json.loads(read('bd', 'config', 'get', '--json', MODEL_KEY) or '{}').get('value') or ''
+    value = config_value(MODEL_KEY)
     if value and (not value.isdigit() or int(value) > int(MODEL)):
         raise Stop(f'this board is on model {value}, newer than this converter\'s {MODEL} (or its marker is unreadable): update the agents checkout, nothing was written')
 
@@ -654,9 +656,9 @@ def retire_epic(epic: str, topic: str, bare: list[str]) -> None:
 
 def shared_person() -> str | None:
     """The board's person on a shared board (whose queue holds what is for the user), else None."""
-    if not json.loads(read('bd', 'config', 'get', '--json', 'custom.board.shared') or '{}').get('value'):
+    if not config_value('custom.board.shared'):
         return None
-    person = subprocess.run(['git', 'config', 'agents.person'], capture_output=True, text=True).stdout.strip()
+    person = BOARD_MODULE.git_config(Path('.'), 'agents.person')
     if not person:
         raise Stop('this board is shared: set the person first (git config agents.person <name>)')
     return person
@@ -778,7 +780,7 @@ PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, aut
 
 
 def check_status_custom() -> None:
-    value = json.loads(read('bd', 'config', 'get', '--json', 'status.custom') or '{}').get('value') or ''
+    value = config_value('status.custom')
     missing = [name for name in ('decided', 'in_force', 'passed') if f'{name}:' not in value]
     if missing:
         raise Stop(f'status.custom lacks {", ".join(missing)}: run agents board setup first')
@@ -789,11 +791,13 @@ BY_KIND: dict[str, int] = {}  # conversions per phase of the last run
 
 
 def run(apply: bool) -> tuple[int, list[str]]:
-    """Every phase on a fresh snapshot; returns the steps found (applied when `apply`) and the forms left for the user."""
+    """Every phase on the board as the earlier phases left it (one read until a phase writes); returns the steps found (applied when `apply`) and the forms left for the user."""
     found, left = 0, []
     BY_KIND.clear()
+    deck = None
     for phase in PHASES:
-        steps = phase(Board(), left)
+        deck = deck or Board()  # a phase that wrote leaves the next one a fresh read; the others share one
+        steps = phase(deck, left)
         if steps:
             BY_KIND[phase.__name__] = len([what for what, _ in steps if what not in FAILED])
         todo = [(what, step) for what, step in steps if what not in FAILED]  # a step that failed this run is reported at the end, not found again
@@ -818,6 +822,8 @@ def run(apply: bool) -> tuple[int, list[str]]:
             if phase is partial_supersedes and (stuck := [what for what, _ in todo if what in FAILED]):  # outcomes would read the edge as a whole supersede
                 raise Stop(f"{'; '.join(f'{what}: {FAILED[what]}' for what in stuck)}; nothing after it ran: settle it and run --apply again")
         found += len([what for what, _ in todo if what not in FAILED])
+        if apply and todo:
+            deck = None
     return found, list(dict.fromkeys(left))
 
 
@@ -827,8 +833,7 @@ def rehearse() -> int:
     requests (at its HEAD) and a worktree for each that has one here."""
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a kill unwinds through the cleanup below
     exported = read('bd', 'export')
-    setting = lambda key: json.loads(read('bd', 'config', 'get', '--json', key) or '{}').get('value') or ''
-    prefix, carried = setting('issue_prefix'), {name: setting(f'custom.board.{name}') for name in ('target', 'setup', 'checks', 'look', 'view')}
+    prefix, carried = config_value('issue_prefix'), {name: config_value(f'custom.board.{name}') for name in ('target', 'setup', 'checks', 'look', 'view')}
     env = {key: value for key, value in os.environ.items()  # the copy must never be this board, and it is worked as a person's
            if key not in ('BEADS_DIR', 'BEADS_DB', 'BEADS_ACTOR', 'CODEX_SESSION_ID', 'CODEX_THREAD_ID', 'CLAUDE_CODE_SESSION_ID')}
     here = Path(__file__).resolve()
