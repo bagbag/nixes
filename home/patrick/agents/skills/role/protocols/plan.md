@@ -87,9 +87,11 @@ item set (`agents board create --graph`) to a `plan` worker ([Cut work](#cut-wor
    until the hold ends. Add the ruling id and owner
    anchor to each item's design, then drop the wait of each item whose text now
    carries the ruling (`agents board unlink <item> <ruling>`).
-   Create missing work items; when cutting needs a design or spike first,
-   file it as the first work and make the items that need it wait on it (the
-   ruling itself waits only for a live question or a human gate).
+   Create missing work items; when cutting needs a spike first, file it as the
+   first work and make the items that need it wait on it. An open direction
+   choice is a question the items it changes wait on; the design itself lands
+   with its implementation ([Cut work](#cut-work)). The ruling itself waits
+   only for a live question or a human gate.
    Add changelog and upgrade duties to affected
    items' acceptance.
 3. For a revision, update every consumer of the changed decision: related
@@ -152,8 +154,10 @@ Establish the outcome's contribution to its milestone:
   takes it and clears the mark. Read its reason (`agents board show <cr>`), cut it
   as above (re-scope or split its items, restate loose work as a brief, re-base a
   rejected base), then `agents board unclaim <cr>`: it is ready for an implement pull.
-- An item that waits differently from its CR moves to its own CR
-  (`agents board move <item> --to <cr>`); an item never sits outside a CR.
+- A question or another item of the same CR holds only the item that waits on
+  it. An item that waits on another CR or its items, differently from its CR,
+  moves to its own CR (`agents board move <item> --to <cr>`); an item never
+  sits outside a CR.
 - Set a CR's `look` or `view` only to override the defaults, naming the reason
   on the CR in a line that mentions the setting. Order CRs by dependencies:
   independent CRs run in parallel, overlapping work gets a dependency edge

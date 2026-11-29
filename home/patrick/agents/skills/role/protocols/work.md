@@ -32,7 +32,9 @@ findings or stops.
    Output: ruling ids and owner anchors read, or `<id> moot: <reason>`.
 3. **Do.** Run the open items in dependency order yourself or through item
    workers; you judge how they share the worktree.
-   - Design items (`kind:design`): the design grows with the code in this CR.
+   - Design items (`kind:design`): the design grows with the code in this CR;
+     a separate design CR, the named exception, follows
+     [ordinary-design-requests.md](../../../docs/board/ordinary-design-requests.md).
      Raise direction choices (architecture where open, the package graph,
      one-way doors) before the work as questions the items they change wait
      on, merged only under

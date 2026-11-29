@@ -9,9 +9,8 @@ disable-model-invocation: true
 # CR review
 
 Run in a deciding session (lead or solo). The argument names the change
-request (CR), in any status. Review it yourself,
-reading everything. Claim nothing until Decide. This is
-the user's review, distinct from agent review
+request (CR), in any status. Review it yourself, reading everything. Claim
+nothing until Decide. This is the user's review, distinct from agent review
 (`agents board cr request-review`); the board's term for the user's open
 review folder is User review (accept.md).
 
