@@ -152,9 +152,9 @@ model change set is installed, not per intermediate landing.
    - an in-review change request gets its `author` from the hand-over comment,
      else bd's status history, else its holder;
    - links: `waits-for` and `conditional-blocks` become waits, with a comment
-     naming the earlier link (reason not recorded), `discovered-from` the
-     `found_in` field, `related` `relates-to`, a milestone's wait on a change
-     request that change request's membership;
+     naming the earlier link (reason not recorded), `related` `relates-to`, a milestone's wait on a change
+     request that change request's membership; `discovered-from` and `duplicates` stay
+     (bd's own), and a `found_in` field becomes a `discovered-from` link (none when the origin is the parent);
    - `defer_until` becomes the `revisit` day and leaves bd; a deferral whose
      reason names a condition (after, until, when, once, waits on, blocked by)
      reopens only when it already waits (a `blocks` link) on an open record

@@ -83,7 +83,7 @@ A wait is met only by a delivering close, so nothing closes dropped under an ope
 
 ## Relations and fields
 
-part of (item in its CR, CR in a milestone: the only parent pairs), supersedes, context (`relates-to`, ruling context). A duplicate is a `relates-to` link to the original and a close with outcome `dropped` whose reason names it. Found-in is a field on the found record (`--found-in`), so bd's one link per pair stays free for the real relation; `discovered-from` is refused, naming it. A parent changes only through `move`; every edge meets one set of rules, `edge_rules` in `bin/board`, whichever bd write carries it ([Write rules](#write-rules)). Retired metadata keys and the earlier `related` link are board-migrate's to convert; the board keeps no repair for them (`check` has no `--fix`).
+part of (item in its CR, CR in a milestone: the only parent pairs), supersedes, context (`relates-to`, ruling context). A duplicate is bd's `duplicates` edge to the original, written by `close --duplicate-of` with outcome `dropped` (nixes-2rsw9; an earlier duplicate stored as `relates-to` stays as history). A found record's origin is bd's `discovered-from` edge, written at creation by `--found-in` (nixes-r336o); bd keeps one edge per ordered pair, so such a record has no wait of its own on its source: the wait goes on its change request. `link` and `--deps` write neither word. A parent changes only through `move`; every edge meets one set of rules, `edge_rules` in `bin/board`, whichever bd write carries it ([Write rules](#write-rules)). Retired metadata keys and the earlier `related` link are board-migrate's to convert; the board keeps no repair for them (`check` has no `--fix`).
 
 ## Write rules
 
@@ -123,7 +123,7 @@ An owner column names where the rule must run: a function, not a verb; a functio
 | | `blocks.no-dropped-close` | A close as dropped (`close`, `cr reject`) is refused while an open or deferred record waits on the record or its items (nixes-ze5lx). Several ids are all checked before the first write. A mid-call conflict names what closed and any dead wait (nixes-i2cgg). | `move` (guard `no-waiters`) | n/a | runs |
 | | `blocks.reopen` | `reopen` refuses a record whose reopening adds any wait problem `check` reports: a dropped or deferred target, a cycle (guard `no-dropped-target`). | `move` | n/a | runs |
 | `relates-to` | `relates-to.free` | Free of the hold rule (nixes-dy2u0). | `edge_rules` | runs | runs |
-| | `relates-to.types` | `link` writes only `LINK_VERB_TYPES`, and a plan or `--deps` writes only `PASS_LINKS`; the retired words `related` and `discovered-from` are refused naming their replacement. | `edge_rules` (`check_adds`, `refuse_old_link`) | runs | runs |
+| | `relates-to.types` | `link` writes only `LINK_VERB_TYPES`, and a plan or `--deps` the same (`PASS_LINKS` is every stored type that holds nothing up, which `check` accepts); the words `related`, `discovered-from` and `duplicates` are refused as input, naming their writer. | `edge_rules` (`check_adds`, `refuse_old_link`) | runs | runs |
 | | `relates-to.pair` | One link per pair (`link`, `ruling record`). | `edge_rules` (`check_adds`) | n/a | runs |
 | `supersedes` | `supersedes.ruling-only` | Only the ruling verbs write or remove it (`ruling record`, `ruling release`, `ruling supersede`: `replace_one`), after the close, in one bd batch (`write_edges`) that also drops any other link on the pair (bd keeps one edge per pair). | `edge_rules` (`check_adds`, `check_removes`) | n/a | runs |
 | | `supersedes.row` | A supersede's close is `move`'s `supersede` row (outcome `superseded`, its reason naming the replacement); a planned record keeps its close and gets only the edge. A superseded ruling comes back only through a revision (guard `not-superseded`). | `move` | n/a | runs |
@@ -178,7 +178,8 @@ An owner column names where the rule must run: a function, not a verb; a functio
 | `choice` | `meta.choice` | A choice record's verdict: `unratified` (written by `ruling record --unratified`, and again by every such re-record; a plain `ruling record` removes it, nixes-rafx7), then `ratified` by `ratify yes` (a no closes the record with outcome `rejected`, or on one closed planned writes that outcome in place of `planned`, past the choice's premise waits; `choice` stays). A `no` files the reversal CR first, so while one tagged `reverses:<id>` exists `ratify yes` refuses (guard `no-begun`) and `ratify no` finishes. A rejected choice is final: `reopen` refuses it (guard `not-rejected`), naming its reversal CR. Only `move`'s rows write it; `ratify`'s guard `unratified` reads it (`choice_awaiting`). | `move`, `record`, `ratify` | n/a | runs |
 | `outcome`, `deferred_by`, `revisit` | `meta.move-keys` | Written only with `move`'s row: the closing row (reopen clears `outcome`), `defer` and `undefer`. `put_meta` and `write_fields` (`--metadata`, `--set-metadata`, `--unset-metadata`) refuse them. | `move`, `write_fields` (`field_values`) | n/a | runs |
 | `hold`, `author` | `meta.holder-keys` | `move` writes both: `hold` by the claim rows (an implement claim of one's own plan-held CR is a `MOVES` row, held `you` to `you`, writing `hold=work`) and cleared by every release, `author` by the hand-over. `put_meta` refuses them (nixes-7oqkc). | `move` | n/a | runs |
-| `found_in` | `meta.found-in` | Set at creation to a known record; `discovered-from` is refused. | `create_plan` | runs | n/a |
+| `discovered-from` | `discovered-from.origin` | A found record's origin, written only at creation (`--found-in`, a plan node's `found_in`) to a known record, with the plan; none when the origin is the record's parent. Its own wait on its source is refused (naming the wait on its change request: `create_plan` for a new record, `blocks.pair` for `wait`); the reverse pair, the source waiting on the found record, is free. | `create_plan` | runs | n/a |
+| `duplicates` | `duplicates.close` | `close --duplicate-of <original>` closes dropped (guards as any close) and then writes the edge in one bd batch that drops the pair's `relates-to` link; any other edge on the pair is refused before the close. A rerun finishes the edge of a record already closed dropped. `bd duplicate` stays unrouted (`raw.door`): it closes outside the compare-and-set. | `close_command` (`duplicate_removes`) | n/a | runs |
 | `sent_at` | `meta.sent-at` | `send` stamps it in the same bd update as its `for:` label, every send, a pass-on and a repeat included; the label and its stamp never diverge. `put_meta` refuses it. | `write_fields` | n/a | runs |
 | `landing` | `meta.landing` | Written only by landing; it decides that a CR has landed. | `land_core` | n/a | runs |
 | `check_at`, `check_base_count`, `check_base_tip`, `check_command`, `check_kind`, `check_new`, `check_output`, `check_reason`, `check_result`, `check_tip`, `check_tip_count` | `meta.check` | The stored check is written only where the check runs; it decides landing and refresh. | `sync_branch`, `store_gate` | n/a | runs |
@@ -210,10 +211,11 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 
 | Verb | Input form | Kinds | Cells |
 |---|---|---|---|
-| `file` | any | any | setting.values, content.size, labels.form, meta.found-in, assignee.row, actor.none |
+| `file` | any | any | setting.values, content.size, labels.form, discovered-from.origin, assignee.row, actor.none |
 | `add` | parent | task | parent-child.{work-needs-cr, open-parent, item-create, refusal-text} |
 | `add` | deps-id | task | blocks.cycle |
-| `task` | any | no-commit | content.size, labels.form, meta.found-in, assignee.row, actor.none |
+| `task` | any | no-commit | content.size, labels.form, discovered-from.origin, assignee.row, actor.none |
+| `task` | found-wait | no-commit | discovered-from.origin |
 | `task` | deps-id | no-commit | blocks.{writers, target, external, for} |
 | `task` | deps-type | no-commit | relates-to.types |
 | `task` | label | no-commit | queue.route |
@@ -221,7 +223,7 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `ask` | holds | decision | blocks.{target, waiter, cycle, hold}, held-record.wait |
 | `ask` | deps-type | decision | supersedes.ruling-only |
 | `create` | deps-id | any | comments.size |
-| `create` | graph | any | parent-child.{kind-fit, work-needs-cr, open-parent, item-create, refusal-text, one-parent, only-move}, blocks.{writers, target, external, waiter, cycle, for}, queue.{route, attended}, issue_type.types, content.size, labels.form, setting.values, meta.found-in, comments.size |
+| `create` | graph | any | parent-child.{kind-fit, work-needs-cr, open-parent, item-create, refusal-text, one-parent, only-move}, blocks.{writers, target, external, waiter, cycle, for}, queue.{route, attended}, issue_type.types, content.size, labels.form, setting.values, discovered-from.origin, comments.size |
 | `move` | any | task | parent-child.{kind-fit, item-create, leave, open-parent, cr-stays, queue, no-commit}, blocks.{target, cycle}, held-record.write, actor.none |
 | `move` | any | no-commit | parent-child.{kind-fit, item-create, enter, leave, open-parent, cr-stays, queue, no-commit}, blocks.{target, cycle}, held-record.write, actor.none |
 | `move` | any | cr | parent-child.{cr-stays, queue, leave, open-parent}, held-record.write, actor.none |
@@ -242,6 +244,7 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `close` | one-id | any | status.{row, release-done}, blocks.no-dropped-close, meta.move-keys, actor.none |
 | `close` | ids | any | status.row, blocks.no-dropped-close |
 | `close` | conflict | any | blocks.no-dropped-close |
+| `close` | duplicate | any | duplicates.close |
 | `reopen` | any | task, decision, gate, milestone | status.{row, open-parent}, blocks.reopen, supersedes.row, replaces.one-replacer, meta.move-keys, meta.choice, actor.none |
 | `defer` | any | task, cr, decision | status.row, blocks.target, meta.move-keys, comments.size, actor.none |
 | `undefer` | any | task, cr, decision | status.row, blocks.target, meta.move-keys, actor.none |

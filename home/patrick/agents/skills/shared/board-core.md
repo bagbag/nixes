@@ -142,10 +142,10 @@ On a shared board (`.beads/board-shared.json` exists):
   item on the same decision, files or migration instead.
 - Create items with one `agents board create --graph <plan.json>` per wave (one item: `agents board file "<title>" --kind <kind>` in its own new CR, `agents board add <cr> "<title>" --kind <kind>` in an existing one, `agents board task "<title>"` standalone no-commit work, `agents board ask "<title>" --holds <ids>|none` a question; each takes `--description-file …`). Let Beads
   generate every id; confirm creation before creating dependents. A found
-  record carries `--found-in <id>`.
-- When an open item becomes redundant or turns out an exact duplicate, move its leftover work into the owning
-  item's `--acceptance`; then `agents board link <id> <owner> --type relates-to` and
-  `agents board close <id> --outcome dropped --reason "<owner> covers it: …"`.
+  record carries `--found-in <id>` (bd's discovered-from link; none when the id is its parent).
+- When an open item becomes redundant, move its leftover work into the owning
+  item's `--acceptance`, then close it `--outcome dropped --reason "<owner> covers it: …"`; an
+  exact duplicate closes with `agents board close <id> --duplicate-of <owner> --reason "<why>"`, which links it to the original.
 
 ### Questions and rulings
 
@@ -201,11 +201,8 @@ labels only classify (`topic:<topic-slug>`, `kind:<kind>`, `export:<capability>`
 `provides:<capability>`, `for:<person>`, `queue:<person>`). A status is never a
 label. The statuses, outcomes and transitions by type print from `agents board
 help` and each verb's `--help`; `deferred` is [Deferral](../shared/board-coordination.md#deferrals-and-environment-facts).
-Closing records its outcome: the type's first by default; `close --outcome`
-takes only `done` or `dropped`, the others come from their verbs (land and
-`cr reject`; `ruling record`, `ruling release` and `ruling supersede` write `superseded` on what a ruling replaces or answers; `ratify no` writes `rejected` on a choice record;
-a plain close of an in-force ruling writes `planned`, of a milestone `accepted`; `gate
-resolve`). `ruling record` closes only the decided drafts it replaces (and, with `--unratified`, what its release closes).
+Closing records its outcome: the close row's first by default (each row's outcomes print from `agents board close --help`); the other outcomes come
+from their verbs (`cr land`, `cr reject`, the `ruling` verbs, `ratify no`, `gate resolve`). `ruling record` closes only the decided drafts it replaces (and, with `--unratified`, what its release closes).
 
 ### Dependencies
 
@@ -271,8 +268,7 @@ items; a board with deviations moves through
 
 Other queries: `agents board bd query`, `search`, `blocked`, `lint`, `dep tree`; the
 decision log, `agents board bd list --type decision --all --label topic:<slug>`; the
-topic backlog, `agents board bd list --status deferred --label topic:<slug>`; before
-dispatch, `agents board bd dep cycles`.
+topic backlog, `agents board bd list --status deferred --label topic:<slug>`.
 
 ### Limits
 

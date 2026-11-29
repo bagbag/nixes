@@ -405,6 +405,14 @@ def t_child_ids() -> None:
     both = create('a', 'two link kinds', '--deps', f'relates-to:{tracked}', '--parent', epic, kind='task')
     kinds = {(dep['type'], dep['depends_on_id']) for dep in items('a')[both].get('dependencies', [])}
     check(kinds == {('relates-to', tracked), ('parent-child', epic)}, "child ids: a node's dep and its parent link both land (real bd; a revision's tracks link and its parent do alike)", kinds)
+    rc, out, err, _ = run('a', 'task', 'found here', '--found-in', tracked, '--description-file', '-', stdin='long enough text')
+    found = next((i for i, row in items('a').items() if row['title'] == 'found here'), None)
+    check(rc == 0 and found and {(dep['type'], dep['depends_on_id']) for dep in items('a')[found].get('dependencies', [])} == {('discovered-from', tracked)}
+          and 'found_in' not in (items('a')[found].get('metadata') or {}), 'found-in: real bd stores the origin as its discovered-from link, no metadata', (rc, out, err))
+    rc, out, err, _ = run('a', 'close', both, '--duplicate-of', tracked, '--reason', 'a duplicate of the tracked item')
+    kinds = {(dep['type'], dep['depends_on_id']) for dep in items('a')[both].get('dependencies', [])}
+    check(rc == 0 and items('a')[both]['status'] == 'closed' and ('duplicates', tracked) in kinds and ('relates-to', tracked) not in kinds
+          and items('a')[both]['metadata'].get('outcome') == 'dropped', 'duplicates: close --duplicate-of closes dropped and stores bd\'s duplicates edge in place of the relates-to link', (rc, out, err, kinds))
     rc, out, err, _ = run('a', 'add', 'sb-nope', 'no such parent', '--kind', 'bug', '--description-file', '-', stdin='x')
     check(rc != 0, 'child ids: an unknown parent fails', out)
     # Links (real bd): a blocking edge between two new work items is bd's own write; a pair with another link kind refuses before record writes.
@@ -1527,8 +1535,10 @@ def t_migrate() -> None:
     check('outcome' not in meta_of('reopened'), 'migrate: an open record carries no outcome', meta_of('reopened'))
     check((ids['target'], 'blocks') in deps('waits') and (ids['target'], 'blocks') in deps('cond') and not {'waits-for', 'conditional-blocks'} & {kind for _, kind in deps('waits') | deps('cond')},
           'migrate: waits-for and conditional-blocks become waits', (deps('waits'), deps('cond')))
-    check(meta_of('found').get('found_in') == ids['target'] and not any(kind == 'discovered-from' for _, kind in deps('found')), 'migrate: discovered-from becomes found_in', (meta_of('found'), deps('found')))
-    check((ids['target'], 'relates-to') in deps('related') and (ids['target'], 'relates-to') in deps('dup'), 'migrate: related and duplicates become relates-to', (deps('related'), deps('dup')))
+    check((ids['target'], 'discovered-from') in deps('found') and (ids['target'], 'discovered-from') in deps('foundmeta') and 'found_in' not in meta_of('foundmeta')
+          and not any(kind == 'discovered-from' for _, kind in deps('foundparent')) and 'found_in' not in meta_of('foundparent'),
+          'migrate: discovered-from stays; found_in becomes the link, none when the origin is the parent', (meta_of('foundmeta'), deps('foundmeta'), meta_of('foundparent'), deps('foundparent')))
+    check((ids['target'], 'relates-to') in deps('related') and (ids['target'], 'duplicates') in deps('dup'), 'migrate: related becomes relates-to, bd\'s duplicates link stays', (deps('related'), deps('dup')))
     check((ids['milestone'], 'parent-child') in deps('cr4') and not deps('milestone') and row('cr4')['status'] == 'passed',
           'migrate: a milestone waiting on a change request holds it as a part; needs_acceptance is passed', (deps('cr4'), deps('milestone')))
     check(row('cr5')['status'] == 'passed' and meta_of('cr5').get('look') == 'before' and 'look' not in meta_of('cr4'),

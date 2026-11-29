@@ -80,7 +80,7 @@ milestones, recorded rulings and deferrals. The board model is
   --with <new>` alone for hand repairs. The file holds these `##` sections, which `agents board ruling record`
   checks: `Question`, `Alternatives Considered`, `Decision`, `Rationale` (with
   provenance: user or the ruling session's role, and date) and `Rule owner`;
-  `--unratified` also requires `Reversal`. The user's verdict on choice records: `agents board ratify <id>[ <id>…] yes|no` (yes ratifies; no files each recorded Reversal as a change request that cites the choice and closes it rejected).
+  `--unratified` also requires `Reversal`. The user's verdict on choice records is `agents board ratify` ([Questions and rulings](board-core.md#questions-and-rulings)).
 - Record each ruling you make as "ruling — rejected: <alternative>, fails
   <cleanliness test, principle or correctness property>". For a consequential
   ruling without a question, create and answer one at once.

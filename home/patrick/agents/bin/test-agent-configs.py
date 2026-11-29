@@ -9675,10 +9675,13 @@ else:
         result, calls = run_fake("task", "T", "--deps", "fx-x")  # blocks.for: a wait on work says for what, and --deps cannot
         if result.returncode != 2 or "without saying for what" not in result.stderr or writes_of(calls, "create"):
             raise ValueError(f"task --deps on a work item must be refused: {result.returncode} {result.stderr!r}")
-        result, calls = run_fake("task", "T", "--found-in", "fx-p")  # found-in is a field on the found item, no link
+        result, calls = run_fake("task", "T", "--found-in", "fx-p")  # found-in is bd's discovered-from link, no metadata
         node = (writes_of(calls, "create")[0]["plan"]["nodes"] or [{}])[0] if writes_of(calls, "create") else {}
-        if result.returncode != 0 or node.get("metadata") != {"found_in": "fx-p", "no_commit": True} or node.get("deps"):
-            raise ValueError(f"board task --found-in sets the found_in field and no link: {result.returncode} {result.stderr!r} {calls}")
+        if result.returncode != 0 or node.get("metadata") != {"no_commit": True} or node.get("deps") != [{"target": "fx-p", "type": "discovered-from"}]:
+            raise ValueError(f"board task --found-in writes the discovered-from link and no metadata: {result.returncode} {result.stderr!r} {calls}")
+        result, calls = run_fake("task", "T", "--found-in", "fx-p", "--deps", "fx-p")  # a found record has no wait on its source of its own
+        if result.returncode != 2 or "wait on it from its change request" not in result.stderr or writes_of(calls, "create"):
+            raise ValueError(f"task --found-in X --deps X must be refused naming the change request's wait: {result.returncode} {result.stderr!r} {calls}")
         result, calls = run_fake("task", "T", "--deps", "parent-child:fx-p")
         if result.returncode != 2 or "agents board add" not in result.stderr or writes_of(calls, "create"):
             raise ValueError(f"--deps parent-child: must name add: {result.returncode} {result.stderr!r}")
@@ -18134,9 +18137,17 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                            ("create", "graph"): refused(["create", "--graph", plan_file([node("c", "change-request", look="before")])], "project default", actor=None),
                            ("update", "setting"): refused(["update", "r-cr", "--look", "before"], "project default", actor=None)})
     add("setting.who", {("update", "setting"): refused(["update", "r-t", "--no-commit"], "lead or solo", actor=agent)})
-    add("meta.found-in", {("file", "any"): refused([*FILE, "--found-in", "r-nope"], "unknown", actor=None),
+    add("discovered-from.origin", {("file", "any"): refused([*FILE, "--found-in", "r-nope"], "unknown", actor=None),
                           ("task", "any"): refused([*TASK, "--found-in", "r-nope"], "unknown", actor=None),
+                          ("task", "found-wait"): refused([*TASK, "--found-in", "r-q", "--deps", "r-q"], "wait on it from its change request", actor=None),
                           ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, found_in="r-nope")])], "unknown", actor=None)})
+    dup = ["close", "r-t2", "--reason", "duplicate of r-t: same work", "--duplicate-of", "r-t"]  # bd's duplicates edge, written after the close (the pair's relates-to link goes)
+    add("duplicates.close", {("close", "duplicate"): every(
+        wrote(dup, lambda w, f: closes("r-t2")(w, f) and batch_has("dep remove r-t2 r-t")(w, f) and batch_has("dep add r-t2 r-t duplicates")(w, f), issues=W(("r-t2", "r-t", "relates-to")), actor=agent),
+        wrote(dup, lambda w, f: closes("r-t2")(w, f) and batch_has("dep add r-t2 r-t duplicates")(w, f), actor=agent),
+        wrote(dup, lambda w, f: not any(x[:1] == ["close"] for x in w) and batch_has("dep add r-t2 r-t duplicates")(w, f),  # a rerun: closed dropped, the edge missing
+              issues=W(r_t2={"status": "closed", "metadata": {"outcome": "dropped"}}), actor=agent),
+        refused(dup, "bd keeps one edge per pair", issues=W(("r-t2", "r-t", "discovered-from")), actor=agent))})
     add("meta.move-keys", {("update", "refused-flag"): refused(["update", "r-t", "--set-metadata", "outcome=dropped"], None, actor=None, by_parser=True),
                            ("close", "one-id"): every(wrote(["close", "r-t", "--reason", "done with the probe here"], update_has("r-t", "outcome=done"), actor=None),
                                                       wrote(["close", "r-q", "--reason", "another ruling answered it", "--outcome", "superseded"],  # nixes-dl0ru F11

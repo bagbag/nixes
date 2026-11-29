@@ -33,8 +33,8 @@ findings or stops.
 3. **Frame.** Frame new or reframed outcome work under [Frame](#frame).
    Output: one line per frame field; open premises as question ids.
 4. **Cut.** Cut and order items under [Cut work](#cut-work) and
-   [Queue](#queue); run `agents board bd dep cycles`.
-   Output: created ids, edge changes, `no cycles`.
+   [Queue](#queue); the board refuses a cycle at the write.
+   Output: created ids, edge changes.
 5. **Dispatch.** When your session runs CRs through workers, dispatch under
    [Dispatch](#dispatch).
    Output: one line per worker: CR id, agent type, protocol.
@@ -96,8 +96,8 @@ item set (`agents board create --graph`) to a `plan` worker ([Cut work](#cut-wor
    items' acceptance.
 3. For a revision, update every consumer of the changed decision: related
    items, briefs, dependencies and active workers whose premise changed. Refresh questions written against
-   the superseded state. Repoint duplicate dependents to the keeper, then link the duplicate
-   `relates-to` the keeper and close it `dropped`, naming the keeper.
+   the superseded state. Repoint duplicate dependents to the keeper, then close the duplicate with
+   `agents board close <id> --duplicate-of <keeper> --reason "<why>"`.
 4. Undefer items the ruling resolves (a planning session undefers its own
    deferrals; a user's deferral and the gates it covers wait for a lead or solo
    session or the user); clear superseded authority.

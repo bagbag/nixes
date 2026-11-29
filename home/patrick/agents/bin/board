@@ -3844,8 +3844,10 @@ LINK_KINDS = {  # (type, outgoing) -> label from the shown item's side; order is
     ('blocks', True): 'blocked by', ('blocks', False): 'blocks', ('parent-child', True): 'parent',
     ('parent-child', False): 'children', ('relates-to', True): 'relates to', ('relates-to', False): 'relates to',
     ('supersedes', False): 'supersedes', ('supersedes', True): 'superseded by',
+    ('discovered-from', True): 'found in', ('discovered-from', False): 'found here',
+    ('duplicates', True): 'duplicate of', ('duplicates', False): 'duplicates',
 }
-LINK_ORDER = ('blocked by', 'blocks', 'parent', 'children', 'relates to', 'supersedes', 'superseded by', 'revises', 'revision pending')
+LINK_ORDER = ('blocked by', 'blocks', 'parent', 'children', 'relates to', 'found in', 'found here', 'duplicate of', 'duplicates', 'supersedes', 'superseded by', 'revises', 'revision pending')
 HEADING = re.compile(r'^(#{2,3})\s+(.+?)\s*#*\s*$')
 
 
@@ -5565,19 +5567,19 @@ def needs_refresh(board: Board, cr: dict) -> bool:
 
 
 PLAN_FIRST = 'plan_first'  # metadata of a change request that needs planning before work: the reason (a rejected base, migrated loose work); the plan claim clears it
-FOUND_IN = 'found_in'  # metadata of the found item: the item it was found in (a field, so bd's one link per pair stays free)
+FOUND_IN = 'found_in'  # the plan node key of a found record's origin: create_plan writes it as bd's discovered-from link (discovered-from.origin)
 OPENED = 'opened_tip'  # metadata of an item open for the user's review: the tip it was opened at (accept.md User review)
 CHECK_KEYS = ('check_at', 'check_base_count', 'check_base_tip', 'check_command', 'check_kind', 'check_new', 'check_output', 'check_reason',
               'check_result', 'check_tip', 'check_tip_count')
 MOVE_KEYS = ('outcome', DEFERRED_BY, REVISIT, HOLD, AUTHOR, RESUME_NOTE, REPLACES, ANSWERS, CHOICE)  # meta.move-keys, meta.holder-keys, meta.resume, meta.rulings, meta.choice: move's rows write them
 # meta.allowlist: the keys of the model.md meta.* rows whose owners call put_meta; it refuses every other (move's keys, the item settings and
-# send's sent_at: write_fields; found_in: create_plan; legacy keys: board-migrate).
+# send's sent_at: write_fields; legacy keys: board-migrate).
 PUT_META_KEYS = frozenset({'landing', *CHECK_KEYS, 'review_tip', 'review_base_tip', OPENED, 'reviewing_tip', 'review_edits', 'no_agent_review_reason',
                            'user_seen_tip', 'user_seen_base_tip', 'base', 'base_sha', 'rebase_onto', 'rebase_from', PLAN_FIRST,
                            'since', 'setup_sha', DEEP_REVIEW})
 ITEM_SETTING_KEYS = (NO_COMMIT, *CR_SETTINGS)  # typed node fields a plan gives; the board stores them as metadata
 # Every metadata key the board writes, the union of its writers' keys (a test compares it with the writes); board check flags any other.
-BOARD_METADATA = frozenset({*MOVE_KEYS, *PUT_META_KEYS, *ITEM_SETTING_KEYS, FOUND_IN, SENT_AT})
+BOARD_METADATA = frozenset({*MOVE_KEYS, *PUT_META_KEYS, *ITEM_SETTING_KEYS, SENT_AT})
 BOARD_REMOTE = 'board'  # the remote the board makes so VS Code shows the request as Outgoing Changes; its push address is disabled
 NO_PUSH = 'no-push://the-board-lands-requests'  # no git-remote-no-push helper exists, so any push through the remote fails
 
@@ -7621,9 +7623,23 @@ def check_moves(board: Board, records: dict, ids: list[str], verb: str, nothing:
         raise combined(refusals, '\n'.join(map(str, refusals)) + (f'\nnothing {nothing}' if len(ids) > 1 else ''))
 
 
+def duplicate_removes(board: Board, ids: list[str], original: str) -> list[tuple[str, str, str]]:
+    """The links a duplicate's edge to its original replaces: the pair's relates-to links (bd keeps one edge per pair; any other link there is
+    refused, so unlink says what goes) (duplicates.close)."""
+    removes = []
+    for item_id in ids:
+        for a, b, kind in board.between(item_id, original):
+            if kind == 'relates-to':
+                removes.append((a, b, kind))
+            elif kind != 'duplicates' or a != item_id:
+                raise refuse('duplicates.close', f'{item_id}: already linked to {original} by {kind}, and bd keeps one edge per pair: agents board unlink {item_id} {original} first')
+    return removes
+
+
 def close_command(args) -> int:
-    """`board close <id>... --reason "<why>" [--force]`: closes items; a change request closes by board cr land or reject. `--force` is
-    bd's: it closes an item that is blocked or has open children."""
+    """`board close <id>... --reason "<why>" [--force] [--duplicate-of <original>]`: closes items; a change request closes by board cr land or reject.
+    `--force` is bd's: it closes an item that is blocked or has open children. `--duplicate-of` closes them dropped and writes bd's duplicates
+    edge to the original after each close; a rerun finishes the edge of one already closed dropped."""
     ids = [board_id(item_id) for item_id in dict.fromkeys(args.ids)]
     reason = args.reason.strip()
     if len(reason) < CLOSE_REASON_MIN:
@@ -7634,21 +7650,33 @@ def close_command(args) -> int:
     found = {issue['id']: issue for issue in bd_show(ids, comments=False)}
     if missing := [item_id for item_id in ids if item_id not in found]:
         raise bad_input(f"unknown {', '.join(missing)}")
-    board = Board.load()  # an item closes by its change request's holder (record_write_refusal)
+    original = args.duplicate_of
+    if original and args.outcome not in (None, 'dropped'):
+        raise bad_input(f'--duplicate-of closes dropped, not {args.outcome}')
+    board = Board.load('all' if original else 'status')  # an item closes by its change request's holder (record_write_refusal); a duplicate's edge needs closed records too
+    if original and (original not in board.by_id or original in ids):
+        raise bad_input(f'{original} is no other record on the board' if original in ids else f'unknown {original}')
+    removes = duplicate_removes(board, ids, original) if original else []
+    finish = [i for i in ids if original and found[i]['status'] == 'closed' and meta(found[i]).get('outcome') == 'dropped']
+    ids_to_close = [i for i in ids if i not in finish]
     together = frozenset(ids)
     # All or none: every id's whole close is checked before the first write, so no refusal leaves an earlier id closed (a dropped target under its
     # waiter), up to a mid-call conflict (a record changed between the check and its write; bd has no conditional batch), which the refusal reports.
-    check_moves(board, found, ids, 'close', nothing='closed', reason=reason, force=args.force, outcome=args.outcome, together=together)
+    outcome = 'dropped' if original else args.outcome
+    check_moves(board, found, ids_to_close, 'close', nothing='closed', reason=reason, force=args.force, outcome=outcome, together=together)
     closed = []
-    for item_id in close_order(board, ids):
+    for item_id in [*close_order(board, ids_to_close), *finish]:
         try:
-            move(found[item_id], 'close', reason=reason, force=args.force, outcome=args.outcome, board=board, together=together)
+            if item_id not in finish:
+                move(found[item_id], 'close', reason=reason, force=args.force, outcome=outcome, board=board, together=together)
         except BoardError as error:
             if closed:
                 raise combined([error], f'{error}\n' + partial_close_report(board, closed, found)) from error
             raise
         closed.append(item_id)
-        print(f'{item_id}: closed')
+        if original:
+            write_edges(board, 'close', f'board: {item_id} duplicates {original}', [(item_id, original, 'duplicates')], [e for e in removes if e[0] == item_id or e[1] == item_id])
+        print(f'{item_id}: closed' + (f', duplicate of {original}' if original else ''))
     return 0
 
 
@@ -7667,7 +7695,8 @@ def dead_wait_text(waiter: str, blocker: str) -> str:
 
 
 GLOBAL_VALUES = ('-C', '--directory', '--db', '--database', '--actor', '--dolt-auto-commit', '--mem-profile')
-PASS_LINKS = ('relates-to', 'parent-child', 'supersedes')  # the stored link types that hold nothing up: the only ones the board writes besides a wait
+PASS_LINKS = ('relates-to', 'parent-child', 'supersedes', 'discovered-from', 'duplicates')  # the stored link types that hold nothing up: the only ones the board writes besides a wait
+NATIVE_LINKS = ('discovered-from', 'duplicates')  # bd's own concepts, each with one writer: a found record's creation and a duplicate's close
 BOARD_LABEL_PREFIXES = (QUEUE_PREFIX, FOR_PREFIX)  # labels the board routes on: they change through send, route and --for
 LABEL_PREFIXES = ('topic:', 'export:', 'provides:', KIND_LABEL, *BOARD_LABEL_PREFIXES)  # every label's form (board-core.md Statuses and labels)
 RAW_RULE = 'raw bd writes only when no board command does it, or the user authorized it: agents board bd --raw --yes <args>'
@@ -7881,11 +7910,12 @@ OLD_LINK_WORDS = {  # input words the board refuses -> the form that replaces th
     'waits-for': 'agents board wait <item> --on <target> --for "<input>" (a plan node: waits_on [{on, for}])',
     'conditional-blocks': 'agents board wait <item> --on <target> --for "<input>" (a plan node: waits_on [{on, for}])',
     'related': 'the link type relates-to',
-    'discovered-from': f"the found-in field: --found-in <id> on {filing_names('file', 'add', 'task', 'ask')} (a plan node: found_in)",
+    'discovered-from': f"--found-in <id> on {filing_names('file', 'add', 'task', 'ask')} (a plan node: found_in)",
+    'duplicates': 'agents board close <id> --duplicate-of <original> --reason "<why>"',
 }
 PAIR_VERBS = ('link', 'record')  # writers that add to a pair as it is; wait replaces the pair's relates-to link itself, a supersede's edge batch drops it
 RULING_LINKS = ('supersedes',)  # the edge rulings carry: ruling record, release and supersede own it, no other verb writes it
-LINK_VERB_TYPES = tuple(kind for kind in PASS_LINKS if kind not in (*RULING_LINKS, 'parent-child'))  # what `board link` writes; rulings and move write the rest
+LINK_VERB_TYPES = tuple(kind for kind in PASS_LINKS if kind not in (*RULING_LINKS, *NATIVE_LINKS, 'parent-child'))  # what `board link` writes; rulings and move write the rest
 Edge = tuple[str, str, str]  # (waiting or child end, other end, kind)
 Waits = dict[str, tuple[list[str], list[str]]]  # new item key -> (existing items, keys of new items) that wait on it
 
@@ -7898,7 +7928,7 @@ def blocking(kind: str) -> bool:
 def refuse_old_link(kind: str | None, where: str = 'a link') -> None:
     """Refuses an input word of the earlier relations, naming the form that replaces it."""
     if kind in OLD_LINK_WORDS:
-        raise refuse('relates-to.types' if kind in ('related', 'discovered-from') else 'blocks.writers', f'{where}: {kind} is not a link word; use {OLD_LINK_WORDS[kind]}')
+        raise refuse('relates-to.types' if kind in ('related', *NATIVE_LINKS) else 'blocks.writers', f'{where}: {kind} is not a link word; use {OLD_LINK_WORDS[kind]}')
 
 
 def wait_sentence(waiter: str, target: str, why: str | None) -> str:
@@ -8163,8 +8193,9 @@ def check_adds(rules: EdgeRules, links: list[Edge], held_up: list[tuple[str, str
                                      f'link, then agents board wait {waiting} --on <new id> --for "<the input it uses>"')
         if new:
             continue  # bd writes a plan's links with the items
-        if verb == 'wait' and board and (clash := [edge for a, _, edge in board.between(waiting, other) if edge != 'relates-to' and not (blocking(edge) and a == waiting)]):
-            raise refuse('blocks.pair', f"{waiting}: already linked to {other} by {', '.join(clash)}; bd keeps one edge per pair")  # a relates-to link gives way to the wait
+        if verb == 'wait' and board and (clash := [edge for a, _, edge in board.between(waiting, other) if edge != 'relates-to' and not (blocking(edge) and a == waiting) and not (edge in NATIVE_LINKS and a != waiting)]):
+            raise refuse('blocks.pair', f"{waiting}: already linked to {other} by {', '.join(clash)}; bd keeps one edge per pair"
+                         + (f'; wait on it from its change request instead ({waiting} was found in it)' if 'discovered-from' in clash else ''))  # a relates-to link gives way to the wait
         if verb in PAIR_VERBS and board and (clash := [edge for _, _, edge in board.between(waiting, other) if edge != kind and edge != 'parent-child']):
             raise refuse('relates-to.pair', f"{waiting} and {other} are linked already ({', '.join(clash)}); bd keeps one link per pair: agents board unlink first")
         if board is None or not any(source == waiting and target == other and (edge == kind or blocking(edge) and blocking(kind))
@@ -8314,7 +8345,7 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
     """`bd create --graph` of a validated plan, the one creation of records with their links. Every rule of a new record runs here, for every
     creation path (create, create --graph, and create_item's follow-ups, revisions and confirmations), before anything is written: the type
     (issue_type.types), labels (labels.form, queue.route; `for_` is `--for`), the long fields' size (content.size), the settings
-    (setting.values), found_in (meta.found-in), the waits' for comments (comments.size), then edge_rules on the plan's links, parents and
+    (setting.values), found_in (discovered-from.origin), the waits' for comments (comments.size), then edge_rules on the plan's links, parents and
     `holds` (`board` holds the existing ends; `verb` writes them); `public`: a call of a filing verb or `create`, whose decisions say what they hold up
     (require_holds_declared, `declared` its --holds as given), where the board's own creations settled that themselves. Atomic: bd rolls the whole plan back. Works on a copy, so a dry run and the
     real run of one plan judge the same input. Returns ({key: id}, the waits apply_waits writes, the plan's waits_on as (waiter key, target,
@@ -8340,11 +8371,12 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
         if refusal := size_refusal({'id': node['key'], 'issue_type': node.get('type') or WORK_TYPE},
                                    {field: str(node[field]) for field in ('description', 'design', 'acceptance_criteria', 'notes') if node.get(field)}):
             raise refuse('content.size', refusal)
+    origins: dict[str, str] = {}  # node key -> the record it was found in: bd's discovered-from link, written with the plan unless the parent says it
     for node in nodes:
         if found := node.pop(FOUND_IN, None):
             if not ((board and found in board.by_id) or bd_show([found], comments=False)):
-                raise refuse('meta.found-in', f'{node["key"]}: found in {found}, which is unknown')
-            node['metadata'] = {**(node.get('metadata') or {}), FOUND_IN: found}
+                raise refuse('discovered-from.origin', f'{node["key"]}: found in {found}, which is unknown')
+            origins[node['key']] = found
         settings = {name: node.pop(name) for name in ITEM_SETTING_KEYS if name in node}
         if refusal := setting_refusal(node['key'], node.get('type') or WORK_TYPE, settings, node):
             raise refuse('setting.values', refusal)
@@ -8357,6 +8389,12 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
         if target not in types and not target.startswith('external:') and not ((board and target in board.by_id) or bd_show([target], comments=False)):
             raise bad_input(f'{waiter} waits on {target}, which is unknown')
     parents = plan_parents(plan, links)
+    for key, found in list(origins.items()):
+        if found in parents.get(key, []):
+            del origins[key]  # the parent edge is the origin already
+        elif any(a == key and b == found and blocking(kind) for a, b, kind in links):
+            raise refuse('discovered-from.origin', f'{key}: found in {found} and waiting on it: bd keeps one link per pair, so a found record has no wait on its '
+                         f'source of its own; wait on it from its change request (agents board wait <change request> --on {found} --for "<input>")')
     if board is None and (holds or any(end not in types for a, b, _ in links for end in (a, b) if not end.startswith('external:'))
                           or any(parent not in types for found in parents.values() for parent in found)):
         board = Board.load('all')
@@ -8371,6 +8409,9 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
         require_holds_declared(waits, types, declared)
     if dry_run:
         return {}, waits, given
+    for node in nodes:
+        if node['key'] in origins:
+            node['deps'] = [*(node.get('deps') or []), {'target': origins[node['key']], 'type': 'discovered-from'}]
     with tempfile.NamedTemporaryFile('w', suffix='.json', encoding='utf-8', delete=False) as handle:
         json.dump(plan, handle)
     atexit.register(os.unlink, handle.name)
@@ -10569,6 +10610,7 @@ def build_parser():
     sub.add_argument('ids', nargs='+', type=board_id)
     sub.add_argument('--reason', required=True, metavar='TEXT')
     sub.add_argument('--force', action='store_true', help='close an item that is blocked or has open children (bd close --force)')
+    sub.add_argument('--duplicate-of', metavar='ID', type=board_id, help="close dropped as a duplicate: bd's duplicates link to the original, which replaces a relates-to link there")
     sub.add_argument('--outcome', choices=tuple(dict.fromkeys(o for m in MOVES if m.command == 'close' for o in m.outcomes)),
                      help="how it ends, one of its close row's outcomes (the first is the default): an item or task done or dropped (a ruling or a "
                           'duplicate makes it moot), a question dropped or superseded (another ruling answered it)')
@@ -10737,7 +10779,7 @@ def build_parser():
         sub.add_argument('--deps', action=Values, default=[], metavar='TYPE:ID[,TYPE:ID...]',
                          help='links; waits-on:ID (or a bare ID) makes the new item wait on ID, other types '
                               '(relates-to …) as bd; repeatable. The reverse (ID waits on the new item): agents board wait ID --on <new id> --for "<input>"')
-        sub.add_argument('--found-in', type=board_id, metavar='ID', help='the item this one was found in (a field on the new item)')
+        sub.add_argument('--found-in', type=board_id, metavar='ID', help="the record this one was found in (bd's discovered-from link; none when it is the parent)")
         if holds:
             sub.add_argument('--holds', action=Values, default=[], metavar='ID[,ID...]|none',
                              help='the items the question holds up (they wait on it), or none; repeatable; required')
