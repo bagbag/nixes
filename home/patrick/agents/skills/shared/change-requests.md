@@ -42,7 +42,10 @@ Who holds it is the holder field, not a status; the model's tables print from
   sits on the irreversible actions after it (push, install or rebuild, a migration
   on real data, messages to outside parties), not on the landing. Give a CR
   `look` `before` only with a named one-way or scope reason (the risk test is
-  Decision authority in decision-protocol); a `before` default needs none.
+  Decision authority in decision-protocol): over a `look` `after` default the board refuses
+  `before` until the CR's description, design or notes hold a line mentioning the look;
+  a `before` default needs none. A new board's default is `after`; an existing one
+  keeps its setting.
 - **Worktree** `<main>/.worktrees/<cr-id>` on `cr/<cr-id>` (`<main>`: first
   entry of `git worktree list`; `board` excludes `.worktrees/` in
   `.git/info/exclude`: commit no ignore line). All board work for the CR,

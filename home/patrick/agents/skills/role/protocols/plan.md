@@ -159,7 +159,9 @@ Establish the outcome's contribution to its milestone:
   moves to its own CR (`agents board move <item> --to <cr>`); an item never
   sits outside a CR.
 - Set a CR's `look` or `view` only to override the defaults, naming the reason
-  on the CR in a line that mentions the setting. Order CRs by dependencies:
+  on the CR in a line that mentions the setting. A new board looks `after`: a CR's
+  `look` `before` is refused without that line, and its reason is a one-way door
+  or its scope. Order CRs by dependencies:
   independent CRs run in parallel, overlapping work gets a dependency edge
   (the later CR stacks on, or waits for, the earlier).
 - Write each item's expected behavior as short examples (input → result) in

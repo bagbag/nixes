@@ -3395,6 +3395,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                     code, _, errors = invoke(argv, fake)
                     if code or fake.writes() != [want]:
                         raise ValueError(f"board {argv} must write {want}: {code} {errors} {fake.writes()}")
+                # nixes-xnji7: over a look-after default, look before is written only for a CR whose text names its reason
+                for text, reason_given in (("", False), ("Plain.\nThe look is before: it opens a one-way door.", True)):
+                    fake = Fake([*fixture, {**cr, "description": text}])
+                    fake.settings["custom.board.look"] = "after"
+                    code, _, errors = invoke(["update", "fx-cr", "--look", "before"], fake)
+                    if (code == 0) != reason_given or bool(fake.writes()) != reason_given or (not reason_given and "needs its reason" not in errors):
+                        raise ValueError(f"update --look before over a look-after default needs a reason line (given: {reason_given}): {code} {errors} {fake.writes()}")
                 for argv, issues, needle in ((["update", loose, ids["Ready task"], "--no-commit"], fixture, "outside any change request"),
                                              (["update", "fx-cr", "--view", "result"], [*fixture, {**cr, "assignee": "lead0001", "metadata": {**cr.get("metadata", {}), "hold": "work"}}], "held by"),
                                              (["update", "fx-cr", "--view", "result"], [*fixture, {**cr, "status": "in_review"}], "while it is open"),
@@ -6760,9 +6767,9 @@ def test_board(root: Path, board_env, part: str) -> None:
                                     return real_run(command, **kwargs)
                                 return fake(command, **kwargs)
 
-                            def run_setup(flags, path, cwd):
+                            def run_setup(flags, path, cwd, new=False):
                                 setup_output, setup_errors = io.StringIO(), io.StringIO()
-                                with patch.object(board.subprocess, "run", setup_fake), patch.object(board, "beads_dir", lambda *_: root_dir / ".beads"), \
+                                with patch.object(board.subprocess, "run", setup_fake), patch.object(board, "beads_dir", lambda *_: None if new else root_dir / ".beads"), \
                                         patch.object(board, "has_board", lambda: True), patch.object(board, "ensure_server", lambda *_: None), \
                                         patch.object(board, "hiding_excludes", lambda: []), patch.dict(os.environ, {"PATH": path}), \
                                         contextlib.redirect_stdout(setup_output), contextlib.redirect_stderr(setup_errors):
@@ -6787,6 +6794,18 @@ def test_board(root: Path, board_env, part: str) -> None:
                                     elif code != 1 or "cannot be resolved by /bin/sh" not in errors or (correction and correction not in errors) \
                                             or fake.writes() or fake.settings != before:
                                         raise ValueError(f"board setup must refuse {command!r} before changing {setting}: {code} {errors} {fake.writes()}")
+
+                            # nixes-xnji7: a new board looks after unless --look is given; an existing board keeps the look it has.
+                            for new, flags, stored, want in ((True, [], None, "after"), (True, ["--look", "before"], None, "before"),
+                                                             (False, [], "before", "before"), (False, [], None, None)):
+                                fake = Fake([])
+                                fake.settings.pop("custom.board.look")
+                                if stored:
+                                    fake.settings["custom.board.look"] = stored
+                                code, _, errors = run_setup(flags, "/usr/bin:/bin", subdir, new)
+                                looks = [call[0][3] for call in fake.calls if call[0][:3] == ["config", "set", "custom.board.look"]]
+                                if code != 0 or looks != ([want] if want and want != stored else []):
+                                    raise ValueError(f"board setup {flags} (new board: {new}, look {stored}) must set look {want}: {code} {errors} {looks}")
 
                         # r10-q52: after a switch of the project's look or view, setup lists the open CRs that keep their own, with their reason line.
                         own = [{**cr_issue("own-a", look="after"), "description": "Needs care.\nThe look is after because the work is internal."},
@@ -9231,7 +9250,7 @@ def test_board_create_close_help(root: Path, board_env) -> None:
         fake_bin, log = Path(repo) / "bin", Path(repo) / "log.jsonl"
         fake_bin.mkdir()
         (fake_bin / "bd").write_text(f"""#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 args = sys.argv[1:]
 stdin = "" if sys.stdin.isatty() else sys.stdin.read()
 plan = None
@@ -9243,7 +9262,7 @@ items = [{{"id": "fx-" + name, "title": name, "status": "open", "issue_type": "t
          for name in ("a", "b", "p", "x", "y")] + [{{"id": "fx-cr", "title": "cr", "status": "open", "issue_type": "change-request", "priority": 2}}] \\
         + [{{"id": "fx-" + name, "title": name, "status": "open", "issue_type": "decision", "priority": 2}} for name in ("d", "e")]
 if args[:2] == ["config", "get"]:
-    print(json.dumps({{"value": "before" if args[-1].endswith("look") else "code"}}))
+    print(json.dumps({{"value": os.environ.get("FAKE_LOOK", "before") if args[-1].endswith("look") else "code"}}))
 elif args[:2] == ["create", "--graph"] and "--dry-run" in args:
     plan = json.load(open(args[2]))
     holds_at = args.index("--holds") if "--holds" in args else None
@@ -9392,6 +9411,18 @@ else:
             result, calls = run_fake("create", "--graph", str(path))
             if result.returncode == 0 or needle not in result.stderr or writes_of(calls, "create"):
                 raise ValueError(f"board create --graph {path.name} must be refused ({needle}): {result.returncode} {result.stderr!r}")
+        # nixes-xnji7: over a look-after default a CR looks before only with its reason in its text, a line that mentions the look.
+        env["FAKE_LOOK"] = "after"
+        try:
+            for fields, refused in (({}, True), ({"description": "Long enough text.\nThe look is before: it opens a one-way door."}, False)):
+                files["why.json"] = Path(repo, "why.json")
+                files["why.json"].write_text(json.dumps({"nodes": [{"key": "a", "title": "A", "description": "A plain description.", "type": "change-request", "look": "before", **fields}]}),
+                                             encoding="utf-8")
+                result, calls = run_fake("create", "--graph", str(files["why.json"]))
+                if (result.returncode != 0) != refused or refused != ("needs its reason" in result.stderr) or bool(writes_of(calls, "create")) == refused:
+                    raise ValueError(f"a look before over a look-after default needs its reason (refused: {refused}): {result.returncode} {result.stderr!r}")
+        finally:
+            del env["FAKE_LOOK"]
         # a decision names what it holds up; a long description is a decision's record, not a work item's
         result, calls = run_fake("create", "Q?", "-t", "decision", "--description-file", str(files["long.md"]), "--holds", "none")
         if result.returncode != 0 or not writes_of(calls, "create") or writes_of(calls, "export"):

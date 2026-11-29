@@ -840,7 +840,7 @@ def field_values(board: 'Board', ids: list[str], pairs: list[tuple[str, str]], c
                 raise refuse('setting.who', f"{item_id}: {issue['status']}; a change request's settings change while it is open")
             if set(settings) & set(CR_SETTINGS) and kind != CR_TYPE:
                 raise refuse('setting.values', f'{item_id}: look and view are change request settings')
-            if refusal := setting_refusal(item_id, kind, {key: value for key, value in settings.items() if value is not None}):
+            if refusal := setting_refusal(item_id, kind, {key: value for key, value in settings.items() if value is not None}, issue):
                 raise refuse('setting.values', refusal)
     texts = {}
     for flag, value in pairs:
@@ -4261,9 +4261,10 @@ def is_no_commit(issue: dict) -> bool:
     return issue.get('issue_type') == WORK_TYPE and meta(issue).get(NO_COMMIT) is True
 
 
-def setting_refusal(item_id: str, kind: str | None, settings: dict[str, object]) -> str | None:
+def setting_refusal(item_id: str, kind: str | None, settings: dict[str, object], issue: dict) -> str | None:
     """Why these item settings (create, a graph node, update) do not fit the item: no_commit on unassigned or agent work items only, a CR's
-    own settings on change requests from their value sets, look and view only to override the project default (r10-q52)."""
+    own settings on change requests from their value sets, look and view only to override the project default (r10-q52), a look before
+    over a look-after default only with its reason in the item's text (nixes-xnji7). `issue` is the item or the graph node: the text is read from it."""
     for name, value in settings.items():
         if name == NO_COMMIT:
             if value is not True:
@@ -4275,7 +4276,7 @@ def setting_refusal(item_id: str, kind: str | None, settings: dict[str, object])
             return f'{item_id}: {name} is a change request setting'
         if value not in CR_SETTINGS[name]:
             return f"{item_id}: {name} is one of {', '.join(CR_SETTINGS[name])}"
-    return default_look_refusal([(name, str(value)) for name, value in settings.items() if name in ('look', 'view')])
+    return default_look_refusal([(name, str(value)) for name, value in settings.items() if name in ('look', 'view')], issue)
 
 
 def is_work_hold(issue: dict) -> bool:
@@ -4908,6 +4909,7 @@ def git_config(root: Path, key: str) -> str:
 # skills/shared/change-requests.md and the model in docs/board/model.md.
 SETTINGS = {name: f'custom.board.{name}' for name in ('target', 'setup', 'checks', 'look', 'view')}  # bd's namespace for custom keys
 LOOKS, VIEWS = ('before', 'after'), ('code', 'result')
+LOOK_DEFAULT = 'after'  # a new board's look unless setup is given one (nixes-xnji7); an existing board keeps its own
 # The model marker is the model version: a change request that changes stored forms raises MODEL and adds its conversions to board-migrate's
 # convert-stored-forms.py, which reads MODEL from here. Written by `board setup` on a board it creates and, last, by board-migrate on an older one. Every write verb refuses a board
 # without it, naming /board-migrate; reads and raw bd stay open so migrate can inspect and convert, and MODEL_EXEMPT names the writes that need no marker.
@@ -7239,10 +7241,18 @@ def type_refusal(types: list[str]) -> str | None:
             'a bug, feature, design or cleanup is a task labelled kind:<kind>, a question is --type decision') if bad else None
 
 
-def default_look_refusal(given: list[tuple[str, str]]) -> str | None:
+def setting_reason(issue: dict, name: str) -> str | None:
+    """The line of an item's text that names the reason for its own `name` setting: the first sentence or line of its description,
+    design or notes that mentions the setting (plan.md Cut work)."""
+    word = re.compile(rf'\b{name}\b', re.IGNORECASE)
+    text = '\n'.join(str(issue.get(field) or '') for field in ('description', 'design', 'notes'))
+    return next((line.strip() for line in re.split(r'(?<=[.!?])\s+|\n', text) if word.search(line)), None)
+
+
+def default_look_refusal(given: list[tuple[str, str]], issue: dict) -> str | None:
     """A change request's own `look` or `view` equal to the project default (r10-q52): metadata overrides the default, so a copy
-    would hide a later switch. Checks the metadata of the plan's nodes; the default is read only when one is given, and an unreadable
-    default lets bd answer."""
+    would hide a later switch. A look before over a look-after default needs its reason in the item's text (nixes-xnji7). Checks the
+    metadata of the plan's nodes; the default is read only when one is given, and an unreadable default lets bd answer."""
     for key, value in [pair for pair in given if pair[0] in ('look', 'view')]:
         try:
             default = current_setting(SETTINGS[key])
@@ -7251,6 +7261,9 @@ def default_look_refusal(given: list[tuple[str, str]]) -> str | None:
         if value == default:
             return (f'{key} {value} is the project default: set a change request\'s {key} only to override it '
                     f'(agents board setup --{key} changes the default; plan.md and change-requests.md)')
+        if key == 'look' and value == 'before' and default == LOOK_DEFAULT and not setting_reason(issue, key):
+            return ('look before needs its reason: the project looks after, and a change request looks before only for a one-way door or its scope; '
+                    'write a line mentioning the look in its description, design or notes first')
     return None
 
 
@@ -8064,7 +8077,7 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
                 raise refuse('meta.found-in', f'{node["key"]}: found in {found}, which is unknown')
             node['metadata'] = {**(node.get('metadata') or {}), FOUND_IN: found}
         settings = {name: node.pop(name) for name in ITEM_SETTING_KEYS if name in node}
-        if refusal := setting_refusal(node['key'], node.get('type') or WORK_TYPE, settings):
+        if refusal := setting_refusal(node['key'], node.get('type') or WORK_TYPE, settings, node):
             raise refuse('setting.values', refusal)
         if settings:
             node['metadata'] = {**(node.get('metadata') or {}), **settings}
@@ -9437,11 +9450,9 @@ def own_value_lines(name: str, default: str) -> list[str]:
         return [f'(the change requests keeping their own {name} could not be listed: agents board bd list --json)']
     if not crs:
         return []
-    word = re.compile(rf'\b{name}\b', re.IGNORECASE)
 
     def reason(issue: dict) -> str:
-        text = '\n'.join(str(issue.get(field) or '') for field in ('description', 'design', 'notes'))
-        found = next((line.strip() for line in re.split(r'(?<=[.!?])\s+|\n', text) if word.search(line)), None)
+        found = setting_reason(issue, name)
         return found[:160] if found else 'no reason in its text'
 
     return [f'  {len(crs)} open change request(s) keep their own {name}; clear one you disagree with: {raw_form("update <id> --unset-metadata " + name)}',
@@ -9452,7 +9463,7 @@ def setup(args) -> int:
     """Safe to repeat (r38-q218, server default): no board → `bd init --server --stealth` (--embedded opts out), then the
     settings. An existing board is never re-created: `--server` converts an embedded one in place (`to_server`), a missing
     setting is set and a differing one reset, each printed with its old and new value. A shared board also gets the shared
-    settings, and its travelling ones reach the others by sync."""
+    settings, and its travelling ones reach the others by sync. A new board looks after unless --look says otherwise (nixes-xnji7)."""
     enter_project('setup')
     wanted = project_pairs(args)
     beads = beads_dir()
@@ -9479,7 +9490,8 @@ def setup(args) -> int:
     server = beads_metadata(beads).get('dolt_mode') == 'server'
     changed = []
     for key, value in (*LOCAL_CONFIG, *TRAVELLING_CONFIG, *(SERVER_CONFIG if server else ()), *(SHARED_CONFIG if read_mark(beads) else ()),
-                       *(((MODEL_KEY, MODEL),) if created else ()), *wanted):  # an existing board gets its marker from board-migrate, never from a rerun
+                       *(((MODEL_KEY, MODEL),) if created else ()),
+                       *(((SETTINGS['look'], LOOK_DEFAULT),) if created and SETTINGS['look'] not in dict(wanted) else ()), *wanted):  # an existing board gets its marker from board-migrate, never from a rerun
         old = current_setting(key)
         if old != value:
             bd_checked('config', 'set', key, value)
@@ -10353,7 +10365,7 @@ def build_parser():
     sub.add_argument('--prefix', help="a new board's id prefix (default: the origin repository's name, else the folder's)")
     for name, text in (('target', 'the branch change requests land on'), ('setup', 'the command that sets a worktree up (project script)'),
                        ('checks', 'the check command: one `file code` line per failure on stdout; no (file, code) count may rise from base to tip'),
-                       ('look', 'before: you look before it lands; after: it lands after agent review'), ('view', 'code: the diff, in the review; result: the result')):
+                       ('look', 'before: you look before it lands; after: it lands after agent review (a new board\'s default)'), ('view', 'code: the diff, in the review; result: the result')):
         sub.add_argument(f'--{name}', metavar=name.upper(), help=f'project setting {SETTINGS[name]}: {text}')
     sub = add('share', "share this board: without --yes, say what goes out and stop; with it: remote (default: the project's "
               "repository), first push, config, and your queue on existing items", share)
