@@ -638,7 +638,7 @@ MOVES = (
     Move('ruling record', 'decision', ('open', 'decided'), 'decided', 'you', '=', ('holder',)),
     Move('ruling record --unratified', 'decision', ('open', 'decided', 'in_force'), 'in_force', 'you', '=', ('holder',), ('settled-premises',)),
     Move('ruling release', 'decision', ('decided',), 'in_force', '*', '-', ('attended', 'user'), ('settled-premises',)),
-    Move('ratify yes', 'decision', ('in_force', 'closed'), '=', '*', '=', ('attended', 'user'), ('unratified', 'release-done')),  # a choice record awaiting the user's verdict; closed: planned already
+    Move('ratify yes', 'decision', ('in_force', 'closed'), '=', '*', '=', ('attended', 'user'), ('unratified', 'no-pending-rejection', 'release-done')),  # a choice record awaiting the user's verdict; closed: planned already
     Move('ratify no', 'decision', ('in_force', 'closed'), 'closed', '*', '-', ('attended', 'user'), ('unratified', 'reversal', 'release-done', 'reason'), ('rejected',)),
     Move('ruling supersede', 'decision', ('in_force',), '=', 'you', '=', ('holder',)),  # the replacement names what it replaces now (its sets)
     Move('supersede', 'decision', ('open', 'decided', 'in_force', 'closed'), 'closed', '*', '-', ('deciding', 'user'), (), ('superseded',)),
@@ -952,6 +952,8 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
                      f"its release is not done ({', '.join(write['id'] for write in left)} left): finish it first: agents board ruling release {issue['id']}"),
     'unratified': ('status.row', lambda issue, board, reason, outcome, together, who: None if choice_awaiting(issue) else
                    f"it is {'a ruling, not a choice record' if not meta(issue).get(CHOICE) else 'rejected' if meta(issue).get('outcome') == 'rejected' else meta(issue)[CHOICE] + ' already'}: only a choice record awaiting ratification takes a verdict (agents board ruling record --unratified writes one)"),
+    'no-pending-rejection': ('status.row', lambda issue, board, reason, outcome, together, who: issue['status'] == 'in_force' and meta(issue).get('outcome') == 'rejected' and (
+        f"a no on it stopped before its close (outcome rejected, its reversal filed): finish it with agents board ratify {issue['id']} no")),
     'reversal': ('status.row', lambda issue, board, reason, outcome, together, who: None if reversal_body(issue) else 'no recorded Reversal to file as a change request'),
     'settled-premises': ('status.release-holds', lambda issue, board, reason, outcome, together, who: board and issue['status'] != 'in_force' and release_holds_refusal(board, issue['id'], together)),
     'no-deferred-target': ('blocks.target', lambda issue, board, reason, outcome, together, who: board and (undefer_refusal(board, issue, together) or guard_problems(
@@ -6969,12 +6971,15 @@ def land_look_after(board: Board, cr: dict, main: Path) -> list[str] | None:
 
 def review_edits_tree(main: Path, wt: Path, tip: str) -> str:
     """The tree object holding the worktree's files: tracked and new (not ignored) as they are on disk, staged or not. Built in a
-    throwaway index, so the worktree's own index and files are never touched."""
+    throwaway index, so the worktree's own index and files are never touched; refused while the index holds unmerged paths."""
     if not linked_worktree(wt):
         raise fault(f'{wt} is not a git worktree')
     common = lambda root: Path(git_text(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()).resolve()
     if common(wt) != common(main):
         raise fault(f'{wt} is a worktree of another repository')
+    unmerged = sorted({name for name in git_text(wt, 'diff', '-z', '--name-only', '--diff-filter=U').split('\0') if name})  # left by any operation, a marker or none
+    if unmerged:  # `add -A` below would take their conflict markers as the user's edits
+        raise refuse('meta.edits', f"unmerged paths in {wt} ({', '.join(unmerged)}): resolve them (git add) first; nothing was filed")
     with tempfile.TemporaryDirectory() as scratch:
         env = {'GIT_INDEX_FILE': str(Path(scratch) / 'index')}
         git(wt, 'read-tree', tip, env=env)
@@ -7217,8 +7222,6 @@ def landed_edits(board: Board, cr: dict, args, main: Path) -> int:
     if not renamed:
         if not linked_worktree(wt) or git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.strip() != f'refs/heads/{branch}':
             raise refuse('meta.edits', f'{args.id}: your review is not open (or its worktree is off {branch}): agents board review open {args.id} first')
-        if args.commit and (unmerged := sorted(set(git_text(wt, 'diff', '--name-only', '--diff-filter=U').split()))):  # left by any operation, a marker or none
-            raise refuse('meta.edits', f"{args.id}: unmerged paths in {wt} ({', '.join(unmerged)}): resolve them (git add) first; nothing was filed")
         if args.commit and (state := in_progress_state(wt)):  # an operation without conflicts: its result is not yet the user's edit
             raise refuse('meta.edits', f'{args.id}: a {state} is in progress in {wt}: finish or abort it first; nothing was filed')
         head = rev(main, f'refs/heads/{branch}')

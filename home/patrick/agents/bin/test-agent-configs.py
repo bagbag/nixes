@@ -8381,6 +8381,28 @@ def test_board(root: Path, board_env, part: str) -> None:
                         git("commit", "-q", "-a", "--amend", "--no-edit", cwd=wt10)
                         if board.edits_only(Path(repo_root), cr10, reviewed10, git("rev-parse", "HEAD", cwd=wt10)):
                             raise ValueError("a changed edit commit must not keep the review")
+                        # Unmerged paths, whatever left them (a conflicted apply --3way here, no operation marker): the passed CR's review refuses too, the name whole
+                        issues19, tip19, wt19 = make_cr("ed19", "e 19.txt", "e\n")
+                        view_of("ed19", issues19, edit=False)
+                        side_index = Path(tempfile.mkdtemp()) / "index"
+                        plumb = lambda *args, stdin=None: subprocess.run(["git", *args], cwd=wt19, input=stdin, capture_output=True, text=True, check=True,
+                                                                         env={**os.environ, "GIT_INDEX_FILE": str(side_index)}).stdout.strip()
+                        plumb("read-tree", tip19)
+                        plumb("update-index", "--cacheinfo", f"100644,{plumb('hash-object', '-w', '--stdin', stdin='side\n')},e 19.txt")
+                        side19 = plumb("commit-tree", plumb("write-tree"), "-p", tip19, "-m", "side")
+                        side_index.unlink()
+                        side_index.parent.rmdir()
+                        Path(wt19, "e 19.txt").write_text("edited\n", encoding="utf-8")
+                        git("add", "e 19.txt", cwd=wt19)
+                        patch19 = subprocess.run(["git", "diff", tip19, side19], cwd=wt19, capture_output=True, text=True, check=True).stdout
+                        if subprocess.run(["git", "apply", "--3way"], cwd=wt19, input=patch19, capture_output=True, text=True).returncode == 0 or not git("ls-files", "-u", cwd=wt19):
+                            raise ValueError("the three-way apply must conflict")
+                        unmerged19 = git("ls-files", "-s", "-u", cwd=wt19)
+                        fake = Fake(issues19)
+                        code, _, errors = invoke(["cr", "edits", "ed19", "--tip", tip19, "--commit", "-m", "Fix"], fake, "lead0001")
+                        if not code or "unmerged paths" not in errors or "e 19.txt" not in errors or fake.writes() or git("rev-parse", "HEAD", cwd=wt19) != tip19 \
+                                or git("ls-files", "-s", "-u", cwd=wt19) != unmerged19:
+                            raise ValueError(f"cr edits --commit of a passed CR's review must refuse unmerged paths, committing nothing, the index untouched: {code} {errors} {fake.writes()}")
                         # F4: a whitespace-only change of a recorded edit commit is not the recorded one.
                         issues11, tip11, wt11 = make_cr("ed11", "e11.txt", "e\n")
                         view_of("ed11", issues11, edit=False)
@@ -16598,9 +16620,9 @@ def test_protocol(root: Path, part: str) -> None:
             recording = [args for args in acted if args[:2] == ["ruling", "record"]]  # one call records it and closes what it answers (nixes-ymay1)
             if len(recording) != 1 or recording[0][-2:] != ["--answers", "fx-a,fx-b"] or "--unratified" not in recording[0] \
                     or any(args[:1] in (["close"], ["wait"]) for args in acted) \
-                    or "`agents board ruling revise <this record's id>`" not in reversal or "agents board reopen" in reversal \
+                    or "## Reversal\nRevise the ruling.\n" not in reversal or "ruling revise" in reversal or "agents board reopen" in reversal \
                     or any(args[0] == "unclaim" and ("fx-a" in args or "fx-b" in args) for args in acted):
-                raise ValueError(f"an away ruling closes what it settles, and its reversal names a revision:\n{acted}\n{reversal}")
+                raise ValueError(f"an away ruling closes what it settles, and its reversal holds its recorded steps alone:\n{acted}\n{reversal}")
 
             # E (nixes-9cbib, nixes-rzfij): an away ruling comes into force only on settled premises. fx-c waits on the open question fx-p:
             # a rule question settling fx-c stays an open question waiting on fx-p with its answer kept; with fx-p acted in the same Record,
@@ -18515,6 +18537,11 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                     ["ratify", "r-cw", "no"], lambda w, f: update_has("r-cw", "outcome=rejected")(w, f) and bool(f.graphs), actor=solo, issues=[*world(), record(
                         "r-cw", "decision", status="in_force", metadata={"choice": "unratified"}, description=choice_text, waits=("r-rule",))]),
                 "next offers ratify for a choice in force or closed planned, never one judged": lambda case_cell=None: next_closed_choices(),
+                "ratify yes refuses a choice whose no stopped before its close, and ratify no finishes it": every(
+                    refused(["ratify", "r-pend", "yes"], "agents board ratify r-pend no", cell="status.row", actor=solo, issues=[*world(), record(
+                        "r-pend", "decision", status="in_force", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)]),
+                    wrote(["ratify", "r-pend", "no"], lambda w, f: any(x[:2] == ["close", "r-pend"] and "--force" in x for x in w), actor=solo, issues=[*world(), record(
+                        "r-pend", "decision", status="in_force", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)])),
                 "ratify is the user's, not a worker's": refused(["ratify", "r-choice", "yes"], "lead or solo", cell="status.row", actor=agent),
                 "R1 record stops before superseding when a replaced record's waiter cannot be moved": lambda case_cell=None: record_stops_on_failed_transfer(),
                 "malformed --inputs are bad input before any write": lambda case_cell=None: malformed_inputs(),
