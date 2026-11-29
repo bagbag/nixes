@@ -8732,6 +8732,15 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, output, errors = invoke(["cr", "edits", "lr1", "--tip", tip], Fake(landed), "lead0001")
                         if code or "lr.txt" not in output or "+edited" not in output:
                             raise ValueError(f"cr edits of a landed review must show the edits: {code} {output} {errors}")
+                        # a git operation in progress (a conflicted cherry-pick): its conflict markers must not become the follow-up
+                        picking = Path(git("rev-parse", "--absolute-git-dir", cwd=lr_wt)) / "CHERRY_PICK_HEAD"
+                        picking.write_text(tip + "\n", encoding="utf-8")
+                        fake = Fake(landed)
+                        code, _, errors = invoke(["cr", "edits", "lr1", "--tip", tip, "--commit", "-m", "tweak"], fake, "lead0001")
+                        picking.unlink()
+                        if not code or "cherry-pick is in progress" not in errors or fake.writes() or git("rev-parse", "HEAD", cwd=lr_wt) != tip \
+                                or attached(lr_wt) != "refs/heads/review/lr1" or Path(lr_wt, "lr.txt").read_text(encoding="utf-8") != "edited\n":
+                            raise ValueError(f"cr edits --commit must refuse a review mid cherry-pick, filing and committing nothing: {code} {errors} {fake.writes()}")
                         follow = {**cr_issue("lr1f", "open", base="main"), "external_ref": f"follow-up:lr1:{tip[:12]}", "metadata": {}}
                         fake = Fake([*landed, follow])
                         code, output, errors = invoke(["cr", "edits", "lr1", "--tip", tip, "--commit", "-m", "tweak"], fake, "lead0001")
@@ -9268,7 +9277,7 @@ def test_board_next(root: Path, board_env) -> None:
                 "review": variant(**{"CR ready": {"status": "in_review", "metadata": {"author": "zzzz9999"}}}),
                 "refresh": variant(**{"CR ready": {"status": "passed"}, "CR design": {"status": "passed"}}),
                 "question": variant(**{"Open cache question": {"assignee": None}}),
-                "ratify": variant(**{"Released ruling": {"metadata": {"choice": "unratified"}}}),
+                "ratify": variant(**{"Released ruling": {"metadata": {"choice": "unratified"}, "description": "## Question\nq\n## Decision\nd\n## Reversal\nundo it\n"}}),
                 "holds": [*variant(**{"CR ready": {"status": "passed", "assignee": "lead0001"}, "Store choice": {"assignee": "lead0001"}}), *extra],
             }
             printed: set[str] = set()
@@ -9323,13 +9332,18 @@ def test_board_next(root: Path, board_env) -> None:
             wanted = set(board.STEPS)
             if wanted - seen:
                 raise ValueError(f"the printed-command test must reach every step kind: missing {sorted(wanted - seen)}")
-            # nixes-cop95: a choice still waiting on a live decision takes yes, not no (the close is refused): next prints only the verdict its row admits
-            waiting = variant(**{"Released ruling": {"metadata": {"choice": "unratified"}, "dependencies": [
+            # nixes-u9hem: a choice waiting on a live decision (its premise) still takes both verdicts: the wait holds no rejection
+            waiting = variant(**{"Released ruling": {"metadata": {"choice": "unratified"}, "description": "## Question\nq\n## Decision\nd\n## Reversal\nundo it\n", "dependencies": [
                 {"issue_id": ids["Released ruling"], "depends_on_id": ids["Open cache question"], "type": "blocks"}]}})
             code, out, errors = invoke(["next", "--json", "--limit", "0"], Fake(waiting), "solo0001", now="2026-10-30T15:30:00+00:00")
             step = json.loads(out)["steps"].get("ratify") if code == 0 else None
-            if step is None or any("ratify" in one.get("command", "") and one["command"].endswith(" no") for one in step["options"]) or not step["then"]:
-                raise ValueError(f"next must not print ratify no where the close is refused: {code} {errors} {step}")
+            if step is None or not any(one.get("command", "").endswith(" no") for one in step["options"]) or not step["then"]:
+                raise ValueError(f"next must print ratify no for a choice whose premise is still open: {code} {errors} {step}")
+            # a choice a planner holds (plan work, nixes-u9hem) stays the user's ratify step
+            held = variant(**{"Released ruling": {"metadata": {"choice": "unratified"}, "description": "## Question\nq\n## Decision\nd\n## Reversal\nundo it\n", "assignee": "plan0001"}})
+            code, out, errors = invoke(["next", "--json", "--limit", "0"], Fake(held), "solo0001", now="2026-10-30T15:30:00+00:00")
+            if code or not any(row["id"] == ids["Released ruling"] and row["step"] == "ratify" for row in json.loads(out)["rows"]):
+                raise ValueError(f"next must offer ratify for a choice a planner holds: {code} {errors} {out[-600:]}")
             # a migrated choice with no recorded Reversal takes yes, and next does not print the no its verb refuses
             bare = variant(**{"Released ruling": {"metadata": {"choice": "unratified"}, "description": "## Question\nq\n## Decision\nd\n## Reversal\n"}})
             code, out, errors = invoke(["next", "--json", "--limit", "0"], Fake(bare), "solo0001", now="2026-10-30T15:30:00+00:00")

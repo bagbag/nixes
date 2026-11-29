@@ -2911,7 +2911,8 @@ def next_data(board: Board, args) -> dict:
             kind = board.kind(issue)
             if kind == 'accept' and not row_waits(board, issue) or kind == 'milestone' and board.claimable(issue):
                 wait(issue, f"the user's step ({kind})", user=True)
-    awaiting = closed_choices(board, args.root) if caller.attended or caller.role == 'autopilot' else []
+    awaiting = [i for i in issues if i.get('assignee') and choice_awaiting(i)]  # a planner's hold leaves the verdict the user's (nixes-u9hem)
+    awaiting += closed_choices(board, args.root) if caller.attended or caller.role == 'autopilot' else []
     for issue in [*unheld, *(i for i in mine if release_ready(i)), *awaiting]:  # the user's side: a release, a gate, a choice to judge, a deferral due for the user, and the caller's own due deferrals
         if release_ready(issue):
             step, command = 'decided', 'ruling release'
@@ -7216,6 +7217,8 @@ def landed_edits(board: Board, cr: dict, args, main: Path) -> int:
     if not renamed:
         if not linked_worktree(wt) or git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.strip() != f'refs/heads/{branch}':
             raise refuse('meta.edits', f'{args.id}: your review is not open (or its worktree is off {branch}): agents board review open {args.id} first')
+        if args.commit and (state := in_progress_state(wt)):  # its conflict markers would be committed into the follow-up
+            raise refuse('meta.edits', f'{args.id}: a {state} is in progress in {wt}: finish or abort it first; nothing was filed')
         head = rev(main, f'refs/heads/{branch}')
         if not is_ancestor(main, tip, head):
             raise refuse('meta.edits', f"{args.id}: {branch} no longer contains the landing {tip[:12]} (a reset or rebase moved it): git -C {wt} reset {tip[:12]} puts it back and keeps your files; nothing was filed")
