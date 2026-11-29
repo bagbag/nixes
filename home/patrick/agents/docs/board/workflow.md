@@ -31,8 +31,8 @@ One rule per record in `claimable`: unblocked, and for an in-force ruling no liv
 
 ## Surfaces
 
-- `next` (text, `--json`; `--limit` and `--offset` page it): the caller's moves.
+- `next` (text; `--limit` and `--offset` page it; `--json` returns every row, as every other `--json` view): the caller's moves. A row's reason carries what orders it: priority, what raises it, milestone, `unlocks <n>`, a change request's exceptions.
 - `position`: who does what: sessions, held items, every live change request once (holder, stage, check, base, exceptions), questions holding work, ready milestones; ready counts from `ready_work`.
-- `show <cr>`: the check line `check <state> on <tip>, base <base>`; `mine`: the held slice, its stopped-worker line from `STEPS['held']`; `health` points at `position`.
-- Writes (`claim`, `handover`, `return`, `wait`) print the written record's continuation (`next: ...` from `STEPS`) and, while it applies, the dispatch line; refusals keep `BoardError.next`.
-- `watch`: blocks until `next` has a row of ready work or a user step (`WAKING_STEPS`), or a dispatch row, that it did not have when it started, prints those rows (exit 0); a new stale or gone hold wakes nothing; exit 3 at `--timeout`, 1 for an unregistered session. Rows present at the start never wake it.
+- `show <cr>`: the check line `check <state> on <tip>, base <base>` names the pair the stored check ran on, and says `not the current pair` when the branch or its base moved (no line without a stored check); `mine`: the held slice, its stopped-worker line from `STEPS['held']` or `STEPS['holding']` by the hold kind; `health` points at `position`.
+- Writes (`claim`, `handover`, `return`) print `next: ...` from `STEPS`: what the writer does next after a claim; after a hand-over, pass or return, who acts next and on what, with no command for that actor. A write prints the dispatch line while it applies; `wait` prints its own sentence only; refusals keep `BoardError.next`.
+- `watch`: blocks until `next` has a row of ready work or a user step (`WAKING_STEPS`), or a dispatch id (`new: dispatch <id>`), that it did not have when it started, prints those rows (exit 0); a new stale or gone hold wakes nothing; exit 3 at `--timeout`, 1 for an unregistered session. Rows present at the start never wake it.

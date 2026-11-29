@@ -4582,7 +4582,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 line_text = f"Waits on {question} for waits for the cache"
                 if code or batches != [f'dep remove {question} {handed}\ndep add {handed} {question} blocks\n', f"dep add {ready} {question} blocks\n"] \
                         or any(w[0] == "update" for w in fake.writes()) or ["comments", "add", handed, line_text] not in fake.writes() \
-                        or output != f"{handed} waits on {question} for waits for the cache\n{ready} waits on {question} for waits for the cache\nnext: it waits\n":
+                        or output != f"{handed} waits on {question} for waits for the cache\n{ready} waits on {question} for waits for the cache\n":
                     raise ValueError(f"board wait: {fake.calls}\n{output}")
                 fake = Fake(fixture)
                 code, output, errors = invoke(["wait", ids["Done child"], ready, "--on", question, "--for", "r"], fake, "lead0001")
@@ -5610,7 +5610,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or ["comments", "add", "fx-ovo.c2", "board handover: pnpm test: 0 failures"] not in fake.writes() \
                         or not any("check_result=pass" in args and f"check_base_tip={main_tip}" in args and f"check_tip={cr_tip}" in args for args in fake.writes()):
                     raise ValueError(f"board handover: {code} {fake.writes()} {errors}")
-                if "next: it waits for agent review by a fresh worker, not you" not in output:
+                if "next: it waits for agent review by a fresh worker, then" not in output:
                     raise ValueError(f"board handover must name whose turn is next: {output}")
                 # A design-only CR is handed over like any other: its closed design item stays closed, an open one refuses the hand-over.
                 class StatusWrites(Fake):
@@ -7847,7 +7847,8 @@ def test_board(root: Path, board_env, part: str) -> None:
                         git("config", "--remove-section", "branch.cr/ed1")  # a look sets the upstream afresh
                         for why, rows in (("a CR in work", [{**unopened, "status": "open", "assignee": "aaaa1111", "metadata": {**unopened["metadata"], "hold": "work"}}, issues[1]]),
                                           ("a CR in agent review", [{**unopened, "status": "in_review"}, issues[1]]),
-                                          ("a CR held by an agent session", [{**unopened, "assignee": "aaaa1111"}, issues[1]])):
+                                          ("a CR held by an agent session", [{**unopened, "assignee": "aaaa1111"}, issues[1]]),
+                                          ("a deferred CR with a worktree", [{**unopened, "status": "deferred"}, issues[1]])):
                             fake = Fake(rows)
                             code, output, errors = invoke(["review", "open", "ed1"], fake, "lead0001")
                             if code or output.strip() != str(wt) or fake.writes() or Path(wt, "e.txt").read_text() != "edited\n" or attached(wt) != "refs/heads/cr/ed1" \
@@ -8108,6 +8109,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                         if crow["check"]["kind"] != "none" or crow["check"]["reason"] != "docs only" or crow["check"]["state"] != "current" \
                                 or "no check: docs only" not in queued or crow["review"] is not None:
                             raise ValueError(f"a no-gate result must show as no check, with the review current: {crow['check']} {crow['problems']}\n{queued}")
+                        # `show` names the pair the stored check ran on, says when it is not the current pair, and prints no line without a check.
+                        shown_current = invoke(["show", "ed1"], Fake(landing), "lead0001")[1]
+                        shown_moved = invoke(["show", "ed1"], Fake([{**landing[0], "metadata": {**stored, "check_tip": "f" * 40}}, issues[1]]), "lead0001")[1]
+                        shown_none = invoke(["show", "ed1"], Fake([{**landing[0], "metadata": {k: v for k, v in stored.items() if not k.startswith("check_")}}, issues[1]]), "lead0001")[1]
+                        if f"\ncheck current (no check: docs only) on {new[:12]}, base " not in shown_current or "not the current pair" in shown_current \
+                                or f"on {'f' * 12}, base" not in shown_moved or "not the current pair" not in shown_moved or "check unchecked on" in shown_none:
+                            raise ValueError(f"board show must name the stored check's pair:\n{shown_current}\n{shown_moved}\n{shown_none}")
                         code, out, errors = invoke(["cr", "land", "ed1", "--tip", tip[:8], "--base", at_main()], Fake(landing), "lead0001")
                         if code != 1 or "branch moved" not in errors:
                             raise ValueError(f"landing must still refuse a tip other than the branch's: {code} {errors}")
@@ -8295,6 +8303,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                         issues10, tip10, wt10 = make_cr("ed10", "e10.txt", "e\n")
                         view_of("ed10", issues10, edit=False)
                         Path(wt10, "e10.txt").write_text("edited\n", encoding="utf-8")
+                        # A person's terminal meets another session's hold as the refusal both write paths give a session (--commit, --merged).
+                        for held_by, flags in (("aaaa1111", ["--tip", tip10, "--commit", "-m", "Fix"]), ("aaaa1111", ["--merged", tip10])):
+                            fake = Fake([{**issues10[0], "assignee": held_by}, issues10[1]])
+                            code, _, errors = invoke(["cr", "edits", "ed10", *flags], fake, "")
+                            if code != 1 or "held by aaaa1111" not in errors or fake.writes():
+                                raise ValueError(f"a terminal must not commit review edits past another session's hold ({flags}): {code} {errors} {fake.writes()}")
                         fake = Fake(issues10)
                         code, _, errors = invoke(["cr", "edits", "ed10", "--tip", tip10, "--commit", "-m", "Fix"], fake, "lead0001")
                         rec10 = next(a for a in flat(fake) if a.startswith("review_edits=")).partition("=")[2]
@@ -8873,6 +8887,8 @@ def test_board_worker_target(root: Path, board_env) -> None:
         got = dispatch_of("solo0001")
         if not got or got["ids"] or not got["text"].startswith("workers 6 of 6 running: at the target, ") or written_line(["mine"], "solo0001") is not None:
             raise ValueError(f"at the target a fact line replaces the dispatch row, and a write prints none: {got!r}")
+        if "dispatch" in json.loads(invoke(["next", "--json", "--limit", "0"], Fake(fixture), "solo0001", now=real_now)[1])["steps"]:
+            raise ValueError("a dispatch fact line with no ids prints no brief-a-worker guidance")
         # Codex target: agents.max_threads or agents.max_concurrent_threads_per_session lower it, never raise it.
         config = Path(codex_home, "config.toml")
         for text, cap in (("", 6), ("[agents]\nmax_threads = 4\n", 4), ("[agents]\nmax_threads = 12\n", 6),
@@ -9000,58 +9016,71 @@ def test_board_next(root: Path, board_env) -> None:
             }
             printed: set[str] = set()
             seen: set[str] = set()
-            ended = patch.object(board.Board, "ended", lambda self: {"dead0001"})  # a session whose hold is gone
-            ended.start()
-            for world, issues in worlds.items():
-                deck = bare_deck(issues, complete=False)
-                for actor in ("lead0001", "solo0001", "auto0001", "agnt0001", "plan0001", ""):
-                    code, out, errors = invoke(["next", "--json", "--limit", "0"], Fake(issues), actor, now="2026-10-30T15:30:00+00:00")
-                    if code != 0:
-                        raise ValueError(f"board next as {actor or 'a person'} in {world}: {code} {errors}")
-                    data = json.loads(out)
-                    for row in data["rows"]:
-                        seen.add(row["step"])
-                        issue = deck.by_id.get(row["id"])
-                        steps = data["steps"][row["step"]]
-                        listed = [("usual", steps["usual"]), *(("option", one) for one in steps["options"])]
-                        claimed = [*(("then", one) for one in steps["then"]), *(("after", one) for one in steps["after"])]
-                        for when, step in [*listed, *claimed]:
-                            if "command" not in step:
-                                continue
-                            command = step["command"].replace("<id>", row["id"]).replace("<on>", row["id"]).replace("<tip>", "t1").replace("<base>", "b1")
-                            printed.add(board.printed_verb(command))
-                            try:
-                                parser.parse_args(shlex.split(command)[2:])
-                            except SystemExit:
-                                raise ValueError(f"a command next prints must parse: {command!r} ({world}, {actor}, {row['step']})") from None
-                            if issue is None or row["step"] in ("wait", "dispatch") or board.printed_verb(command) == "comment":
-                                continue
-                            # a session's usual claim and its options read the record as listed; what follows reads it as the claim leaves it (held, the work hold
-                            # kind its claim sets); a person's terminal claims nothing, so every command reads the record as listed
-                            hold = {"implement": "work", "plan": "plan"}.get(row["step"])
-                            state = {**issue, "assignee": actor, "metadata": {**(issue.get("metadata") or {}), **({"hold": hold} if hold else {})}} \
-                                if actor and when in ("then", "after") and row["step"] not in ("held", "holding", "stale", "gone") else issue
-                            result = board.move(state, board.printed_move(command, state), board=deck, actor=actor or None, reason="a reason of the command's own",
-                                                agreed=frozenset({"gone"}) if "--agreed" in command else frozenset(), check=False, write=False)
-                            if result.returncode and "still open" not in result.stderr:  # the work's own precondition (items to close) is the only one a step leaves open
-                                raise ValueError(f"the MOVES row refuses a command next prints: {command!r} ({world}, {actor or 'a person'}, {row['step']}) for {row['id']}: {result.stderr}")
-                    # a role sees its own steps only: autopilot waits on the user's, a plain agent never sees plan or accept rows, a person claims nothing
-                    steps_of = {row["step"] for row in data["rows"]}
-                    if actor == "auto0001" and steps_of & {"accept", "milestone", "decided", "gate"} \
-                            or actor == "agnt0001" and steps_of & {"plan", "accept", "question", "decided", "gate", "milestone"} \
-                            or not actor and steps_of - {"accept", "milestone", "gate", "due"}:
-                        raise ValueError(f"board next showed {actor or 'a person'} a step outside its role and pulls: {sorted(steps_of)}")
-            ended.stop()
-            wanted = set(board.STEPS) - {"handed", "passed", "returned", "child"}  # what a write prints, and the look-after child's continuation, are no rows
+            def survey():
+                for world, issues in worlds.items():
+                    deck = bare_deck(issues, complete=False)
+                    for actor in ("lead0001", "solo0001", "auto0001", "agnt0001", "plan0001", ""):
+                        code, out, errors = invoke(["next", "--json", "--limit", "0"], Fake(issues), actor, now="2026-10-30T15:30:00+00:00")
+                        if code != 0:
+                            raise ValueError(f"board next as {actor or 'a person'} in {world}: {code} {errors}")
+                        data = json.loads(out)
+                        for row in data["rows"]:
+                            seen.add(row["step"])
+                            issue = deck.by_id.get(row["id"])
+                            steps = data["steps"][row["step"]]
+                            listed = [("usual", steps["usual"]), *(("option", one) for one in steps["options"])]
+                            claimed = [*(("then", one) for one in steps["then"]), *(("after", one) for one in steps["after"])]
+                            for when, step in [*listed, *claimed]:
+                                if "command" not in step:
+                                    continue
+                                command = step["command"].replace("<id>", row["id"]).replace("<on>", row["id"]).replace("<tip>", "t1").replace("<base>", "b1")
+                                printed.add(board.printed_verb(command))
+                                if not actor and board.printed_verb(command) in ("claim", "unclaim", "take", "handover", "ruling release", "ruling record", "wait"):  # these refuse a call with no session
+                                    raise ValueError(f"a person's terminal is offered a command only a session runs: {command!r} ({world}, {row['step']})")
+                                try:
+                                    parser.parse_args(shlex.split(command)[2:])
+                                except SystemExit:
+                                    raise ValueError(f"a command next prints must parse: {command!r} ({world}, {actor}, {row['step']})") from None
+                                if issue is None or row["step"] in ("wait", "dispatch") or board.printed_verb(command) == "comment":
+                                    continue
+                                # a session's usual claim and its options read the record as listed; what follows reads it as the claim leaves it (held, the work hold
+                                # kind its claim sets); a person's terminal claims nothing, so every command reads the record as listed
+                                hold = {"implement": "work", "plan": "plan"}.get(row["step"])
+                                state = {**issue, "assignee": actor, "metadata": {**(issue.get("metadata") or {}), **({"hold": hold} if hold else {})}} \
+                                    if actor and when in ("then", "after") and row["step"] not in ("held", "holding", "stale", "gone") else issue
+                                result = board.move(state, board.printed_move(command, state), board=deck, actor=actor or None, reason="a reason of the command's own",
+                                                    agreed=frozenset({"gone"}) if "--agreed" in command else frozenset(), check=False, write=False)
+                                if result.returncode and "still open" not in result.stderr:  # the work's own precondition (items to close) is the only one a step leaves open
+                                    raise ValueError(f"the MOVES row refuses a command next prints: {command!r} ({world}, {actor or 'a person'}, {row['step']}) for {row['id']}: {result.stderr}")
+                        # a role sees its own steps only: autopilot waits on the user's, a plain agent never sees plan or accept rows, a person claims nothing
+                        steps_of = {row["step"] for row in data["rows"]}
+                        if actor == "auto0001" and steps_of & {"accept", "milestone", "decided", "gate"} \
+                                or actor == "agnt0001" and steps_of & {"plan", "accept", "question", "decided", "gate", "milestone"} \
+                                or not actor and steps_of - {"accept", "milestone", "gate", "due"}:
+                            raise ValueError(f"board next showed {actor or 'a person'} a step outside its role and pulls: {sorted(steps_of)}")
+
+            with patch.object(board.Board, "ended", lambda self: {"dead0001"}):  # a session whose hold is gone
+                survey()
+            wanted = {word for word in board.STEPS if not word.startswith(("handed", "passed", "returned", "child"))}  # what a write prints, and the look-after child's continuation, are no rows
             if wanted - seen:
                 raise ValueError(f"the printed-command test must reach every step kind: missing {sorted(wanted - seen)}")
             if not {"claim", "handover", "return", "review open", "cr land", "unclaim", "take", "ruling release", "gate resolve", "undefer", "close"} <= printed:
                 raise ValueError(f"the printed commands must cover the verbs of the steps: {sorted(printed)}")
-            # The writes print the written record's continuation from STEPS: claim, wait, and the look-after child's return.
-            code, out, _ = invoke(["claim", ids["Spike perf"]], Fake(fixture), "solo0001")
-            code2, out2, _ = invoke(["wait", ids["Ready task"], "--on", ids["Open cache question"], "--for", "the answer"], Fake(fixture), "lead0001")
-            if "  next: " not in out + out2 and False or "next: it waits" not in out2:
-                raise ValueError(f"a write must print the written record's next step: {out!r} {out2!r}")
+            # The writes print what their writer does next, or who acts next, from STEPS: claim (a session's step), the look-after child's return,
+            # hand-over and return (another actor's step: no command), wait (its own sentence only).
+            code, out, _ = invoke(["claim", ids["Loose item"]], Fake(variant(**{"Loose item": {"metadata": {"no_commit": True}}})), "solo0001")
+            if code or "\n  next: " not in "\n" + out:
+                raise ValueError(f"a claim must print the claimed record's next step: {out!r}")
+            child = variant(**{"CR design": {"status": "passed", "metadata": {"look": "after", "base": ids["CR ready"]}}})
+            code, out, errors = invoke(["claim", ids["CR design"]], Fake(child), "lead0001")
+            if code or f"next: return it with its findings → agents board return {ids['CR design']} " not in out:
+                raise ValueError(f"a look-after child claimed by name continues with its return: {code} {out!r} {errors!r}")
+            for word in ("handed", "handed-lands", "handed-base", "passed", "passed-after", "returned"):
+                text = board.written_step(word, "x", "y")
+                if "agents board" in text or "{" in text:
+                    raise ValueError(f"a write prints no command of another actor's: {word}: {text!r}")
+            if "next:" in invoke(["wait", ids["Ready task"], "--on", ids["Open cache question"], "--for", "the answer"], Fake(fixture), "lead0001")[1]:
+                raise ValueError("wait prints its own sentence only")
             # Findings of the review of this change request: each repaired rule through its public entry.
             def rows_of(issues, actor, *flags):
                 return json.loads(invoke(["next", "--json", "--limit", "0", *flags], Fake(issues), actor, now="2026-10-30T15:30:00+00:00")[1])
@@ -9083,6 +9112,14 @@ def test_board_next(root: Path, board_env) -> None:
             shown = invoke(["position"], Fake(worlds["holds"]), "lead0001", now="2026-10-30T15:30:00+00:00")[1]
             if "updated" not in next(row for row in shown.split("change requests (")[1].splitlines() if cr_issue["id"] in row):
                 raise ValueError(f"position keeps a held change request's update age:\n{shown}")  # C11
+            # A decided ruling leaves a session's held rows only where its release row or user wait replaces it (a plain agent keeps the hold).
+            plain = rows_of(variant(**{"Store choice": {"assignee": "agnt0001"}}), "agnt0001")["rows"]
+            if [row["step"] for row in plain if row["id"] == ids["Store choice"]] != ["holding"]:
+                raise ValueError(f"a decided ruling a plain agent holds stays a held row: {plain}")  # X1
+            # A newly offered dispatch id wakes a watch although a dispatch row was there at its start.
+            before, later = ({"rows": [], "dispatch": {"ids": one}} for one in (["a"], ["a", "b"]))
+            if board.watch_keys(later) - board.watch_keys(before) != {("dispatch", "b")}:
+                raise ValueError("a new dispatch id wakes a watch")  # X2
             # A worker sees its held rows only, no dispatch and no plan rows (nixes-sm4es).
             held = variant(**{"Held task": {"assignee": "agnt0001/build-12345678"}})
             data = json.loads(invoke(["next", "--json"], Fake(held), "agnt0001/build-12345678")[1])
