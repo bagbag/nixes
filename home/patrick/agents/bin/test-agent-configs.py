@@ -4910,7 +4910,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 if code or any((w[:2] == ["update", ready] and w[2:4] == ["--assignee", ""]) for w in fake.writes()) or errors.count("not blocked") \
                         or not any("dep add " + ids["Released ruling"] + " fx-new blocks" in (stdin or "") for _, stdin in fake.calls):
                     raise ValueError(f"holds on the reloaded board: an item has no hold to hand back and a released ruling may wait on the new question: {code} {errors} {fake.writes()}")
-                # board create --type decision --holds <ids>: the create, then the edges (in-process, past invoke's one-read-per-command accounting).
+                # board create --type decision --holds <ids>: the held items' blocks edges are in the question's own create graph, never a later write (nixes-hmpuj; in-process, past invoke's one-read-per-command accounting).
                 description_file = Path(tempfile.mkdtemp()) / "d.md"
                 description_file.write_text("d", encoding="utf-8")
 
@@ -4921,12 +4921,10 @@ def test_board(root: Path, board_env, part: str) -> None:
                             contextlib.redirect_stdout(out_bd), contextlib.redirect_stderr(err_bd):
                         code_bd = board.main(["ask", "t", "--description-file", str(description_file), *extra])
                     return code_bd, out_bd.getvalue(), err_bd.getvalue(), fake_bd
-                code, output, errors, fake = bd_create("--holds", ready)
+                code, output, errors, fake = bd_create("--holds", f"{ready},{ready}")
                 created_bd = [a for a, _ in fake.calls if a[0] == "create"]
-                batch = [stdin for args, stdin in fake.calls if args[0] == "batch"]
-                if code or output != "fx-new\n" or len(created_bd) != 1 or "--holds" in created_bd[0] or ready in created_bd[0] or len(batch) != 1 \
-                        or f"dep add {ready} fx-new blocks" not in batch[0] or [i for i, (a, _) in enumerate(fake.calls) if a[0] == "create"] > [i for i, (a, _) in enumerate(fake.calls) if a[0] == "batch"]:
-                    raise ValueError(f"board bd create --type decision --holds must create, then block the held items, never passing --holds to bd: {code} {output} {errors} {fake.calls}")
+                if code or output != "fx-new\n" or len(created_bd) != 1 or fake.graphs[-1].get("edges") != [{"from_id": ready, "to_key": "item", "type": "blocks"}]:
+                    raise ValueError(f"ask --holds must write the held items' waits in the question's one create graph: {code} {output} {errors} {fake.calls}")
                 code, output, errors, fake = bd_create("--holds", "none", "--dry-run")
                 if code or output != "valid\n" or fake.writes() or any(args[0] == "create" for args, _ in fake.calls):
                     raise ValueError(f"board create dry-run validates without writes: {code} {output} {errors} {fake.calls}")

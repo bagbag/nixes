@@ -10235,10 +10235,14 @@ def loose_work_refusal(name: str) -> str:
 
 def write_plan(plan: dict, verb: str, args, holds_value: str | None = None) -> int:
     """The write every creating verb ends in: create_plan runs every rule of a new record before `bd create --graph` writes it, then the waits it
-    names are applied. Prints the ids created (`key id` lines for a plan of several nodes or a --graph plan, the bare id of a single node)."""
+    names are applied: the held items' edges are written with the records, apply_waits adds their reasons and hand-backs. Prints the ids created
+    (`key id` lines for a plan of several nodes or a --graph plan, the bare id of a single node)."""
     types = {node['key']: node.get('type') or WORK_TYPE for node in plan['nodes']}
     named = parse_holds(holds_value) if holds_value is not None else []
-    made, waits, given = create_plan(plan, None, verb, named, dry_run=args.dry_run, for_=getattr(args, 'for_', None), declared=holds_value, public=True)  # every rule, then the write
+    if named:  # --holds is the question's blocking edges in its own create graph: no stop leaves the question without its waits (nixes-hmpuj)
+        held = [{'from_id': one, 'to_key': key, 'type': 'blocks'} for key, type_ in types.items() if type_ == 'decision' for one in dict.fromkeys(named)]
+        plan = {**plan, 'edges': [*(plan.get('edges') or []), *held]}
+    made, waits, given = create_plan(plan, None, verb, dry_run=args.dry_run, for_=getattr(args, 'for_', None), declared=holds_value, public=True)  # every rule, then the write
     if args.dry_run:
         print('valid')
         for waiter, target, why in given:
