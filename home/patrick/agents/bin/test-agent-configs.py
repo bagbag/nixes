@@ -7761,6 +7761,7 @@ def test_board(root: Path, board_env, part: str) -> None:
 
                         # A landed tip closes its CR on the next CR-aware write (A6: ff and close are two writes; reads only read, nixes-in813); a fresh branch is not mistaken for landed.
                         landed_issues, landed_tip, landed_wt = make_cr("derived", "z.txt", "z\n", base="main")
+                        queued_issues, _, _ = make_cr("derivedq", "zq.txt", "z\n", base="main")  # queued behind it: its check goes stale below
                         git("merge", "-q", "--ff-only", landed_tip)
                         pending_fakes = {name: Fake(landed_issues) for name in ("next", "check", "console")}
                         outputs = {}
@@ -7768,18 +7769,23 @@ def test_board(root: Path, board_env, part: str) -> None:
                             outputs[name] = invoke([name], one, "lead0001")[1]
                             if one.writes() or not landed_wt.exists():
                                 raise ValueError(f"board {name} must finish no landing (nixes-in813): {one.writes()} {landed_wt.exists()}")
-                        derived_row = next((row for row in invoke(["next"], Fake(landed_issues), "solo0001")[1].splitlines() if "derived" in row), "")
+                        # No pull takes a pending landing (its claim would refuse it closed): the next request in the queue takes the refresh slot.
+                        steps = [(row["id"], row["step"]) for row in json.loads(invoke(["next", "--json"], Fake([*landed_issues, *queued_issues]), "solo0001")[1])["rows"]]
+                        if any(one == "derived" for one, _ in steps) or ("derivedq", "refresh") not in steps:
+                            raise ValueError(f"next must offer a pending landing no claim or refresh, and the next CR its refresh: {steps}")
+                        held_pending = [{**landed_issues[0], "assignee": "solo0001"}, landed_issues[1]]
+                        derived_row = next((row for row in invoke(["next"], Fake(held_pending), "solo0001")[1].splitlines() if "derived" in row), "")
                         if "landing pending" not in derived_row or "check " in derived_row:
-                            raise ValueError(f"next must give a pending landing alone on its row: {derived_row!r}")
+                            raise ValueError(f"next must give a held pending landing alone on its row: {derived_row!r}")
                         if "landing pending: derived" not in invoke(["health"], Fake(landed_issues), "lead0001")[1]:
                             raise ValueError("health must name the pending landings")
                         pending_rows = json.loads(outputs["console"])["crs"]
                         if "derived  cr-landing" not in outputs["check"] or [[one["kind"] for one in row["problems"]] for row in pending_rows] != [["landing-pending"]]:
                             raise ValueError(f"check and the console must show a pending landing, alone on its row: {outputs['check']}\n{pending_rows}")
                         fake = Fake(landed_issues)
-                        code, out, errors = invoke(["cr", "land", "derived", "--tip", landed_tip, "--base", landed_tip], fake, "lead0001")
+                        code, out, errors = invoke(["cr", "land", "derived"], fake, "lead0001")
                         if code or "landed derived on" not in out or not any(w[:2] == ["close", "derived"] for w in fake.writes()) or landed_wt.exists():
-                            raise ValueError(f"cr land on a pending landing must report it landed, exit 0: {code} {out} {errors} {fake.writes()}")
+                            raise ValueError(f"bare cr land on a pending landing must finish it and report it landed, exit 0: {code} {out} {errors} {fake.writes()}")
                         landed_issues, landed_tip, landed_wt = make_cr("derived2", "z2.txt", "z\n", base="main")
                         git("merge", "-q", "--ff-only", landed_tip)
                         fake = Fake(landed_issues)

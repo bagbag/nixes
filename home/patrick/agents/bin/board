@@ -2084,6 +2084,8 @@ class Board:
         return [self.by_id[c] for c in self.children.get(cr_id, []) if self.is_open(c)]
 
     def cr_kind(self, issue: dict) -> str | None:
+        if landing_pending(self, issue['id']):
+            return None  # the target holds its tip: the next CR-aware write closes it, so no pull takes it (claim would refuse it closed)
         m = meta(issue)
         if issue['status'] == 'open':
             return 'plan' if m.get(PLAN_FIRST) else 'implement'  # no open item left is the handover step, not planning
@@ -5845,7 +5847,7 @@ def cr_milestone(board: Board, cr_id: str) -> str | None:
 
 
 PENDING_PROBLEM = {'kind': 'landing-pending', 'text': 'landing pending', 'next': {'action': 'wait'}}
-LANDING_RECOVERY = 'any CR-aware write finishes it first; agents board cr land <id> --tip <tip> --base <base> reports it landed'
+LANDING_RECOVERY = 'any CR-aware write finishes it first; agents board cr land <id> (no --tip/--base) finishes it and reports it landed'
 
 
 def cr_problems(board: Board, cr: dict, info: dict, refresh_id: str | None) -> list[dict]:
@@ -5853,7 +5855,7 @@ def cr_problems(board: Board, cr: dict, info: dict, refresh_id: str | None) -> l
     the console and the text views name the same step. A stale check is refresh work only at the queue head and never
     while open for the user's review (`refresh_id`); a stop on the user's edit commit is merged with the user (change-requests.md Rebase)."""
     cid, m = cr['id'], meta(cr)
-    if (pending := pending_landings(board)) and any(cid == one['id'] for one, _ in pending.landed):
+    if landing_pending(board, cid):
         return [PENDING_PROBLEM]  # nothing else matters: the next CR-aware write closes it
     stale_next = {'action': 'refresh', 'command': f'agents board cr refresh {cid}'} if cid == refresh_id \
         else {'action': 'merge'} if stopped_on_user_edit(board, cr) else {'action': 'wait'}
@@ -6267,6 +6269,7 @@ class PendingLandings(NamedTuple):
     main: Path
     target: str
     landed: list[tuple[dict, str]]  # (the change request, the vouched tip the target holds)
+    ids: frozenset[str]  # the ids of `landed`
 
 
 def pending_landings(board: Board) -> PendingLandings | None:
@@ -6275,6 +6278,10 @@ def pending_landings(board: Board) -> PendingLandings | None:
     if '_pending_landings' not in board.__dict__:
         board._pending_landings = read_pending_landings(board)
     return board._pending_landings
+
+
+def landing_pending(board: Board, cid: str) -> bool:
+    return (pending := pending_landings(board)) is not None and cid in pending.ids
 
 
 def read_pending_landings(board: Board) -> PendingLandings | None:
@@ -6290,7 +6297,8 @@ def read_pending_landings(board: Board) -> PendingLandings | None:
         return None
     held = {ref: sha for sha, _, ref in (row.partition(' ') for row in git_text(
         main, 'for-each-ref', '--merged', f'refs/heads/{name}', '--format=%(objectname) %(refname)', f"refs/heads/{cr_branch('')}").splitlines())}
-    return PendingLandings(main, name, [(cr, tip) for cr in live if vouched_landing(cr, tip := held.get(f"refs/heads/{cr_branch(cr['id'])}"))])
+    landed = [(cr, tip) for cr in live if vouched_landing(cr, tip := held.get(f"refs/heads/{cr_branch(cr['id'])}"))]
+    return PendingLandings(main, name, landed, frozenset(cr['id'] for cr, _ in landed))
 
 
 def settle_landed(board: Board) -> None:
@@ -10241,10 +10249,10 @@ def build_parser():
     sub.add_argument('--on', dest='target', required=True, type=board_id)
     sub.add_argument('--for', dest='for_', type=nonempty, metavar='INPUT',
                      help='the input it uses, kept as a comment; required for a work item, optional on a decision or gate target or a milestone')
-    sub = add('land', "Accept the tip/base pair shown at Accept; on a landing a command left pending it reports that landed", land, group='cr')
+    sub = add('land', "Accept the tip/base pair shown at Accept; bare `cr land <id>` on a landing a command left pending finishes it and reports it landed", land, group='cr')
     sub.add_argument('id', type=board_id)
-    sub.add_argument('--tip', metavar='SHA', help='the tip shown at Accept; required for a change request')
-    sub.add_argument('--base', metavar='SHA', help='the base tip shown at Accept; required for a change request')
+    sub.add_argument('--tip', metavar='SHA', help='the tip shown at Accept; required for a new Accept, not for a pending landing')
+    sub.add_argument('--base', metavar='SHA', help='the base tip shown at Accept; required for a new Accept, not for a pending landing')
     sub = add('refresh', "rebase, set up, check, and show the CR files and incoming commits with their files", refresh, group='cr')
     sub.add_argument('id', type=board_id)
     gate_options(sub, nonempty)
