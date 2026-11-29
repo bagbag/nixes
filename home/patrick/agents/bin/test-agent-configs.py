@@ -2538,7 +2538,7 @@ def loaded_board(root: Path, tmp_path: Path):
         def __init__(self, issues, lint=None, refuse=(), history=None):
             self.issues, self.lint, self.refuse, self.calls = issues, lint or {"results": []}, set(refuse), []
             self.history, self.files, self.graphs, self.graph_at = history or {}, {}, [], {}
-            self.settings = {"custom.board.target": "main", "custom.board.setup": "true", "custom.board.checks": "true", "custom.board.look": "before", "custom.board.view": "code", "custom.board.model": "1"}
+            self.settings = {"custom.board.target": "main", "custom.board.setup": "true", "custom.board.checks": "true", "custom.board.look": "before", "custom.board.view": "code", "custom.board.model": board.MODEL}
 
         not_bd = ("nonsense",)  # words `bd <word> --help` rejects
         project = None  # the folder `bd where` names (its .beads); None: not in a board
@@ -2734,14 +2734,16 @@ def loaded_board(root: Path, tmp_path: Path):
             expected = fake.reads()  # reads only what it needs (none, the items it closes, a parent)
         elif argv[0] == "health":
             expected = fake.reads() if "export" in fake.reads() else ["list", "show"] if held_elsewhere else ["list"]
-        elif argv[0] in ("related", "check", "wait", "update", "link", "unlink", "reopen", "move") or argv[:2] in (["cr", "prune"], ["ruling", "check-replaces"], ["ruling", "revise"]):
+        elif argv[:2] == ["cr", "diff"] or argv[:2] in (["review", "open"], ["cr", "edits"]) and any(i["id"] == argv[2] and i["status"] == "closed" for i in fake.issues):
+            expected = fake.reads()  # a landed change request is no snapshot record: the status list, then its one show
+        elif argv[0] in ("related", "check", "wait", "update", "link", "unlink", "reopen", "move", "ratify", "landed") or argv[:2] in (["cr", "prune"], ["ruling", "check-replaces"], ["ruling", "revise"]):
             expected = ["export"]
             if argv[:2] == ["ruling", "revise"] and (("--holds" in argv and argv[argv.index("--holds") + 1] != "none") ):
                 expected = ["export", "show"] if "fx-nowhere" in argv else ["export", "export"]  # unknown targets are checked before creation; otherwise read after to block the new question
             if argv[:2] == ["ruling", "revise"] and "--external-ref" in argv and "--dry-run" not in argv:
                 expected = [*expected[:1], "list", *expected[1:]]  # the lookup by its ref, before rule 1 could refuse a lost reply's rerun
         elif argv[:2] in (["ruling", "record"], ["ruling", "release"], ["ruling", "supersede"]):
-            # the export again before each supersede or close (the writes before it), and an unratified record's lookup of its confirmation by tag
+            # the export again before each supersede or close (the writes before it)
             expected = fake.reads() if fake.reads()[:1] == ["export"] and set(fake.reads()) <= {"export", "list"} else ["export"]
         elif argv[0] in ("claim", "take", "watch", "next") and (
                 fake.reads()[:1] == ["list"] and set(fake.reads()[1:]) <= {"show", "list"}
@@ -2806,7 +2808,7 @@ def loaded_board(root: Path, tmp_path: Path):
         scratch_repo.cleanup()
 
 
-CR_PARTS = ("crs-a1", "crs-a2", "crs-b", "crs-c", "crs-d", "crs-e1", "crs-e2")  # change requests: real git in a second scratch repository
+CR_PARTS = ("crs-a1", "crs-a2", "crs-b", "crs-c", "crs-d", "crs-e1", "crs-e2", "crs-f")  # change requests: real git in a second scratch repository
 BOARD_PARTS = ("views", "claims", "console", "rulings", "readiness", *CR_PARTS)
 
 
@@ -4384,7 +4386,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         fake = Fake(fixture)
                         if invoke(["ruling", "record", refused, str(draft)], fake, actor)[0] != 1 or fake.writes():
                             raise ValueError(f"board ruling record wrote {refused} for {actor}")
-                    # An unratified ruling is released and creates one related, non-blocking confirmation question.
+                    # An unratified ruling is a choice record: released at once, its choice marked unratified, no other record made.
                     fake = Fake(fixture)
                     if invoke(["ruling", "record", question, str(draft), "--unratified"], fake, "lead0001")[0] != 1 \
                             or fake.writes():
@@ -4392,18 +4394,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                     draft.write_text(draft.read_text(encoding="utf-8") + "## Reversal\nrevert x\n", encoding="utf-8")
                     fake = Fake(fixture)
                     code, output, errors = invoke(["ruling", "record", question, str(draft), "--unratified"], fake, "lead0001")
-                    graphs = fake.graphs
-                    if code or any(args[0] == "batch" for args, _ in fake.calls) \
+                    if code or any(args[0] == "batch" for args, _ in fake.calls) or fake.graphs \
                             or ["update", question, "--status", "in_force", "--if-assignee", "lead0001", "--if-status", "open", "--unset-metadata", "replaces",
-                                "--unset-metadata", "answers", "--body-file", str(draft), "--json"] not in fake.writes() \
-                            or fake.writes()[-1] != ["update", question, "--assignee", "", "--if-assignee", "lead0001", "--if-status", "in_force", "--json"] or len(graphs) != 1:
-                        raise ValueError(f"board ruling record --unratified releases and unclaims the record, creating its confirmation question: {fake.writes()} {errors}")
-                    question_node = graphs[0]["nodes"][0]
-                    if question_node.get("type") != "decision" or question_node.get("title") != "Confirm or revise: Open cache question?" \
-                            or "parent_id" in question_node or question_node.get("deps") != [{"target": question, "type": "relates-to"}] \
-                            or question_node.get("description") != f"## Question\nConfirm ruling {question} or revise it?\n\n## Reversal\nrevert x\n" \
-                            or not output.endswith(f"(in force): Open cache question\nconfirmation question: fx-new\n"):
-                        raise ValueError(f"board ruling record --unratified must create an ordinary related question with the ruling id and Reversal: {question_node} {output}")
+                                "--unset-metadata", "answers", "--set-metadata", "choice=unratified", "--body-file", str(draft), "--json"] not in fake.writes() \
+                            or fake.writes()[-1] != ["update", question, "--assignee", "", "--if-assignee", "lead0001", "--if-status", "in_force", "--json"]:
+                        raise ValueError(f"board ruling record --unratified releases and unclaims the record as an unratified choice, making no other record: {fake.writes()} {errors}")
+                    if "(in force): Open cache question\nchoice record: link it to the change request it shaped" not in output:
+                        raise ValueError(f"board ruling record --unratified must say the choice record is to be linked to its change request: {output}")
                     released_record = variant(**{"Open cache question": {"status": "in_force", "assignee": None}})
                     baseline_plan = json.loads(invoke(["position", "--json"], Fake(fixture), "lead0001")[1])["ready"]["plan"]["ready"]
                     released_plan = json.loads(invoke(["position", "--json"], Fake(released_record), "lead0001")[1])["ready"]["plan"]["ready"]
@@ -4414,15 +4411,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                     unfinished_plan = json.loads(invoke(["position", "--json"], Fake(unfinished), "lead0001")[1])["ready"]["plan"]["ready"]
                     if unfinished_plan != baseline_plan:
                         raise ValueError(f"a ruling whose release is not done must not be ready for planning: {baseline_plan} -> {unfinished_plan}")
-                    prior_question = {"id": "fx-new", "title": "A changed confirmation title", "status": "open", "issue_type": "decision", "external_ref": f"confirms:{question}",
-                                      "description": question_node["description"], "dependencies": [
-                                          {"issue_id": "fx-new", "depends_on_id": ids["Goal"], "type": "parent-child"},
-                                          {"issue_id": "fx-new", "depends_on_id": question, "type": "relates-to"}]}
-                    released = variant(**{"Open cache question": {"status": "in_force", "description": draft.read_text(encoding="utf-8")}})
-                    fake = Fake([*released, prior_question])
+                    kept = variant(**{"Open cache question": {"status": "in_force", "description": draft.read_text(encoding="utf-8"), "metadata": {"choice": "ratified"}}})
+                    fake = Fake(kept)
                     code, _, errors = invoke(["ruling", "record", question, str(draft), "--unratified"], fake, "lead0001")
-                    if code or fake.graphs or any(args[0] == "create" for args, _ in fake.calls):
-                        raise ValueError(f"board ruling record --unratified rerun must find its confirmation question by its tag: {fake.calls} {errors}")
+                    if code or fake.graphs or not any("choice=ratified" in " ".join(args) for args in fake.writes()):
+                        raise ValueError(f"board ruling record --unratified on a choice already ratified must keep its verdict: {fake.calls} {errors}")
                     parser_out, parser_errors = io.StringIO(), io.StringIO()
                     with contextlib.redirect_stdout(parser_out), contextlib.redirect_stderr(parser_errors):
                         try:
@@ -8688,6 +8681,68 @@ def test_board(root: Path, board_env, part: str) -> None:
                             raise ValueError(f"several open reviews show at once, each with its own edits: {rows_c} {output}")
                         git("checkout", "--", "rv.txt", cwd=wt_rv)
                         Path(wt_rv, "new-file.txt").unlink()
+                    if part == "crs-f":
+                        # Landed review (nixes-cop95): `cr diff`, `review open` and `cr edits` on a landed change request, and the landed list.
+                        issues, tip, wt = make_cr("lr1", "lr.txt", "landed\n")
+                        base_tip = at_main()
+                        git("merge", "-q", "--ff-only", tip)  # the landing: a fast-forward, so the range stays whole on main
+                        git("worktree", "remove", "--force", str(wt))
+                        git("branch", "-D", "cr/lr1")
+                        landed_meta = {**issues[0]["metadata"], "outcome": "landed", "landing": tip, "check_base_tip": base_tip}
+                        kept = {**cr_item("lr1.i", "lr1", "closed"), "metadata": {"outcome": "done"}}
+                        gone = {**cr_item("lr1.j", "lr1", "closed"), "metadata": {"outcome": "dropped"}}
+                        old_item = cr_item("lr1.k", "lr1", "closed")
+                        landed = [{**issues[0], "status": "closed", "closed_at": "2026-10-22T12:00:00Z", "metadata": landed_meta}, kept, gone, old_item]
+                        code, output, errors = invoke(["cr", "diff", "lr1"], Fake(landed))
+                        if code or f"lr1: landed {base_tip[:12]}..{tip[:12]}" not in output or "lr1: pass" not in output or "+landed" not in output or "lr.txt" not in output:
+                            raise ValueError(f"board cr diff must show the landed range, its commits and diff: {code} {output} {errors}")
+                        code, _, errors = invoke(["cr", "diff", "ghost"], Fake(landed))
+                        if not code:
+                            raise ValueError("board cr diff of a record that is no landed change request must be refused")
+                        live, live_tip, live_wt = make_cr("lr2", "lr2.txt", "live\n")
+                        code, _, errors = invoke(["cr", "diff", "lr2"], Fake(live))
+                        if not code or "not a landed change request" not in errors:
+                            raise ValueError(f"board cr diff of a change request still in the queue must be refused: {code} {errors}")
+                        # review open: the worktree on review/<id> at the landing, upstream the range's start (Outgoing Changes show the landed change)
+                        code, _, errors = invoke(["review", "open", "lr1"], Fake(landed), "aaaa1111")
+                        if not code or Path(repo_root, ".worktrees", "lr1").exists():
+                            raise ValueError(f"an agent session must not open a landed review: {code} {errors}")
+                        code, output, errors = invoke(["review", "open", "lr1"], Fake(landed), "lead0001")
+                        lr_wt = Path(repo_root, ".worktrees", "lr1")
+                        if code or output.strip() != str(lr_wt) or attached(lr_wt) != "refs/heads/review/lr1" or git("rev-parse", "HEAD", cwd=lr_wt) != tip \
+                                or config_of("branch.review/lr1.merge") != "refs/heads/review/lr1-base" or git("rev-parse", "review/lr1-base") != base_tip \
+                                or git("rev-list", "--count", "board/review/lr1-base..review/lr1") != "1":
+                            raise ValueError(f"board review open of a landed change request must open its range with the start as upstream: {code} {output} {errors}")
+                        if invoke(["review", "open", "lr1"], Fake(landed), "lead0001")[0]:
+                            raise ValueError("opening a landed review again must change nothing")
+                        # edits become a follow-up change request: the review's branch and worktree move to it
+                        if invoke(["cr", "edits", "lr1", "--tip", tip, "--commit", "-m", "x"], Fake(landed), "lead0001")[0] != 0 or git("rev-parse", "HEAD", cwd=lr_wt) != tip:
+                            raise ValueError("cr edits of an unedited landed review must record nothing")
+                        Path(lr_wt, "lr.txt").write_text("edited\n", encoding="utf-8")
+                        code, output, errors = invoke(["cr", "edits", "lr1", "--tip", tip], Fake(landed), "lead0001")
+                        if code or "lr.txt" not in output or "+edited" not in output:
+                            raise ValueError(f"cr edits of a landed review must show the edits: {code} {output} {errors}")
+                        follow = {**cr_issue("lr1f", "open", base="main"), "external_ref": f"follow-up:lr1:{tip[:12]}", "metadata": {}}
+                        fake = Fake([*landed, follow])
+                        code, output, errors = invoke(["cr", "edits", "lr1", "--tip", tip, "--commit", "-m", "tweak"], fake, "lead0001")
+                        moved = Path(repo_root, ".worktrees", "lr1f")
+                        if code or not moved.is_dir() or lr_wt.exists() or attached(moved) != "refs/heads/cr/lr1f" or git("log", "-1", "--format=%s", cwd=moved) != "tweak" \
+                                or git("rev-parse", "HEAD~1", cwd=moved) != tip or git("status", "--porcelain", cwd=moved) or "lr1f: follow-up to lr1" not in output \
+                                or config_of("branch.cr/lr1f.merge") != "refs/heads/main" or git("branch", "--list", "review/lr1*") \
+                                or not any(w[:2] == ["update", "lr1f"] and f"base_sha={tip}" in " ".join(w) and "base=main" in " ".join(w) for w in fake.writes()):
+                            raise ValueError(f"cr edits --commit of a landed review must make a follow-up holding the user's commits on cr/<follow-up>: {code} {output} {errors} {fake.writes()}")
+                        # the landed list: since the caller's marker, with the items' outcomes; --seen moves the marker
+                        older = {**issues[0], "id": "lr0", "title": "an older landing", "status": "closed", "closed_at": "2026-10-20T12:00:00Z", "metadata": {"outcome": "landed"}}
+                        code, output, errors = invoke(["landed"], Fake([older, *landed]), "lead0001")
+                        if code or output.index("lr0") > output.index("lr1") or "items: 1 done, 1 dropped, 1 none" not in output or "agents board cr diff lr1" not in output:
+                            raise ValueError(f"board landed must list the landed change requests oldest first with their items' outcomes: {code} {output} {errors}")
+                        first_day = re.search(r"lr0  (\S+)", output).group(1)  # the fake shifts dates to the present
+                        fake = Fake([older, *landed])
+                        fake.settings["custom.board.looked.user"] = f"{first_day}T23:59:59Z"
+                        code, output, errors = invoke(["landed", "--seen"], fake, "lead0001")
+                        marked = [c for c, _ in fake.calls if c[:3] == ["config", "set", "custom.board.looked.user"]]
+                        if code or "lr0" in output or "lr1" not in output or len(marked) != 1 or not marked[0][3] > f"{first_day}T23:59:59Z":
+                            raise ValueError(f"board landed --seen must list only what landed after the marker and move it to the newest: {code} {output} {errors} {fake.calls[-3:]}")
                 finally:
                     os.chdir(crs_cwd)
                     subprocess.run(["git", "worktree", "prune"], capture_output=True)
@@ -9068,6 +9123,7 @@ def test_board_next(root: Path, board_env) -> None:
                 "review": variant(**{"CR ready": {"status": "in_review", "metadata": {"author": "zzzz9999"}}}),
                 "refresh": variant(**{"CR ready": {"status": "passed"}, "CR design": {"status": "passed"}}),
                 "question": variant(**{"Open cache question": {"assignee": None}}),
+                "ratify": variant(**{"Released ruling": {"metadata": {"choice": "unratified"}}}),
                 "holds": [*variant(**{"CR ready": {"status": "passed", "assignee": "lead0001"}, "Store choice": {"assignee": "lead0001"}}), *extra],
             }
             printed: set[str] = set()
@@ -9112,9 +9168,9 @@ def test_board_next(root: Path, board_env) -> None:
                                     raise ValueError(f"the MOVES row refuses a command next prints: {command!r} ({world}, {actor or 'a person'}, {row['step']}) for {row['id']}: {result.stderr}")
                         # a role sees its own steps only: autopilot waits on the user's, a plain agent never sees plan or accept rows, a person claims nothing
                         steps_of = {row["step"] for row in data["rows"]}
-                        if actor == "auto0001" and steps_of & {"accept", "milestone", "decided", "gate"} \
-                                or actor == "agnt0001" and steps_of & {"plan", "accept", "question", "decided", "gate", "milestone"} \
-                                or not actor and steps_of - {"accept", "milestone", "gate", "due"}:
+                        if actor == "auto0001" and steps_of & {"accept", "milestone", "decided", "gate", "ratify"} \
+                                or actor == "agnt0001" and steps_of & {"plan", "accept", "question", "decided", "gate", "milestone", "ratify"} \
+                                or not actor and steps_of - {"accept", "milestone", "gate", "due", "ratify"}:
                             raise ValueError(f"board next showed {actor or 'a person'} a step outside its role and pulls: {sorted(steps_of)}")
 
             with patch.object(board.Board, "ended", lambda self: {"dead0001"}):  # a session whose hold is gone
@@ -9122,7 +9178,13 @@ def test_board_next(root: Path, board_env) -> None:
             wanted = set(board.STEPS)
             if wanted - seen:
                 raise ValueError(f"the printed-command test must reach every step kind: missing {sorted(wanted - seen)}")
-            if not {"claim", "handover", "return", "review open", "cr land", "unclaim", "take", "ruling release", "gate resolve", "undefer", "close"} <= printed:
+            # nixes-cop95: a stored confirmation question (what `ruling record --unratified` once filed) is a deviation board-migrate converts into a verdict on its choice
+            question = {"id": "fx-cq", "title": "Confirm or revise: Cache?", "issue_type": "decision", "status": "open", "priority": 2, "created_at": "2026-10-20T10:00:00Z",
+                        "external_ref": f"confirms:{ids['Released ruling']}", "dependencies": [], "labels": [], "metadata": {}}
+            _, report, _ = invoke(["check"], Fake([*fixture, question]), "lead0001")
+            if "fx-cq  confirmation-question" not in report or "board-migrate" not in report:
+                raise ValueError(f"board check must report a stored confirmation question for board-migrate:\n{report}")
+            if not {"claim", "handover", "return", "review open", "cr land", "unclaim", "take", "ruling release", "gate resolve", "undefer", "close", "ratify"} <= printed:
                 raise ValueError(f"the printed commands must cover the verbs of the steps: {sorted(printed)}")
             # The writes print what their writer does next, or who acts next, from STEPS: claim (a session's step), the look-after child's return,
             # hand-over and return (another actor's step: no command), wait (its own sentence only).
@@ -9699,7 +9761,7 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
             ruling_verb = [arg for arg in node.args[1:2] if leading_text(arg) in ("ruling", "record")] + \
                           [kw.value for kw in node.keywords if kw.arg == "verb" and leading_text(kw.value) in ("ruling", "record")]
             if name in ("write_edges", "edge_rules", "create_item", "create_plan") and ruling_verb and owner_of.get(node) not in (
-                    "record", "replace_one", "supersede_check", "revise", "create_ruling_revision", "unratified_confirmation"):
+                    "record", "replace_one", "supersede_check", "revise", "create_ruling_revision"):
                 stray.append(f"{where} {name} with a ruling verb outside the ruling verbs (the supersedes edge is theirs)")
             if name == "write_fields" and len(node.args) > 2 and isinstance(node.args[2], (ast.List, ast.Tuple)):
                 for element in node.args[2].elts:
@@ -10144,12 +10206,10 @@ elif args[:1] == ["record"]:
             meta[key] = json.dumps(ids)
         else:
             meta.pop(key, None)
-    if "--unratified" in args:  # an away record is in force at once, its answered questions closed, its confirmation question made
+    if "--unratified" in args:  # an away record is in force at once, its answered questions closed
         items.setdefault(args[1], {})["status"] = "in_force"
         for q in answers:
             items.setdefault(q, {})["status"] = "closed"
-        tags = config.setdefault("tags", {}).setdefault(f"confirms:{args[1]}", [])
-        tags[:] = tags or [f"{args[1]}-confirm"]
     json.dump(config, open(os.environ["FAKE_BOARD_CONFIG"], "w"))
     with open(config["log"] + ".records", "a") as out:
         out.write(open(args[2]).read())
@@ -16269,7 +16329,7 @@ def test_protocol(root: Path, part: str) -> None:
             if shown(**away)["step"] != "record":
                 raise ValueError(f"Record follows the acted answer: {shown(**away)}")
             asking = proto("show", **away).stdout
-            if "answer (away): Keep" not in asking or "`agents board ruling record --unratified` releases it and files a related `Confirm or revise` question" not in asking:
+            if "answer (away): Keep" not in asking or "`agents board ruling record --unratified` releases it as a choice record for the user to ratify" not in asking:
                 raise ValueError(f"Record asks the reversal of an away answer:\n{asking}")
             refused("step", stdin={"records": {q1: {"rationale": "Took fx-a.", "ruleOwner": "docs/x.md"}}}, needle="an away answer needs a `reversal`", **away)
             refused("step", stdin={"records": {q1: {"rationale": "Took fx-a.", "ruleOwner": "docs/x.md", "reversal": ["undo it"]}}}, needle="`reversal` must be a string", **away)
@@ -17155,10 +17215,10 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                 return subprocess.CompletedProcess(command, 0, json.dumps(records), "")
             if args[:2] == ["config", "list"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps({"custom.board.target": "main", "custom.board.look": "before", "custom.board.view": "code",
-                                                                           "custom.board.model": "1", "custom.board.setup": "true", "custom.board.checks": "true"}), "")
+                                                                           "custom.board.model": board.MODEL, "custom.board.setup": "true", "custom.board.checks": "true"}), "")
             if args[:2] == ["config", "get"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps({"key": args[-1], "value": {"custom.board.look": "before", "custom.board.view": "code",
-                                                                                                    "custom.board.model": "1"}.get(args[-1], "")}), "")
+                                                                                                    "custom.board.model": board.MODEL}.get(args[-1], "")}), "")
             if args[:1] == ["where"]:
                 return subprocess.CompletedProcess(command, 0, f"{Rules.project}/.beads\n", "")
             if args[:2] == ["create", "--graph"]:
@@ -17309,6 +17369,9 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
               record("r-q2x", "decision", status="closed", metadata={"outcome": "dropped"}), record("r-qd", "decision", status="deferred", metadata={"deferred_by": "user"}),
               record("r-ruleold", "decision", status="closed", metadata={"outcome": "superseded"})]
     WORLD[-1]["dependencies"].append({"issue_id": "r-ruleold", "depends_on_id": "r-rule", "type": "supersedes"})
+    choice_text = "## Question\nq\n## Alternatives Considered\na\n## Decision\nd\n## Rationale\nr\n## Rule owner\nx\n## Reversal\nundo it\n"
+    WORLD += [record("r-choice", "decision", status="in_force", metadata={"choice": "unratified"}, description=choice_text),
+              record("r-choiced", "decision", status="in_force", metadata={"choice": "ratified"}, description=choice_text)]
 
     def W(*edges, **changes):
         """The world with `edges` (waiter, target, kind) added and `changes` {underscored id: fields} applied."""
@@ -17317,6 +17380,18 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         for waiter, target, kind in edges:
             by_id[waiter]["dependencies"] = [*by_id[waiter]["dependencies"], {"issue_id": waiter, "depends_on_id": target, "type": kind}]
         return issues
+
+    def ratify_no_files_once():
+        code, out, err, fake = run(["ratify", "r-choice", "no"], actor=solo)
+        node = next(iter(fake.graphs.values()))["nodes"][0] if fake.graphs else None
+        if code or not node or node.get("type") != "change-request" or node.get("external_ref") != "reverses:r-choice" or "undo it" not in node.get("description", "") \
+                or node.get("metadata", {}).get("plan_first") is None or "reversal is filed as r-new" not in out \
+                or not any(w[:2] == ["update", "r-choice"] and "outcome=rejected" in w and "--status" in w for w in fake.writes()):
+            raise ValueError(f"ratify no must file the recorded reversal as a planned change request citing the choice, then close it rejected: {code} {out} {err} {fake.writes()}")
+        made = record("r-rev", "change-request", external_ref="reverses:r-choice")
+        code, out, err, fake = run(["ratify", "r-choice", "no"], [*world(), made], actor=solo)
+        if code or fake.graphs or "filed as r-rev" not in out:
+            raise ValueError(f"a rerun of ratify no must find the change request by its tag, not file a second: {code} {out} {err} {fake.graphs}")
 
     def record_stops_on_failed_transfer():
         def broken(*args, **kwargs):
@@ -17425,8 +17500,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     agent, planner, solo, lead, roleless = "aaaa1111", "plan0001", "solo0001", "lead0001", "cccc3333"
     add("parent-child.kind-fit", {
         ("create", "graph"): refused(["create", "--graph", plan_file([node("d", "decision", parent_id="r-cr")]), "--holds", "none"], "has no parent", actor=None),
-        ("return", "finding"): None, ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", str(body), "--unratified"],
-                                                                           graph_has(lambda plan: all("parent_id" not in n for n in plan["nodes"])), actor=lead),
+        ("return", "finding"): None,
         **{("move", "any", kind): refused(["move", subject, "--to", target], "no parent" if kind not in ("task", "no-commit") else "not an open change request", actor=None)
            for kind, subject, target in (("task", "r-cr-item", "r-ms"), ("no-commit", "r-t", "r-ms"), ("decision", "r-q", "r-cr"), ("gate", "r-gate", "r-cr"), ("milestone", "r-ms", "r-ms"))},
     })
@@ -17613,8 +17687,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                             ("unlink", "any"): wrote(["unlink", "r-item", "r-t"], batch_has("dep remove r-item r-t"), issues=W(("r-item", "r-t", "relates-to")), actor=agent)})
     add("relates-to.types", {("task", "deps-type"): refused([*TASK, "--deps", "related:r-q"], "relates-to", actor=None),
                              ("link", "any"): refused(["link", "r-t", "r-t2", "--type", "discovered-from"], "found-in", actor=None),
-                             ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", str(body), "--unratified"],
-                                                                   graph_has(lambda plan: plan["nodes"][0].get("deps") == [{"target": "r-dec", "type": "relates-to"}]), actor=lead)})
+                             })
     add("relates-to.pair", {("link", "any"): refused(["link", "r-t", "r-t2", "--type", "relates-to"], "linked already", issues=W(("r-t", "r-t2", "blocks")), actor=None)})
     replaced = wrote(["ruling", "record", "r-dec", str(body), "--unratified", "--replaces", "r-rule"], superseded("r-rule", "r-dec"), actor=lead)  # record --replaces supersedes only once in force
     add("supersedes.ruling-only", {("ask", "deps-type"): refused([*ASK, "--holds", "none", "--deps", "supersedes:r-rule"], "rulings", actor=None),
@@ -17892,6 +17965,13 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("queue.claim", {("take", "any"): refused(["take", "r-theld"], "queue", shared=stub, issues=world(r_theld={"assignee": None, "labels": ["queue:ben"]}), actor=lead),
                         ("return", "ruling"): refused(["return", "r-ir", "x", "--ruling", "r-rule"], "queue", shared=stub,
                                                       issues=W(r_rule={"assignee": planner}, r_ir={"labels": ["queue:ben"]}), actor=planner)})
+    add("status.row", {("ratify", "yes"): refused(["ratify", "r-rule", "yes"], "not a choice record", actor=solo),
+                       ("ratify", "no"): refused(["ratify", "r-choiced", "no"], "ratified already", actor=solo)})
+    add("meta.choice", {("ratify", "yes"): wrote(["ratify", "r-choice", "yes"], update_has("r-choice", "choice=ratified"), actor=solo),
+                        ("ratify", "no"): wrote(["ratify", "r-choice", "no"], update_has("r-choice", "choice=rejected", "closed"), actor=solo),
+                        ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", str(body), "--unratified"], update_has("r-dec", "choice=unratified"), actor=lead)})
+    add("relates-to.types", {("ratify", "no"): wrote(["ratify", "r-choice", "no"], graph_has(lambda plan: any(d["type"] == "relates-to" and d["target"] == "r-choice"
+                                                                                                          for n in plan["nodes"] for d in n.get("deps", []))), actor=solo)})
     add("raw.door", {("bd", "any"): None})
     add("actor.none", {})
     # The bookkeeping and plumbing cells: their owners write keys or config no other function writes (the board group's allowlist pins key ->
@@ -17910,7 +17990,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                   "cr prune": ["cr", "prune", "r-cr"],
                   "gate create": ["gate", "create", "--blocks", "r-t", "--reason", "x"], "gate resolve": ["gate", "resolve", "r-gate", "--reason", "x"],
                   "ruling record": ["ruling", "record", "r-dec", str(body)], "ruling revise": ["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"],
-                  "ruling release": ["ruling", "release", "r-dec"], "ruling supersede": ["ruling", "supersede", "r-rule", "--with", "r-rule2"]}
+                  "ratify": ["ratify", "r-choice", "yes"], "ruling release": ["ruling", "release", "r-dec"], "ruling supersede": ["ruling", "supersede", "r-rule", "--with", "r-rule2"]}
     # Rule cases still static (review-deep-pzbhv F8: outside the fix pass nixes-7mj0n); any other rule cell's case must run the verb.
     static_left = {("bd", "any", "raw.door"), ("close", "conflict", "blocks.no-dropped-close"), ("cr request-review", "any", "comments.size"),
                    ("task", "for", "queue.attended"), *(("field apply", "any", cell) for cell in ("content.export", "content.hold", "content.size", "held-record.write")),
@@ -18144,6 +18224,10 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                     RELEASE, lambda w, f: [x for x in w if x[0] == "close" and x[1] == "r-q2"] and "--force" in [x for x in w if x[0] == "close" and x[1] == "r-q2"][0],
                     issues=[*answering(("r-dec", "r-q"), ("r-dec", "r-q2")), record("r-q2", "decision", waits=["r-q"])], actor=lead),
                 "N2 a stopped record reruns to the end": lambda case_cell=None: record_rerun_after_stop(),
+                # nixes-cop95: a verdict on a list is checked whole before the first write, and a no files its reversal once
+                "ratify checks every choice before the first write": refused(["ratify", "r-choice", "r-rule", "yes"], "not a choice record", cell="status.row", actor=solo),
+                "ratify no names the change request its reversal filed, and a rerun finds it by its tag": lambda case_cell=None: ratify_no_files_once(),
+                "ratify is the user's, not a worker's": refused(["ratify", "r-choice", "yes"], "lead or solo", cell="status.row", actor=agent),
                 "R1 record stops before superseding when a replaced record's waiter cannot be moved": lambda case_cell=None: record_stops_on_failed_transfer(),
                 "malformed --inputs are bad input before any write": lambda case_cell=None: malformed_inputs(),
                 # two dropped drafts naming one record, reopened in one call: refused before the first reopen (nixes-mnnfk)

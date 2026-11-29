@@ -487,7 +487,7 @@ def record_row(q: dict, note: str | None, prior: str | None = None) -> str:
             + (f"\n  replaces {', '.join(q['replaces'])}: name each in the rationale or decision with what the new "
                'record keeps or changes' if q.get('replaces') else '')
             + ('\n  away answer: the record also needs `reversal`, the steps that undo it (a `## Reversal` section; '
-               '`agents board ruling record --unratified` releases it and files a related `Confirm or revise` question)' if q['origin'] == AWAY else ''))
+               '`agents board ruling record --unratified` releases it as a choice record for the user to ratify)' if q['origin'] == AWAY else ''))
 
 
 def waits_on_deferred(premise: str, reason: str, kind: str) -> str:

@@ -123,8 +123,10 @@ model change set is installed, not per intermediate landing.
    - statuses: `in_progress` open (a held change request keeps its holder, its
      hold is work), `needs_acceptance` passed with look before (a project that
      looks after would otherwise land it unasked), standalone `in_review` open,
-     `released` in_force, a ruling at `needs_ratification` in_force with a
-     question to confirm or revise it;
+     `released` in_force, a ruling at `needs_ratification` in_force as a choice
+     record awaiting the user's `ratify`; a stored confirmation question
+     (open or closed) becomes its ruling's verdict: an open one closes dropped
+     and leaves the choice awaiting, an answered one ratifies it;
    - holds on items cleared (one held by the user stays held and is listed: its step is a human gate you make); legacy holders
      cleared; a deferred item of a deferred change request is open (the
      deferral holds it), a deferred item of a live one leaves it as the only
@@ -189,8 +191,8 @@ model change set is installed, not per intermediate landing.
    board check --limit 0` reports before the mark. The board's write verbs
    refuse until the marker, so write through `agents board bd --raw --yes`.
    Ask the user where the choice is theirs:
-   - a ruling taken without your judgment: answer its confirm-or-revise
-     question, or leave it for the user;
+   - a ruling taken without your judgment is a choice record awaiting the
+     user's verdict (`agents board ratify <id> yes|no`): leave it for the user;
    - an open design or landing ratification: for a landing, close it as
      accepted or dropped with the user's word; for a design, make an ordinary
      question (`-t decision`, sections Question and Decision) for the user, or

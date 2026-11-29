@@ -230,12 +230,12 @@ def open_premises(ctx: Context, q: dict, inherited: list[str]) -> list[str]:
 
 def away_done(ctx: Context, item: str) -> bool:
     """An away record's board call finished (ruling record --unratified unclaims last): in force and free, its release done (the board's
-    dry run has nothing left to write and refuses nothing) and its confirmation question made."""
+    dry run has nothing left to write and refuses nothing)."""
     row = ctx.board.json('show', item, '--json', '--field', 'status', '--field', 'assignee').get(item) or {}
     if row.get('status') != 'in_force' or row.get('assignee'):
         return False
     left = ctx.board.json('ruling', 'release', item, '--dry-run', '--json')
-    return not left['writes'] and not left['refused'] and bool(ctx.board.json('bd', 'list', '--external-ref', f'confirms:{item}', '--all', '--brief', '--json'))
+    return not left['writes'] and not left['refused']
 
 
 def stored_sets(ctx: Context, item: str) -> tuple[list[str], list[str]]:

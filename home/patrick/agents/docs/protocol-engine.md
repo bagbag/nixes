@@ -184,7 +184,7 @@ A round:
   at its release, or at once for an away ruling); the call releases an away
   record's hold last, so no session plans it before its waits stand and a stop leaves
   it held for the rerun (the rerun's claim keeps the hold; a finished away record, in force,
-  free, its release done and its confirmation question made, is not recorded again). Then Record writes its `relate` links
+  free and its release done, is not recorded again). Then Record writes its `relate` links
   (a wait wins over a relate). The
   release pre-fills, for each question a rule record of its set answers (read from the record's
   `answers` on the board), the answers row `answered: close`; one still open afterwards
@@ -326,7 +326,7 @@ A round:
   it): Record then asks `reversal` beside the rationale and rule owner, writes a
   `## Reversal` section (ending in its one undo, `agents board ruling revise`: a reopened answered question would leave
   the release unfinished), runs `agents board ruling record … --unratified`, which releases the
-  ruling and files a related `Confirm or revise` question, and the
+  ruling as a choice record the user judges with `agents board ratify`, and the
   record's source line reads `Away round (autopilot took the recommendation; no
   person answered), <date>: "<option>"`. `park` leaves the question an open, unassigned
   decision on the board: an existing item is unclaimed and gets the question's parts

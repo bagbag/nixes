@@ -104,7 +104,7 @@ findings or stops.
    Output: recovered position and remaining authority.
 4. **Return** at the done criteria or budget boundary, when the user says they
    are back, or when the user asks for a round: report verified
-   outcomes with actual gate numbers; unratified rulings (their Confirm-or-revise questions) and parked decisions
+   outcomes with actual gate numbers; choice records awaiting ratification (the user's `ratify` steps in `agents board next`) and parked decisions
    with recommendations
    (`agents board health --items questions,accept`);
    failure and park diagnoses; and the CRs and milestones waiting for the user's
@@ -125,6 +125,6 @@ findings or stops.
 
 ## Exit
 
-The user decides ratification, reversal and next work. Record ratification
-answers. When the user reverses a decision, present its `## Reversal` plan and
-wait for a separate go before executing it within applicable authorization.
+The user decides ratification, reversal and next work: `agents board ratify`
+records their verdict on choice records, and a no files the choice's
+`## Reversal` as a change request, which waits for planning like any other.

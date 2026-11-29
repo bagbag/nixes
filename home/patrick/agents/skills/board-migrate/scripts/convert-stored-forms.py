@@ -298,8 +298,8 @@ def statuses(b: Board, left: list[str]) -> list[Step]:
         elif status == 'released' and kind == 'decision':
             steps.append((f'{item_id}: released becomes in_force', update(item_id, '--status', 'in_force')))
         elif status == 'needs_ratification' and kind == 'decision':
-            steps.append((f'{item_id}: needs_ratification becomes in_force, with a question to confirm or revise it', Seq(lambda issue=issue: confirm_ruling(b, issue), update(item_id, '--status', 'in_force'))))
-            left.append(f'{item_id}: a ruling taken without your judgment stays in force; answer its "Confirm or revise" question')
+            steps.append((f'{item_id}: needs_ratification becomes in_force, a choice record awaiting your verdict', update(item_id, '--status', 'in_force', '--set-metadata', f'{CHOICE}={UNRATIFIED}')))
+            left.append(f'{item_id}: a ruling taken without your judgment is now a choice record in force; judge it: agents board ratify {item_id} yes|no')
         elif status == 'deferred' and b.is_item(issue):
             cr = b.cr_of(item_id)  # an item has no deferral of its own
             if b.issues[cr]['status'] == 'deferred':
@@ -334,7 +334,7 @@ def leave_deferred(issue: dict, cr: str, orphan: dict | None) -> None:
 
 
 def load_board():
-    """bin/board as a module, executed once at import (no CLI dispatch on import): the one namespace for what it owns, the model version, the planning-wait test and the confirmation text."""
+    """bin/board as a module, executed once at import (no CLI dispatch on import): the one namespace for what it owns, the model version, the planning-wait test and the choice record's keys."""
     loader = importlib.machinery.SourceFileLoader('board_model', str(BOARD))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
@@ -343,6 +343,7 @@ def load_board():
 
 BOARD_MODULE = load_board()
 MODEL_KEY, MODEL = BOARD_MODULE.MODEL_KEY, BOARD_MODULE.MODEL
+CHOICE, UNRATIFIED, RATIFIED = BOARD_MODULE.CHOICE, BOARD_MODULE.UNRATIFIED, BOARD_MODULE.RATIFIED
 meta = BOARD_MODULE.meta
 
 
@@ -353,16 +354,41 @@ def refuse_newer_board() -> None:
         raise Stop(f'this board is on model {value}, newer than this converter\'s {MODEL} (or its marker is unreadable): update the agents checkout, nothing was written')
 
 
-def confirm_ruling(b: Board, issue: dict) -> None:
-    """What `ruling record --unratified` writes: the ruling in force and an ordinary question that relates to it, found as the board finds it (a
-    related question with the same text). The question is made with its link in one write and goes first, so a rerun finds it."""
-    item_id = issue['id']
-    found = re.search(r'^##\s+Reversal\s*\n(.*?)(?=^##\s|\Z)', str(issue.get('description') or ''), re.MULTILINE | re.DOTALL | re.IGNORECASE)
-    title, description = BOARD_MODULE.confirmation_text(issue, found.group(1).strip() if found else 'Reversal: not recorded.')
-    if not any(i.get('issue_type') == 'decision' and i.get('description') == description and (item_id, 'relates-to') in edges(i) for i in b.issues.values()):
-        write('create', title, '-t', 'decision', '-d', description, '--priority', str(issue.get('priority', 2)), '--silent', '--deps', f'relates-to:{item_id}',
-              *([] if b.parents.get(item_id) else shared_queue()), *(['--parent', b.parents[item_id][0]] if b.parents.get(item_id) else []),
-              *(f'--labels={label}' for label in issue.get('labels') or [] if label.startswith('topic:')))
+CONFIRMATION = re.compile(r'^## Question\s*\nConfirm ruling (\S+) or revise it\?', re.MULTILINE)  # what `ruling record --unratified` once filed beside the ruling
+
+
+def confirmed_ruling(question: dict) -> str | None:
+    """The ruling an old Confirm-or-revise question is about: its `confirms:<id>` tag, else its text."""
+    tag = str(question.get('external_ref') or '')
+    found = CONFIRMATION.search(str(question.get('description') or ''))
+    return tag.removeprefix('confirms:') if tag.startswith('confirms:') else found.group(1).rstrip('?') if found else None
+
+
+def confirmations(b: Board, left: list[str]) -> list[Step]:
+    """Each stored confirmation question, open or closed, becomes a verdict on its ruling's choice record: an open one leaves the choice awaiting the user
+    (the question closes dropped, the choice record replaces it); a closed one was answered (the ruling stayed in force: confirmed, or it would be
+    superseded) so its choice is ratified, unless it was dropped unanswered. A ruling already closed superseded or rejected keeps nothing to judge."""
+    steps = []
+    for question in b.issues.values():
+        rid = confirmed_ruling(question) if question.get('issue_type') == 'decision' else None
+        ruling = b.issues.get(rid or '')
+        if ruling is None or ruling.get('issue_type') != 'decision':
+            if rid:
+                left.append(Blocks(f'{question["id"]}: a confirmation question of {rid}, which is no ruling here; close it by hand'))
+            continue
+        judged = ruling['status'] == 'in_force' or ruling['status'] == 'closed' and meta(ruling).get('outcome') == 'planned'
+        answered = question['status'] == 'closed' and meta(question).get('outcome') != 'dropped'
+        verdict = RATIFIED if answered else UNRATIFIED
+        if judged and meta(ruling).get(CHOICE) in (None, UNRATIFIED) and meta(ruling).get(CHOICE) != verdict:
+            steps.append((f'{rid}: its confirmation question {question["id"]} {"was answered" if answered else "is still open"}: the choice is {verdict}',
+                          update(rid, '--set-metadata', f'{CHOICE}={verdict}')))
+        if verdict == UNRATIFIED and judged:
+            left.append(f'{rid}: a choice record awaiting your verdict: agents board ratify {rid} yes|no')
+        if question['status'] != 'closed':
+            steps.append((f'{question["id"]}: the confirmation question of {rid} closes dropped, the choice record replaces it',
+                          Seq(lambda q=question['id']: write('close', q, '--force', '--reason', 'dropped: the choice record of its ruling replaces this question'),
+                              update(question['id'], '--set-metadata', 'outcome=dropped'))))
+    return steps
 
 
 def authors(b: Board, left: list[str]) -> list[Step]:
@@ -776,7 +802,7 @@ def retired_metadata(b: Board, left: list[str]) -> list[Step]:
     return steps
 
 
-PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, authors, dates, partial_supersedes, revision_rules, revisions, legacy_settles, outcomes, links, ratifications, human_gates, rulings)  # kinds first: an item is a task in a change request
+PHASES = (kinds, retired_metadata, statuses, epics, deferrals, files, holds, authors, dates, partial_supersedes, revision_rules, revisions, legacy_settles, outcomes, confirmations, links, ratifications, human_gates, rulings)  # kinds first: an item is a task in a change request
 
 
 def check_status_custom() -> None:

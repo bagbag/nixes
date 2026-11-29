@@ -64,8 +64,10 @@ milestones, recorded rulings and deferrals. The board model is
 
 - At decision time, write the record with `agents board ruling record <id> <file>`:
   it replaces the packet and sets status `decided`; an autopilot ruling or a
-  standing two-way default uses `--unratified`, which releases it and files a
-  related Confirm-or-revise question. Like `ruling release`, it is refused while
+  two-way choice (a choice record: the option taken, the one not taken, why,
+  how to reverse it) uses `--unratified`, which brings it into force at once
+  as a choice awaiting the user's `agents board ratify`; link it to the change
+  request it shaped (`agents board link <choice> <cr> --type relates-to`). Like `ruling release`, it is refused while
   the ruling waits on an open record not in force or a live record replaces it:
   answer that premise first (the round engine leaves such an away answer an
   open question waiting on the premise, its proposed answer on the item, and
@@ -78,7 +80,7 @@ milestones, recorded rulings and deferrals. The board model is
   --with <new>` alone for hand repairs. The file holds these `##` sections, which `agents board ruling record`
   checks: `Question`, `Alternatives Considered`, `Decision`, `Rationale` (with
   provenance: user or the ruling session's role, and date) and `Rule owner`;
-  `--unratified` also requires `Reversal`.
+  `--unratified` also requires `Reversal`. The user's verdict on choice records: `agents board ratify <id>[ <id>…] yes|no` (yes ratifies; no files each recorded Reversal as a change request that cites the choice and closes it rejected).
 - Record each ruling you make as "ruling — rejected: <alternative>, fails
   <cleanliness test, principle or correctness property>". For a consequential
   ruling without a question, create and answer one at once.

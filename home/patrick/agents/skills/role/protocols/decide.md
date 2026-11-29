@@ -217,3 +217,15 @@ is in order, bases first
 ([Change-request queue](../../shared/board-coordination.md#change-request-queue)).
 
 Read `$HOME/.agents/skills/role/protocols/accept.md` at entry and follow it.
+
+## Ratify
+
+**Entry:** `ratify` rows in `agents board next` (choice records agents took, in force and
+awaiting the user's verdict), or the user asks to look at what landed.
+
+Read `$HOME/.agents/skills/role/protocols/accept.md` After the fact and follow it: show the
+landed list, give each choice's decision, alternative, reason and reversal, take the user's
+verdict per choice, then `agents board ratify <ids…> yes|no` (a list per verdict). A no
+files a CR from the reversal: plan it like any other.
+
+**Exit:** every listed choice has a verdict, and each no has its CR.

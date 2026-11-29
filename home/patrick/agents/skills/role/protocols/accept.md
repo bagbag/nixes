@@ -62,6 +62,13 @@ report the refusal and follow Rebase.
 **Exit:** the CR is landed, returned or rejected, or the milestone is closed or has new
 members.
 
+## After the fact
+
+Landing is information; the user's verdict is on choices (`agents board ratify`).
+- `agents board landed` lists what landed since the user's last look, with its items' outcomes; `--seen` moves their marker once they have looked. `agents board cr diff <cr>` shows a landed CR's range.
+- A choice the user disagrees with: `agents board ratify <choice> no` files its recorded Reversal as a CR citing it and closes the choice rejected; `agents board ratify <choice>… yes` ratifies the rest. Read each choice's decision, the alternative not taken, its reason and its reversal to the user before the verdict. Autopilot never ratifies.
+- A landed change the user wants to edit: `agents board review open <cr>` opens its range in its own worktree; their edits become a follow-up CR with `agents board cr edits <cr> --tip <landing> --commit -m "<msg>"`.
+
 ## User review
 
 The user reviews a CR in its own worktree on its own branch.
