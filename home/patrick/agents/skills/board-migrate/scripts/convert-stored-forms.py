@@ -749,7 +749,7 @@ def rulings(b: Board, left: list[str]) -> list[Step]:
     return steps
 
 
-RETIRED_METADATA = {'no_code': 'no_commit', 'triaged_tip': None, 'triaged_base_tip': None}  # keys the board once wrote: their new name, or none
+RETIRED_METADATA = {'no_code': 'no_commit', 'triaged_tip': None, 'triaged_base_tip': None, 'forced_hold_by': None, 'forced_hold': None}  # keys the board once wrote: their new name, or none
 
 
 def retired_metadata(b: Board, left: list[str]) -> list[Step]:

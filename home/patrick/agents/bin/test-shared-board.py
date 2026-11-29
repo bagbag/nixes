@@ -723,7 +723,7 @@ def t_queues() -> None:
     rows = items('a')
     check('queue:anna' in rows[epic].get('labels', []), 'queues: a top-level item takes its creator')
     check(not any(label.startswith('queue:') for label in rows[child].get('labels', [])), 'queues: a child carries no label of its own')
-    _, out, _, _ = run('a', 'queue')
+    _, out, _, _ = run('a', 'health', '--items', 'ready')
     check(child in out and ben not in out, "default list: mine only", out)
     _, out, _, _ = run('a', 'health', '--items', 'ready')
     check(child in out and ben not in out and 'other queues: ben ' in out, 'health: other queues as counts', out)
@@ -743,9 +743,13 @@ def t_queues() -> None:
     check(rc == 1 and "ben's queue" in err and f'board route anna {ben}' in err, 'claim by id on another queue: refused, says how to move', err)
     rc, _, err, _ = run('a', 'bd', 'update', ben, '--claim', role='agent')
     check(rc != 0 and 'board claim' in err, 'bd update --claim is refused read-only, naming board claim', err)
-    rc, out, _, _ = run('a', 'claim', role='agent')
-    check(rc == 0 and ben not in out and 'claimed' in out, 'bare claim: mine only', out)
-    run('a', 'unclaim', re.search(r'claimed (\S+)', out)[1], '--resume', 'claim it again', role='agent') if rc == 0 else None  # a CR claim prints its worktree first
+    rc, out, _, _ = run('a', 'next', '--json', role='agent')
+    rows = [row for row in json.loads(out)['rows'] if row['step'] in ('plan', 'implement', 'review', 'refresh')] if rc == 0 else []
+    check(rc == 0 and ben not in out and rows, 'next: mine only', out)
+    if rows:
+        rc, out, _, _ = run('a', 'claim', rows[0]['id'], role='agent')
+        check(rc == 0 and 'claimed' in out, 'claim by id: a row of next', out)
+        run('a', 'unclaim', rows[0]['id'], '--resume', 'claim it again', role='agent') if rc == 0 else None  # a CR claim prints its worktree first
     # A blocker in another queue, always listed.
     blocked = create('a', 'anna waits')
     run('a', 'wait', blocked, '--on', ben, '--for', 'test setup')
@@ -758,7 +762,7 @@ def t_queues() -> None:
     settle('a', 'b')
     _, out, _, _ = run('b', 'health')
     check('unrouted' in out and mixed in out and 'queues anna,ben' in out, 'parents in different queues: unrouted and listed', out)
-    _, out, _, _ = run('a', 'queue')
+    _, out, _, _ = run('a', 'health', '--items', 'ready')
     check(mixed not in out.split('unrouted')[0], 'parents in different queues: nobody claims it by default', out)
     rc, out, err, _ = run('a', 'route', 'anna', mixed, ben)
     rows = items('a')
@@ -773,9 +777,9 @@ def t_queues() -> None:
     rc, _, err, _ = raw('a', 'update', epic, '--remove-label', 'queue:anna', '--add-label', 'queue:ben')
     check(rc == 0, 'lead moves an epic', err)
     settle('a', 'b')
-    _, out, _, _ = run('b', 'queue')
+    _, out, _, _ = run('b', 'health', '--items', 'ready')
     check(child in out, 'a moved epic takes its children along', out)
-    _, out, _, _ = run('a', 'queue')
+    _, out, _, _ = run('a', 'health', '--items', 'ready')
     check(child not in out, 'a moved child leaves the old queue', out)
     raw('a', 'update', epic, '--remove-label', 'queue:ben', '--add-label', 'queue:anna')
     settle('a', 'b')
@@ -785,7 +789,7 @@ def t_queues() -> None:
     settle('a', 'b')
     run('a', 'close', closing, '--reason', 'closed to test a closed parent still routes its child', '--force')
     settle('a', 'b')
-    _, out, _, _ = run('a', 'queue')
+    _, out, _, _ = run('a', 'health', '--items', 'ready')
     check(kid in out, "a closed parent's queue still routes its child", out)
     # Moves (parents and queues): a lead reparents, a person's terminal moves queue labels, a lead's worker is refused.
     item = create('a', 'to move')  # an item moves between change requests: the queue rule is about the parent it takes
@@ -806,8 +810,8 @@ def t_queues() -> None:
     git('config', '--unset', 'agents.person', cwd=ROOT / 'a')
     rc, _, err, _ = run('a', 'health')
     check('agents.person' in err, 'person unset: every command says how to set it', err)
-    rc, _, err, _ = run('a', 'claim', role='agent')
-    check(rc == 1 and 'agents.person' in err, 'person unset: a bare claim says how', err)
+    rc, _, err, _ = run('a', 'next', role='agent')
+    check(rc == 1 and 'agents.person' in err, 'person unset: next says how', err)
     git('config', 'agents.person', 'anna', cwd=ROOT / 'a')
 
 
@@ -885,7 +889,7 @@ def t_pull() -> None:
     item = create('a', 'to arrive')
     check(wait_until(lambda: not waits()), 'sent by the wait')
     time.sleep(options.seconds + 0.5)
-    run('b', 'queue', '--queue', 'all')  # the command itself pulled before reading
+    run('b', 'health', '--queue', 'all')  # the command itself pulled before reading
     rc, out, _, _ = run('b', 'show', item)
     check(rc == 0 and 'to arrive' in out, 'pull before command: a read sees the other side after the interval', out)
     # Nothing is pulled while a write waits: the pull would commit it and undo the grouping.
@@ -1251,7 +1255,7 @@ def t_move() -> None:
     check(wait_until(lambda: sync_state('b').get('moved') == fresh), 'a stale clone learns of the move at its next sync', sync_state('b'))
     rc, _, err, _ = run('b', 'create', 'refused after the move', '-t', 'task', '--description-file', '-', '--no-commit', stdin='x')
     check(rc != 0 and f'board join {fresh}' in err, 'a moved board refuses writes, naming the join', err)
-    rc, _, err, _ = run('b', 'claim', role='agent')
+    rc, _, err, _ = run('b', 'claim', item, role='agent')
     check(rc != 0 and 'board join' in err, 'a moved board refuses claims', err)
     rc, out, err, _ = run('b', 'show', item)
     check(rc == 0 and 'moved' in err, 'a moved board still reads, and says it moved', err)

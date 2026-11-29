@@ -19,8 +19,8 @@ Give each step's output as one line when it passes; add detail only for
 findings or stops. A challenge follows [Challenge](#challenge) in place of
 steps 3-7.
 
-1. **Claim.** `agents board claim` for your pull or `agents board claim <id>` for a named
-   CR or task. It prints `author <actor>` or `author unknown`. Review only with fresh context, never as a fork of the
+1. **Claim.** `agents board claim <id>`: a `review` row of `agents board next`, or the CR or task a
+   prompt names. It prints `author <actor>` or `author unknown`. Review only with fresh context, never as a fork of the
    author's session; review your own hand-over only on the user's explicit word (the claim's refusal names how). Review a CR
    in its worktree as the author left it.
    Output: `claimed <id>; author <actor>; independent`, or
@@ -113,7 +113,7 @@ Refresh work: [Change-request queue](../../shared/board-coordination.md#change-r
 its command: the `agents board cr refresh` row of
 [Change requests](../../shared/change-requests.md#change-requests).
 
-1. **Claim.** `agents board claim` (kind `refresh`), or `agents board claim <cr>` for the
+1. **Claim.** `agents board claim <cr>`: a `refresh` row of `agents board next`, or the
    request a prompt names.
    Output: `claimed <cr> (refresh)`.
 2. **Refresh.** `agents board cr refresh <cr>`; resolve a conflict in the worktree and

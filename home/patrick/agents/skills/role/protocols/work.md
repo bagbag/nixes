@@ -18,8 +18,8 @@ items of a CR your session holds (then [Item worker](#item-worker)).
 Give each step's output as one line when it passes; add detail only for
 findings or stops.
 
-1. **Claim.** `agents board claim` for your pull or `agents board claim <cr>` for a named
-   CR ([Change requests](../../shared/change-requests.md#change-requests)).
+1. **Claim.** `agents board claim <cr>`: a row of `agents board next` for your pulls, or the
+   CR a prompt names ([Change requests](../../shared/change-requests.md#change-requests)).
    Work only inside its worktree from here.
    Output: `claimed <cr> (<kind>) at <path>, base <base>`, plus the holds you
    still have.

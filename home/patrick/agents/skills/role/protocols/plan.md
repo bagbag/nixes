@@ -17,14 +17,14 @@ Your session pulls `plan`. Only these sessions plan; others record gaps and rema
 Give each step's output as one line when it passes; add detail only for
 findings or stops.
 
-1. **Position.** Run `agents board queue` and
-   `agents board position`; read your session's checkpoint
+1. **Position.** Run `agents board next` (your steps) and
+   `agents board position` (every live CR, sessions, holds); read your session's checkpoint
    ([Arc state](../../shared/project-memory.md#arc-state)).
-   Judge each `stale holds` line: read its cause (`agents board show <id>`,
+   Judge each `stale` or `gone` row of `next`: read its cause (`agents board show <id>`,
    the last comment) and, for a CR held for work, its worktree state (`show`
    prints it on a `hold:` line; a plan or review hold shows the comment only). Leave the hold, ask its holder, or free or take it:
    a deciding session takes a GONE hold (on a shared board, not one whose holder
-   this machine does not know: the row asks for `--agreed`); an idle live one
+   this machine does not know: its step asks for `--agreed`); an idle live one
    only with the user's `--agreed`.
    Output: ready CRs and items, rulings to plan, each stale hold with your
    judgment (leave, ask, free, take), questions holding work.
@@ -71,8 +71,7 @@ dispatched or claimable; the checkpoint file is current; the report is given.
 Plan a ruling right after its release; give one whose planning creates a new
 item set (`agents board create --graph`) to a `plan` worker ([Cut work](#cut-work)).
 
-1. Claim it: `agents board claim` when pulling `plan`,
-   `agents board claim <id>` otherwise. Read the record and its
+1. Claim it: `agents board claim <id>` (a `plan` row of `agents board next`). Read the record and its
    rule owner section. A ruling settles only its stated choice; linked reports
    are evidence and hints are planning input; a supersession is an authorized
    revision. Act on each `fix:` line the claim prints, or state why it does
@@ -211,11 +210,11 @@ Establish the outcome's contribution to its milestone:
 ## Dispatch
 
 - Repairs name the work they unblock; return there at closure.
-- Keep a worker on every CR `agents board queue` lists for your pulls, up to the session's worker cap
-  (`agents board position`: `workers <active>/<cap>`).
+- Fill the idle workers `agents board next` names in its dispatch row, up to the session's worker target
+  (`workers <running> of <target> running`; a target steers, nothing refuses).
   When a worker ends, finish the bookkeeping the next dispatch depends on (its
   hand-over, the board state a new worker relies on), integrate its result
-  under [Integrate](#integrate), then refill before other bookkeeping.
+  under [Integrate](#integrate), then read `next` again.
 - Brief a worker on each no-commit task you claim. A step only the user can
   take is a human gate (`agents board gate create --blocks <item> --reason
   "<why>"`), shown in the user's view.

@@ -333,7 +333,7 @@ step goes in a change set and runs on the user's confirmation.
 5. **Reconcile.** Wrap each design still waiting for the user's accept in a
    CR under its topic: the design its child, its text in the topic document
    on the CR's branch for ordinary review. `agents board check --limit 0` clean but for user-accepted
-   deviations; one `agents board claim` of a CR works end to end. Defer each open
+   deviations; one `agents board claim <cr>` works end to end. Defer each open
    backlog work item; a plan pass groups the rest into CRs as they become due.
    Tell the user pulls may start.
    Output: check result.

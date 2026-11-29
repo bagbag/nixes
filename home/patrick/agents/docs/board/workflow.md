@@ -1,0 +1,36 @@
+# The board runs the workflow
+
+Owner of the rule: `agents board next` answers "what can I do now" from the board's state, the caller's authority and pulls, and the claim order; the model picks any row. Readiness and authority stay enforced by the verbs, so a row the model skips costs nothing and one it picks is checked again. Rulings: nixes-5saej (the draft), k7joi (no bare claim, no `queue`), s4qpr (position and console keep their overviews), roni2, ejx24, gm3hd, rh1p5, 2eg7i, i6ii8 (`board show <id>`). Code: `bin/board` (`MOVES`, `STEPS`, `next_data`, `claimable`). The feature CRs (nixes-5smx7, 8b15o, cop95, e7j9g) add a section here and a `MOVES` row plus a `STEPS` entry each.
+
+## Sources
+
+- **Who may:** `MOVES` holds every verb's authority, status-less verbs included (same-state rows `review open`, `cr edits`, `cr refresh`, `cr prune`, `wait`; creation rows `create`, from none). A verb enforces its row through `move(write=False)` (`row_refusal`) and keeps its own refusal text; `next` and the printed-command test read the same rows.
+- **Which kind:** `Board.kind` owns the kind of a record (plan, implement, review, refresh, accept, question, milestone).
+- **What follows:** `STEPS`, one entry per step kind: the usual move, its alternatives with a cost word (`COST_WORDS`: stays queued, leaves the queue, one-way, hands the hold back, changes no state) and what follows. An element starting `agents board` is a command; any other is a protocol step. `role/SKILL.md`'s claimed-item table stays the owner of step word to protocol file; the board prints no skill paths.
+
+## Ranking
+
+One list in claim order (`claim_order`): P0 first, then the caller's own held work (unless it waits), then ready work, the user's steps, stale holds, the dispatch row, then waits. Each row has a step word and a reason: priority and what raises it, milestone, a change request's exceptions (check not current, problems). Each appearing step prints once under the list with its alternatives and continuation. Claim-order tiers: P0, planning, milestone work, reviewing and accepting, the rest; within a tier priority, unlock score, kind (plan, review, refresh, accept, question, implement, milestone), age. Rows in `--json` carry the same fields and the steps in the views' step shape.
+
+## Who sees what
+
+- Pulls filter plan, implement, review/refresh rows and the dispatch row; the role's own steps come by role and authority: question, accept, milestone; for a lead, solo or the user's terminal also `decided` (release), `gate` (bring to the user), `due` (undefer), `stale` (assess another session's idle hold, `gone` for one whose session ended).
+- Autopilot sees the user's steps (accept, milestone, release, gate) as waits.
+- A worker sees its held rows only: no dispatch, no plan rows (nixes-sm4es).
+- A session's own hand-over is no review row for it; a row whose claim by id would refuse (queue, work item, readiness, `MOVES`) is not listed.
+
+## Readiness
+
+One rule per record in `claimable`: unblocked, and for an in-force ruling no live change request it changes is held by another session (`held_waiting_crs`; the hold of the caller's own session does not count). The ruling then shows as a wait whose free step is a comment on that change request (comments hold nothing up). `next`, `position`'s ready counts (`ready_work`) and a claim by id read it alike.
+
+## Worker target
+
+`activate --workers` (else 3, lowered by Codex's thread limits) is a target, not a cap. With fewer workers running than the target and suitable work (implement, review within the pulls) the dispatch row names the idle count and the ids; at or above it a fact line replaces the ids; without live hooks the count is `unknown`. Writes (`claim`, `handover`, `return`, `wait`, `mine`) end with the dispatch line while it applies. Nothing refuses a claim or take for the target.
+
+## Surfaces
+
+- `next` (text, `--json`; `--limit` and `--offset` page it): the caller's moves.
+- `position`: who does what: sessions, held items, every live change request once (holder, stage, check, base, exceptions), questions holding work, ready milestones; ready counts from `ready_work`.
+- `show <cr>`: the check line `check <state> on <tip>, base <base>`; `mine`: the held slice, its stopped-worker line from `STEPS['held']`; `health` points at `position`.
+- Writes print one continuation line (`next: ...` from `STEPS`) and the dispatch line; refusals keep `BoardError.next`.
+- `watch`: blocks until `next` has a ready, user-step or dispatch row it did not have when it started, prints those rows (exit 0); exit 3 at `--timeout`, 1 for an unregistered session. Rows present at the start never wake it.

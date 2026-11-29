@@ -33,7 +33,7 @@ Protocol files:
 - review: `$HOME/.agents/skills/role/protocols/review.md`
 - unattended: `$HOME/.agents/skills/role/protocols/unattended.md`
 
-Pulls: **plan**, **implement**, **review**; `agents board claim` takes
+Pulls: **plan**, **implement**, **review**; `agents board next` lists
 each pull's work, and board-core [Routing](../shared/board-core.md#routing)
 (`$HOME/.agents/skills/shared/board-core.md`) keeps the rules a claim does not
 enforce.
@@ -88,15 +88,14 @@ Give each step's output as one line.
 6. **Continue** the current task under the loaded protocols; with none,
    report and wait. Run the claim loop only when the user asks for it (in
    words, or a loop command such as `/goal`). With
-   pulls, loop: dispatch the CRs `agents board queue` lists for your
-   pulls, in its order, to workers in parallel under the plan protocol's
+   pulls, loop: read `agents board next` (readiness, authority and the rank are the board's; the pick
+   is your judgment: any row, the top one is advice) and dispatch its work to workers in parallel under the plan protocol's
    [Dispatch](protocols/plan.md#dispatch), each running
-   its protocol from the table above through its Exit, and refill as it says.
-   Without workers in the runtime, `agents board claim` one CR, run its protocol through its Exit,
-   skipping its Claim step, and claim again. Take readiness from the queue:
-   claim what it lists rather than judging it yourself. When `agents board claim` finds nothing and no
+   its protocol from the table above through its Exit; read `next` again as workers end.
+   Without workers in the runtime, `agents board claim <id>` one row, run its protocol through its Exit,
+   skipping its Claim step, and read `next` again. When `next` lists no step for you and no
    worker runs, report the session's results and stop; when the user asked you to keep watching, run
-   `agents board watch` in the background instead (exit 0 names a candidate: claim again; a claim that fails twice on the same
+   `agents board watch` in the background instead (exit 0 prints the rows that appeared since it started: read `next`; a claim that fails twice on the same
    id is a blocker to report, not to wait out).
    Output per CR or item: `<id> → <protocol>: <exit result>`.
 

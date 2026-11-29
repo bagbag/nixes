@@ -47,8 +47,8 @@ shared board, the user an unshared one (`bd dolt push`/`pull`).
   own, so the holder's session and its workers close its items (`agents board
   close <item> --reason "<what>"`); nothing is assigned to the user (a user
   step is a human gate, [Dependencies](#dependencies)).
-- Claim with `agents board claim` (the next CR, task or question routed to your
-  session under [Routing](#routing)) or `agents board claim <ids>` (named).
+- Pick from `agents board next` (your steps in claim order, authority and pulls applied,
+  docs/board/workflow.md) and claim by id: `agents board claim <ids>`.
   Claiming a named record held within your own session takes it over.
 - Finish, hand over or unclaim each hold you still have. Hand back unfinished
   work with `agents board unclaim <id> --resume "<next action>"`; work that
@@ -59,8 +59,7 @@ shared board, the user an unshared one (`bd dolt push`/`pull`).
   it; `--agreed "<the user's words>"` when it only looks live). For your own
   workers' holds marked stopped in `agents board mine`: continue the worker,
   hand the item over or free it.
-- At your worker cap, hand over or unclaim partial work before
-  `agents board claim <id> --force "<reason>"`.
+- Your holds lead `next`'s rows: finish, hand over or unclaim them before starting more (nothing refuses).
 - A CR that leaves its holder unfinished (unclaimed, returned, freed from a
   gone holder) keeps its worktree, branch and uncommitted edits; its next
   claimer reuses the worktree as it stands. Git states stopping a CR:
@@ -82,7 +81,7 @@ CR; a challenge is a question, its review the no-commit task it waits on ([Chall
 
 ### Routing
 
-A bare `agents board claim` takes the unheld, ready CRs, tasks and questions
+`agents board next` lists the unheld, ready CRs, tasks and questions
 routed to the session's role or pulls (`agents board position` counts them). A
 claim by id checks no pull; follow these rules yourself:
 

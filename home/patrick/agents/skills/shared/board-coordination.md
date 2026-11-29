@@ -29,11 +29,10 @@ milestones, recorded rulings and deferrals. The board model is
   `<release> scope` milestone, and the first checks wait on it.
 - A member change request brings its items; file work that ships later under
   another milestone.
-- Membership orders work and never cuts it. `agents board claim` order: P0 items,
-  then planning (in-force rulings, a `plan_first` CR, no-commit tasks), then milestone work, then reviewing
-  (CR reviews and refresh work) and accepting, then the rest. Within
-  each, priority, then kind (plan, review, refresh, accept, question,
-  implement). A record counts
+- Membership orders work and never cuts it. The claim order (`agents board next` ranks by it and
+  gives each row's reason; docs/board/workflow.md Ranking): P0 items,
+  then planning, then milestone work, then reviewing and accepting, then the rest; within a tier
+  priority, unlock score, then kind. A record counts
   at the highest priority of the open work waiting on it; a CR counts with its
   open items, and is milestone work when it or one of its parts is.
 - Place each new item: a member when the goal owner's criterion covers it.
@@ -45,7 +44,7 @@ milestones, recorded rulings and deferrals. The board model is
 ### Change-request queue
 
 - **Accept queue:** `passed` CRs of `look` `before`: parents before the CRs stacked
-  on them, then the `agents board claim` order without kind
+  on them, then the claim order without kind
   ([Milestones](#milestones)), then age (stacks:
   [Change requests](../shared/change-requests.md#change-requests)).
 - **Unlock rank:** Within a tier and effective priority, take the larger
@@ -53,7 +52,7 @@ milestones, recorded rulings and deferrals. The board model is
   Count one credit per work unit that can become dependency-ready. Divide
   it among its ready blockers when several contribute. Count solo and
   shared unlocks separately. A landing delivers its CR and its work items.
-- **Check state** (`agents board queue`, `agents board health`, console): every live CR's
+- **Check state** (`agents board position`, `agents board show <cr>`, `agents board health`, console): every live CR's
   check against the current refs.
 - **Refresh work:** the first CR of the accept queue that lands, waits on no other CR and whose check is not
   `current` is claimable by `review` pulls as
