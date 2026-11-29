@@ -200,8 +200,8 @@ def plural(n: int, word: str) -> str:
 
 
 def markdown_section(text: str, name: str) -> str | None:
-    """The body of the `## <name>` section (up to the next `## ` heading), or None when the text has none."""
-    match = re.search(rf'^##[ \t]+{re.escape(name)}[ \t]*$(.*?)(?=^## |\Z)', text, re.M | re.S)
+    """The body of the `## <name>` section (up to the next `##` heading), or None when the text has none."""
+    match = re.search(rf'^##[ \t]+{re.escape(name)}[ \t]*$(.*?)(?=^##[ \t]|\Z)', text, re.M | re.S)
     return match.group(1) if match else None
 
 

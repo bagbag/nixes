@@ -13,7 +13,7 @@ from . import schema, words
 from .boards import statuses
 from .engine import Context, PROTOCOLS, Protocol, Step, fail
 from .told import first_time, report_hint
-from .record import refresh_board
+from .record import refresh_board, releasable
 from .release_files import release_files_enter
 from .away import away_guard
 from .release_set import (
@@ -306,7 +306,7 @@ def release_closed_text(ctx: Context) -> str:
     board = words.board_line(ctx.board_read.counts if ctx.board_read else None, ctx.board is not None)
     if r['stopped']:
         return words.release_closed_stopped(r['id'], r['stopped']['reason'], r['stopped']['ids'], board, ctx.board is not None)
-    return words.release_closed(r, board) if ctx.board else words.release_files_closed(r)
+    return words.release_closed(r, board, releasable(ctx)) if ctx.board else words.release_files_closed(r)
 
 
 ID_WORD = re.compile(r'^[A-Za-z][\w]*-[\w.]+$')

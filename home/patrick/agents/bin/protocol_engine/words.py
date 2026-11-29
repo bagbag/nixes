@@ -1042,7 +1042,7 @@ def release_closed_stopped(round_id: str, reason: str, ids: list[str], board: st
         'with step-back).', board])
 
 
-def release_closed(r: dict, board: str) -> str:
+def release_closed(r: dict, board: str, bare: int = 0) -> str:
     dropped = [rec for rec in r['set'] if rec['state'] == 'dropped']
     outcome = r.get('outcome') or {'closed': [], 'open': [], 'by': {}, 'superseded': []}
     return '\n'.join([
@@ -1054,6 +1054,7 @@ def release_closed(r: dict, board: str) -> str:
         *(f"- dropped {rec['id']} ({rec['reason']}): it stays decided and held for a round" for rec in dropped),
         *(f"- own ruling ({x['record']}): {x['ruling']}" for x in r['rulings'] or []),
         board,
+        *([closed_next(bare)] if bare else []),
         'Next (decide.md Release 7): run `protocol next`.'
         + (f" Dropped records go to a round: {', '.join(rec['id'] for rec in dropped)}." if dropped else '') + ' Wait for the user.',
     ])

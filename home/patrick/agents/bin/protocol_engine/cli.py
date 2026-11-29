@@ -350,10 +350,6 @@ READS = {'show': run_show, 'pending': lambda ctx, args: json.dumps(pending_view(
 
 # Verbs that take a report on stdin and need no open round.
 
-def run_next(ctx: Context, args, report: dict) -> str:
-    return set_proposal(ctx, report)
-
-
 def run_start(ctx: Context, args, report: dict) -> str:
     start(ctx, args.name, report, 'discussion' if args.discussion else 'board', args.no_board, args.ids, args.topic, args.proposal, args.subject)
     prune(ctx.store)
@@ -382,16 +378,6 @@ def run_pass(ctx: Context, args, report: dict) -> str:
     return show_reply(ctx, note=None)
 
 
-def run_dropped(ctx: Context, args, report: dict) -> str:  # a late drop may follow the round's close
-    drop_report(ctx, report)
-    return ''
-
-
-def run_nudged(ctx: Context, args, report: dict) -> str:  # also with no round open: the press said so, and that use counts too
-    nudge_report(ctx, report)
-    return ''
-
-
 def run_scope(ctx: Context, args, report: dict) -> str:  # no round open: nothing to name
     if ctx.round and ctx.round.get('protocol') == 'release':
         from .release_checks import start_scope as release_start_scope
@@ -401,7 +387,13 @@ def run_scope(ctx: Context, args, report: dict) -> str:  # no round open: nothin
     return json.dumps(result, ensure_ascii=False)
 
 
-REPORTS = {'next': run_next, 'start': run_start, 'pass': run_pass, 'dropped': run_dropped, 'nudged': run_nudged, 'scope': run_scope}
+REPORTS = {
+    'next': lambda ctx, args, report: set_proposal(ctx, report),
+    'start': run_start, 'pass': run_pass,
+    'dropped': lambda ctx, args, report: drop_report(ctx, report) or '',  # a late drop may follow the round's close
+    # also with no round open: the press said so, and that use counts too
+    'nudged': lambda ctx, args, report: nudge_report(ctx, report) or '',
+    'scope': run_scope}
 
 
 # Verbs that take a report on stdin in an open round (`r`).

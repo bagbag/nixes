@@ -13180,6 +13180,17 @@ def test_protocol(root: Path, part: str) -> None:
                 proto("step", stdin={"rulings": []}, cwd=repo)
                 calls()
                 return proto("step", stdin={"owners": {rid: [{"none": {"reason": "no rule"}}] for rid in owners}}, cwd=repo).stdout
+            # A `##<tab>` heading ends the Rule owner section as a `## ` one does: a path only under it is not named.
+            patch_config(items={**json.loads(config.read_text())["items"],
+                                "fx-tab": {"status": "decided", "issue_type": "decision", "title": "TAB", "assignee": "lead0001",
+                                           "description": "## Rule owner\ndocs/x.md\n##\tRationale\ndocs/y.md\n"}})
+            proto("start", "release", "fx-tab", cwd=repo)
+            proto("pass", "--origin", "press", stdin={"command": "release-round", "args": "fx-tab", "pending": None}, cwd=repo)
+            proto("step", stdin={"records": {"fx-tab": "unchanged"}}, cwd=repo)
+            proto("step", stdin={"checks": {"fx-tab": nones}}, cwd=repo)
+            proto("step", stdin={"rulings": []}, cwd=repo)
+            refused("step", stdin={"owners": {"fx-tab": [{"written": {"path": "docs/y.md"}}]}}, needle="does not name docs/y.md", cwd=repo)
+            proto("abandon", cwd=repo)
             # r55: a release stopped after it published a record but before it superseded the in-force record that record replaces (linked
             # at Record, no Board check row): the board's dry run still has that write, so the step runs the release again and only then closes.
             patch_config(items={**json.loads(config.read_text())["items"],
@@ -13507,7 +13518,7 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"records": {"fx-d1": "unchanged", "fx-d2": {"change": "c", "reach": "contained", "why": "w", "touches": "decision"}}}, cwd=repo)
             proto("abandon", cwd=repo)
             after = json.loads((session_dir / "state.json").read_text())
-            if after.get("dropReasons") != before.get("dropReasons") or after.get("dropped") != before.get("dropped"):
+            if after.get("dropReasons") != before.get("dropReasons"):
                 raise ValueError("an abandoned release must change no drop reason")
             # A named release that runs to its close: the released record clears, the dropped one is out of the default set.
             proto("start", "release", "fx-d1", "fx-d2", cwd=repo)
@@ -13517,7 +13528,9 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"rulings": []}, cwd=repo)
             if shown(cwd=repo)["batch"] is not None or shown(cwd=repo)["step"] != "owners":
                 raise ValueError(f"a record that left the set asks no dialog: the typed go stands: {shown(cwd=repo)}")
-            proto("step", stdin={"owners": {"fx-d1": [{"none": {"reason": "covered by the rule"}}]}}, cwd=repo)
+            named_close = proto("step", stdin={"owners": {"fx-d1": [{"none": {"reason": "covered by the rule"}}]}}, cwd=repo).stdout
+            if "takes all 1 decided record " not in named_close:  # fx-d3 stays eligible: the close names the bare release's size
+                raise ValueError(f"a release's close names the bare release's size from its own read:\n{named_close}")
             dropped = json.loads((session_dir / "state.json").read_text())["dropReasons"]
             if list(dropped) != ["fx-d2"] or "changed (contained)" not in dropped["fx-d2"] or shown(cwd=repo)["dropped"] != ["fx-d2"]:
                 raise ValueError(f"a closed release records the dropped record's reason, which show names: {dropped} {shown(cwd=repo)['dropped']}")

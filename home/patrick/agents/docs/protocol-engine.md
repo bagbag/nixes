@@ -603,7 +603,7 @@ until a round records them again), and `next` (no run open: the stored proposal'
 `rounds` (each `title`, `summary`, `estimate`, `why`, `fresh`, `ids` and `idTitles`), present once a proposal is stored and empty when it proposes only a compaction; null when none).
 The engine stores no board counts and no release count: the board owns them, and the console joins `board console`'s held
 decided records with `dropped`. A round's and a release's close print the Board line and the size of a bare release from
-their own fresh read, in that call's output only.
+their own fresh read, in that call's output only; `show` prints no Board line.
 `start` with a release open refuses and says that for a question to the
 user, `protocol abandon` releases nothing and `start release` takes the same
 records again.

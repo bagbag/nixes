@@ -19,7 +19,7 @@ def fresh_check(ctx: Context) -> None:
                           'converged': False, 'challenged': False, 'confirming': False, 'focusIds': focus_ids, 'askNow': False, 'paused': False}
     for q in questions(ctx, 'ready'):
         q['status'] = 'draft'
-    start_base(ctx)
+    queue_step_back(ctx, confirming=False)
 
 
 def queue_rescope(ctx: Context, ids: list[str]) -> None:
@@ -55,11 +55,6 @@ def queue_step_back(ctx: Context, **check_fields) -> None:
     """Sets the check's fields and queues its next step-back, on the focused questions still in the round."""
     ctx.round['check'].update(check_fields)
     ctx.set_pending('step-back', with_goal(ctx, rescope_ids(ctx)))
-
-
-def start_base(ctx: Context) -> None:
-    """Queue a full or focused step-back pass, then a fresh-turn confirmation."""
-    queue_step_back(ctx, confirming=False)
 
 
 def check_enter(ctx: Context) -> str | None:
