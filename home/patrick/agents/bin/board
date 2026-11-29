@@ -639,7 +639,7 @@ MOVES = (
     Move('ruling record --unratified', 'decision', ('open', 'decided', 'in_force'), 'in_force', 'you', '=', ('holder',), ('settled-premises',)),
     Move('ruling release', 'decision', ('decided',), 'in_force', '*', '-', ('attended', 'user'), ('settled-premises',)),
     Move('ratify yes', 'decision', ('in_force', 'closed'), '=', '*', '=', ('attended', 'user'), ('unratified', 'release-done')),  # a choice record awaiting the user's verdict; closed: planned already
-    Move('ratify no', 'decision', ('in_force',), 'closed', '*', '-', ('attended', 'user'), ('unratified', 'reversal', 'release-done', 'reason'), ('rejected',)),
+    Move('ratify no', 'decision', ('in_force', 'closed'), 'closed', '*', '-', ('attended', 'user'), ('unratified', 'reversal', 'release-done', 'reason'), ('rejected',)),
     Move('ruling supersede', 'decision', ('in_force',), '=', 'you', '=', ('holder',)),  # the replacement names what it replaces now (its sets)
     Move('supersede', 'decision', ('open', 'decided', 'in_force', 'closed'), 'closed', '*', '-', ('deciding', 'user'), (), ('superseded',)),
     Move('close', 'decision', ('open', 'decided'), 'closed', '*', '-', DECIDING_CLOSE, ('reason',), ('dropped', 'superseded')),  # superseded: another ruling answered it
@@ -879,7 +879,8 @@ def field_values(board: 'Board', ids: list[str], pairs: list[tuple[str, str]], c
             texts[LONG_FIELD_FLAGS[flag]] = read_text_arg(value) if flag in FILE_FLAGS else value
     for item_id in ids if texts else ():
         if set(texts) & {'description', 'design'} and meta(board.by_id[item_id]).get(CHOICE):
-            raise refuse('content.choice', f'{item_id}: a choice record\'s text is written only by agents board ruling record {item_id} <file> --unratified, which makes it a choice to judge again')
+            raise refuse('content.choice', f'{item_id}: a choice record\'s text is written only by agents board ruling record {item_id} <file>: '
+                                           'with --unratified it is a choice to judge again; without, an ordinary ruling the user\'s release judges')
         if refusal := size_refusal(board.by_id[item_id], texts):
             raise refuse('content.size', refusal)
 
@@ -1018,7 +1019,7 @@ def move(issue: dict, command: str, *, to: str | None = None, actor: str | None 
             raise error
         return subprocess.CompletedProcess(['move', command, issue['id']], 1, '', str(error))  # a caller that reads the result sees every refusal as a failed write
 
-    if not refusal and row.to == 'closed' and not force and board is not None:
+    if not refusal and row.to == 'closed' and issue['status'] != 'closed' and not force and board is not None:
         # bd's close rule, held by the board too (status.row) so a check-only call and a staged plan see it: a blocker or child not closed (one in
         # force included) outside the call refuses the close. bd stays the backstop; a forced close passes both.
         held_up = [b for b in board.open_blockers(issue['id']) if b not in together] + \
@@ -1059,6 +1060,10 @@ def move(issue: dict, command: str, *, to: str | None = None, actor: str | None 
             undo = [arg for key in (fields or {}) for arg in (('--set-metadata', f'{key}={meta(issue)[key]}') if key in meta(issue) else ('--unset-metadata', key))]
             bd('update', issue['id'], '--assignee', original, '--if-assignee', closer, '--if-status', issue['status'], *undo, '--json', transaction=True)
         holder_after = closer
+    elif target == 'closed' and issue['status'] == 'closed':
+        # Closed already (ratify no on a planned choice): bd keeps the first close's reason and time on a second close, so only the outcome is
+        # written, by compare-and-set; the caller records the reason as a comment.
+        result = bd('update', issue['id'], '--if-assignee', current, '--if-status', 'closed', *meta_args, '--json', transaction=True)
     elif target == 'closed':
         if len(reason or '') < CLOSE_REASON_MIN:
             return refused(bad_input(f"{issue['id']}: {command} refused: bd wants a close reason of {CLOSE_REASON_MIN} or more characters describing what was done ({len(reason or '')} given)"))
@@ -3492,7 +3497,6 @@ CHECK_CLASSES = {  # class -> board-core anchor
     'cr-branch': 'change-requests',
     'cr-landing': 'change-requests',
     'cr-git-state': 'actors-and-holds',
-    'confirmation-question': 'questions-and-rulings',
 }
 CHECK_DOCS = {'change-requests': 'change-requests.md', 'deferrals-and-environment-facts': 'board-coordination.md'}  # anchors that live outside board-core.md
 
@@ -3648,16 +3652,6 @@ def write_order(board: Board, ids: list[str], fields: dict) -> list[str]:
     return order
 
 
-CONFIRMATION = re.compile(r'^## Question\s*\nConfirm ruling (\S+) or revise it\?', re.MULTILINE)  # the old Confirm-or-revise question's text
-
-
-def confirmed_ruling(question: dict) -> str | None:
-    """The ruling an old Confirm-or-revise question is about (its `confirms:<id>` tag, else its text); the one reader `check` and board-migrate share."""
-    tag = str(question.get('external_ref') or '')
-    found = CONFIRMATION.search(str(question.get('description') or ''))
-    return tag.removeprefix('confirms:') if tag.startswith('confirms:') else found.group(1) if found else None
-
-
 def deviations(board: Board, root: str | None, dropped: set[str] | None = None) -> list[tuple[str, str, str]]:
     """(id, class, detail) for every convention deviation of a live (not closed) item in scope; the wait classes are `wait_problems`', one row
     per relation (a cycle: one row). `dropped`: the waited-on records closed dropped (dropped_blockers), which a status snapshot lacks."""
@@ -3686,8 +3680,6 @@ def deviations(board: Board, root: str | None, dropped: set[str] | None = None) 
                 and not board.waits_on_decision(item_id):
             found.append((item_id, 'no-cr', f'work item outside any change request: agents board move {item_id} --to <change request>, '
                                             f'or --no-commit for work that commits nothing to this repository'))
-        if kind == 'decision' and (confirmed := confirmed_ruling(issue)):  # what `ruling record --unratified` once filed: board-migrate makes the ruling a choice record
-            found.append((item_id, 'confirmation-question', f"a question to confirm {confirmed}: its ruling is judged by agents board ratify; follow /board-migrate"))
         for key in sorted(set(meta(issue)) - BOARD_METADATA - {'checkpoint'}):
             found.append((item_id, 'unknown-metadata', f'metadata {key}: {metadata_fix(issue, key)}'))
         for dep in issue.get('dependencies') or []:
@@ -8526,11 +8518,24 @@ def reversal_cr(board: Board, choice: dict) -> str:
                        metadata={PLAN_FIRST: f"reversal of the rejected choice {choice['id']}"}, deps=[('relates-to', choice['id'])])
 
 
+def rejection(made: str) -> str:
+    return f'rejected by the user; its reversal is filed as {made}'
+
+
+def record_rejection(choice: dict, made: str) -> None:
+    """The reason of a no, as a comment where the close does not carry it: a stop between the close and its reason, or a choice closed planned
+    already (bd keeps the first close's reason)."""
+    why = rejection(made)
+    if choice.get('close_reason') != why and why not in [c.get('text') for c in next(iter(bd_show([choice['id']])), {}).get('comments') or []]:
+        comment(choice['id'], why, session_text=False)
+
+
 def ratify(board: Board, args) -> int:
     """`ratify <id>... yes|no` (model.md Choice records): the user's verdict on choice records. Every id still to judge is checked before the first
     write, and every id (done ones too) for the verdict's authority; one already at the verdict is left as it is, so a list stopped midway is finished by the same call. yes sets the choice ratified; no
-    files its recorded reversal as a change request (found again by its tag) and closes the choice rejected, citing it; a stop between the status
-    write and the close is finished by the rerun, which comments the reason."""
+    files its recorded reversal as a change request (found again by its tag) and closes the choice rejected, citing it (a choice closed planned
+    keeps its close and takes outcome rejected, the reason a comment); a stop between the status write and the reason is finished by the rerun,
+    which comments the reason."""
     ids = list(dict.fromkeys(args.ids))
     if unknown := [one for one in ids if one not in board.by_id]:
         raise bad_input(f"unknown {', '.join(unknown)}")
@@ -8549,16 +8554,17 @@ def ratify(board: Board, args) -> int:
             print(f'{one}: ratified already')
         elif one in done:
             made = reversal_cr(board, board.by_id[one])
-            why = f'rejected by the user; its reversal is filed as {made}'
-            if not board.by_id[one].get('close_reason') and why not in [c.get('text') for c in next(iter(bd_show([one])), {}).get('comments') or []]:
-                comment(one, why, session_text=False)  # the stop left the close without its reason: the comment records it
+            record_rejection(board.by_id[one], made)  # a stop before the reason was recorded
             print(f'{one}: rejected already; its reversal is filed as {made}')
         elif yes:
             move(records[one], verb, board=board, fields={CHOICE: RATIFIED})
             print(f'{one}: ratified')
         else:
             made = reversal_cr(board, records[one])
-            move(records[one], verb, board=board, reason=f'rejected by the user; its reversal is filed as {made}')
+            closed = records[one]['status'] == 'closed'
+            move(records[one], verb, board=board, reason=rejection(made))
+            if closed:
+                record_rejection(records[one], made)
             print(f'{one}: rejected; its reversal is filed as {made}')
     return 0
 
@@ -8623,8 +8629,9 @@ def record(board: Board, args) -> int:
     for _, target, _ in premises:
         if not reason_optional(issue, board.by_id[target]) and wait_comment(target, PREMISE_FOR) not in [c.get('text') for c in issue.get('comments') or []]:
             comment(args.id, wait_comment(target, PREMISE_FOR))
-    move(issue, command, board=board, text=args.file, fields={REPLACES: ids_value(replaces), ANSWERS: ids_value(answers), CHOICE: UNRATIFIED}  # changed text is a new choice to judge
-         if args.unratified else {REPLACES: ids_value(replaces), ANSWERS: ids_value(answers)})
+    # nixes-rafx7: --unratified makes changed text a new choice to judge; a plain record makes the record an ordinary ruling the user's release judges
+    move(issue, command, board=board, text=args.file, fields={REPLACES: ids_value(replaces), ANSWERS: ids_value(answers), CHOICE: UNRATIFIED}
+         if args.unratified else {REPLACES: ids_value(replaces), ANSWERS: ids_value(answers), **({CHOICE: None} if CHOICE in meta(issue) else {})})
     for draft in drafts:
         replace_draft(Board.load('all'), draft, args.id, actor)  # the writes before it are what its guards read
     if args.unratified:

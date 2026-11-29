@@ -354,50 +354,60 @@ def refuse_newer_board() -> None:
         raise Stop(f'this board is on model {value}, newer than this converter\'s {MODEL} (or its marker is unreadable): update the agents checkout, nothing was written')
 
 
-def recorded_answer(question: dict) -> str | None:
-    """The answer a decided or in-force confirmation question records: its own Decision section."""
-    found = re.search(r'^##\s+Decision\s*\n(.*?)(?=^##\s|\Z)', str(question.get('description') or ''), re.MULTILINE | re.DOTALL | re.IGNORECASE)
-    return found.group(1).strip() or None if found else None
+CONFIRMATION = re.compile(r'^## Question\s*\nConfirm ruling (\S+) or revise it\?', re.MULTILINE)  # the text `ruling record --unratified` once gave its question
+ANSWERED = re.compile(r'^##\s+Decision\b', re.MULTILINE | re.IGNORECASE)
+DROPPED_CONFIRMATION = 'dropped: its ruling {rid} is a choice record; judge it with agents board ratify {rid} yes|no'
+
+
+def confirmed_ruling(question: dict) -> str | None:
+    """The ruling an old Confirm-or-revise question is about: its `confirms:<id>` tag, else its text."""
+    tag = str(question.get('external_ref') or '')
+    found = CONFIRMATION.search(str(question.get('description') or ''))
+    return tag.removeprefix('confirms:') if tag.startswith('confirms:') else found.group(1) if found else None
+
+
+def convertible(ruling: dict | None) -> bool:
+    """A decision in force or closed planned, as the earlier phases leave it (a dry run reads the board before them)."""
+    return bool(ruling) and ruling.get('issue_type') == 'decision' and (
+        ruling['status'] in ('in_force', 'released', 'needs_ratification')
+        or ruling['status'] == 'closed' and (meta(ruling).get('outcome') or decision_outcome(ruling)) == 'planned')
 
 
 def confirmations(b: Board, left: list[str]) -> list[Step]:
-    """One rule for every stored confirmation question (found as `check` finds it: BOARD_MODULE.confirmed_ruling) not closed, whatever its status: the choice
-    record replaces it (nixes-ekkx4), so its ruling becomes a choice awaiting the user's `ratify` (nothing is inferred, from a close or an answer), a recorded
-    answer is copied onto the ruling as a comment for the user to read there, the question closes superseded with the ruling's `supersedes` edge to it (the pair's
-    relates-to link gives way), and an id in a live record's `answers` leaves that set. A question something waits on stays and is listed (it fails closed:
-    check flags it, so the mark waits). A closed question is left alone."""
+    """Every stored confirmation question, open or closed (nixes-0yilx). Its ruling R, when convertible, becomes a choice record awaiting the user's
+    `ratify`; a question still open and clear (unanswered, waited on by nothing, in no live record's `answers`) then closes dropped, after R's
+    write, so a stop between them leaves it open for the rerun. A closed question stays as it is (outcomes owns its outcome). Every other shape
+    is listed for the migrating agent and blocks the mark; nothing of it is written."""
     steps = []
+    named = {one for other in b.live() if other.get('issue_type') == 'decision' for one in json.loads(meta(other).get('answers') or '[]')}
     for question in b.issues.values():
-        rid = BOARD_MODULE.confirmed_ruling(question) if question.get('issue_type') == 'decision' else None
-        if rid is None or question['status'] == 'closed':
+        rid = confirmed_ruling(question) if question.get('issue_type') == 'decision' else None
+        if rid is None:
             continue
         qid, ruling = question['id'], b.issues.get(rid)
-        if ruling is None or ruling.get('issue_type') != 'decision':
-            left.append(Blocks(f'{qid}: a confirmation question of {rid}, which is no ruling here; close it by hand'))
+        if not convertible(ruling):
+            state = 'missing' if ruling is None else 'no decision' if ruling.get('issue_type') != 'decision' else ruling['status'] + (
+                f" ({meta(ruling).get('outcome') or decision_outcome(ruling) or 'no outcome'})" if ruling['status'] == 'closed' else '')
+            left.append(Blocks(f'{qid}: a confirmation question of {rid}, which is {state}, not a ruling in force or planned: settle both by hand'))
             continue
-        if waiting := b.waiters.get(qid):
-            left.append(Blocks(f'{qid}: the confirmation question of {rid} is waited on by {", ".join(waiting)}; make them wait on {rid} or drop the wait, then rerun'))
+        shape = None if question['status'] == 'closed' else (
+            'answered' if ANSWERED.search(str(question.get('description') or '')) else
+            f"{question['status']}, not open" if question['status'] != 'open' else
+            f"waited on by {', '.join(b.waiters[qid])}" if b.waiters.get(qid) else
+            'named in a live record\'s answers' if qid in named else '')
+        if shape:
+            left.append(Blocks(f'{qid}: the confirmation question of {rid} is {shape}: judge it and its ruling by hand (close the question, or make it clear), then rerun'))
             continue
-        judged = ruling['status'] == 'in_force' or ruling['status'] == 'closed' and meta(ruling).get('outcome') == 'planned'
-        parts = []
-        if answer := recorded_answer(question):
-            parts.append(note_once(b, rid, f'Recorded answer to its confirmation question {qid} (board-migrate): {answer[:800]}'))
-        for other in b.issues.values():
-            kept = [one for one in json.loads(meta(other).get('answers') or '[]') if one != qid] if other.get('issue_type') == 'decision' and other['status'] != 'closed' else None
-            if kept is not None and len(kept) != len(json.loads(meta(other).get('answers') or '[]')):
-                parts.append(update(other['id'], *(['--set-metadata', f'answers={json.dumps(kept)}'] if kept else ['--unset-metadata', 'answers'])))
-        held = (rid, 'relates-to') in edges(question)
-        if held or (qid, 'relates-to') in edges(ruling):
-            parts.append(Lines(rid, f'dep remove {qid if held else rid} {rid if held else qid}'))
-        if (qid, 'supersedes') not in edges(ruling):
-            parts.append(Lines(rid, f'dep add {rid} {qid} supersedes'))
-        parts.append(lambda q=qid: write('close', q, '--force', '--reason', 'superseded: the choice record of its ruling replaces this question'))
-        parts.append(update(qid, '--set-metadata', 'outcome=superseded'))
-        steps.append((f'{qid}: the confirmation question of {rid} is superseded by the choice record' + (' (its recorded answer is copied onto the ruling)' if recorded_answer(question) else ''),
-                      Seq(*parts)))
-        if judged and CHOICE not in meta(ruling):
-            steps.append((f'{rid}: its confirmation question {qid} leaves the ruling a choice record awaiting your verdict', update(rid, '--set-metadata', f'{CHOICE}={UNRATIFIED}')))
-        if judged and meta(ruling).get(CHOICE, UNRATIFIED) == UNRATIFIED:
+        parts, said = [], []  # one step, its calls in order: R's write, then Q's close (a failed call stops the rest of its step)
+        if CHOICE not in meta(ruling):  # each question's step writes it: a second one of the same ruling never closes before it
+            parts.append(lambda r=rid: write('update', r, '--set-metadata', f'{CHOICE}={UNRATIFIED}', '--json'))
+            said.append(f'{rid} becomes a choice record awaiting your verdict')
+        if question['status'] == 'open':
+            parts += [lambda q=qid, r=rid: write('close', q, '--force', '--reason', DROPPED_CONFIRMATION.format(rid=r)), update(qid, '--set-metadata', 'outcome=dropped')]
+            said.append(f'{qid} closes dropped')
+        if parts:
+            steps.append((f'{qid}: the confirmation question of {rid}: ' + ', then '.join(said), Seq(*parts)))
+        if meta(ruling).get(CHOICE, UNRATIFIED) == UNRATIFIED:
             left.append(f'{rid}: a choice record awaiting your verdict: agents board ratify {rid} yes|no')
     return steps
 
