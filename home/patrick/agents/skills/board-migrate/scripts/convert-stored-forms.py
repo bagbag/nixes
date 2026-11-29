@@ -354,36 +354,51 @@ def refuse_newer_board() -> None:
         raise Stop(f'this board is on model {value}, newer than this converter\'s {MODEL} (or its marker is unreadable): update the agents checkout, nothing was written')
 
 
+def recorded_answer(question: dict) -> str | None:
+    """The answer a decided or in-force confirmation question records: its own Decision section."""
+    found = re.search(r'^##\s+Decision\s*\n(.*?)(?=^##\s|\Z)', str(question.get('description') or ''), re.MULTILINE | re.DOTALL | re.IGNORECASE)
+    return found.group(1).strip() or None if found else None
+
+
 def confirmations(b: Board, left: list[str]) -> list[Step]:
-    """Each stored confirmation question (found as `check` finds it: BOARD_MODULE.confirmed_ruling), open or closed, leaves its ruling a choice record
-    awaiting the user's verdict. Nothing is guessed: a closed question is no evidence the user confirmed (it may have closed for another reason), so
-    approval is never inferred from it. Only an open (unanswered) question closes dropped, the choice record replaces it; one with a recorded answer
-    (decided or in force, or named in a live record's `answers`) is left for its release or planning and listed. A ruling closed or already judged is left alone."""
+    """One rule for every stored confirmation question (found as `check` finds it: BOARD_MODULE.confirmed_ruling) not closed, whatever its status: the choice
+    record replaces it (nixes-ekkx4), so its ruling becomes a choice awaiting the user's `ratify` (nothing is inferred, from a close or an answer), a recorded
+    answer is copied onto the ruling as a comment for the user to read there, the question closes superseded with the ruling's `supersedes` edge to it (the pair's
+    relates-to link gives way), and an id in a live record's `answers` leaves that set. A question something waits on stays and is listed (it fails closed:
+    check flags it, so the mark waits). A closed question is left alone."""
     steps = []
     for question in b.issues.values():
         rid = BOARD_MODULE.confirmed_ruling(question) if question.get('issue_type') == 'decision' else None
-        ruling = b.issues.get(rid or '')
+        if rid is None or question['status'] == 'closed':
+            continue
+        qid, ruling = question['id'], b.issues.get(rid)
         if ruling is None or ruling.get('issue_type') != 'decision':
-            if rid and question['status'] != 'closed':
-                left.append(Blocks(f'{question["id"]}: a confirmation question of {rid}, which is no ruling here; close it by hand'))
+            left.append(Blocks(f'{qid}: a confirmation question of {rid}, which is no ruling here; close it by hand'))
+            continue
+        if waiting := b.waiters.get(qid):
+            left.append(Blocks(f'{qid}: the confirmation question of {rid} is waited on by {", ".join(waiting)}; make them wait on {rid} or drop the wait, then rerun'))
             continue
         judged = ruling['status'] == 'in_force' or ruling['status'] == 'closed' and meta(ruling).get('outcome') == 'planned'
+        parts = []
+        if answer := recorded_answer(question):
+            parts.append(note_once(b, rid, f'Recorded answer to its confirmation question {qid} (board-migrate): {answer[:800]}'))
+        for other in b.issues.values():
+            kept = [one for one in json.loads(meta(other).get('answers') or '[]') if one != qid] if other.get('issue_type') == 'decision' and other['status'] != 'closed' else None
+            if kept is not None and len(kept) != len(json.loads(meta(other).get('answers') or '[]')):
+                parts.append(update(other['id'], *(['--set-metadata', f'answers={json.dumps(kept)}'] if kept else ['--unset-metadata', 'answers'])))
+        held = (rid, 'relates-to') in edges(question)
+        if held or (qid, 'relates-to') in edges(ruling):
+            parts.append(Lines(rid, f'dep remove {qid if held else rid} {rid if held else qid}'))
+        if (qid, 'supersedes') not in edges(ruling):
+            parts.append(Lines(rid, f'dep add {rid} {qid} supersedes'))
+        parts.append(lambda q=qid: write('close', q, '--force', '--reason', 'superseded: the choice record of its ruling replaces this question'))
+        parts.append(update(qid, '--set-metadata', 'outcome=superseded'))
+        steps.append((f'{qid}: the confirmation question of {rid} is superseded by the choice record' + (' (its recorded answer is copied onto the ruling)' if recorded_answer(question) else ''),
+                      Seq(*parts)))
         if judged and CHOICE not in meta(ruling):
-            steps.append((f'{rid}: its confirmation question {question["id"]} leaves the ruling a choice record awaiting your verdict', update(rid, '--set-metadata', f'{CHOICE}={UNRATIFIED}')))
+            steps.append((f'{rid}: its confirmation question {qid} leaves the ruling a choice record awaiting your verdict', update(rid, '--set-metadata', f'{CHOICE}={UNRATIFIED}')))
         if judged and meta(ruling).get(CHOICE, UNRATIFIED) == UNRATIFIED:
             left.append(f'{rid}: a choice record awaiting your verdict: agents board ratify {rid} yes|no')
-        if question['status'] not in ('open', 'in_progress'):  # closed, or decided/in force: a recorded answer (a Keep awaiting planning) stays for its own release or planning
-            if question['status'] != 'closed':
-                left.append(f'{question["id"]}: the confirmation question of {rid} is {question["status"].replace("_", " ")} (a recorded answer); it stays for its release or planning')
-            continue
-        answering = [other['id'] for other in b.issues.values() if other.get('issue_type') == 'decision' and other['status'] != 'closed'
-                     and question['id'] in json.loads(meta(other).get('answers') or '[]')]
-        if answering:
-            left.append(f'{question["id"]}: the confirmation question of {rid} has a recorded answer ({", ".join(answering)}); its release closes it')
-            continue
-        steps.append((f'{question["id"]}: the confirmation question of {rid} closes dropped, the choice record replaces it',
-                      Seq(lambda q=question['id']: write('close', q, '--force', '--reason', 'dropped: the choice record of its ruling replaces this question'),
-                          update(question['id'], '--set-metadata', 'outcome=dropped'))))
     return steps
 
 

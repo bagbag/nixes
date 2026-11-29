@@ -160,6 +160,7 @@ An owner column names where the rule must run: a function, not a verb; a functio
 | | `held-record.wait` | Adding or removing a wait of a held record needs `ITEM_WAIT` read on the record (`ITEM_WRITE` plus `deciding`). An unheld record is free (nixes-7mt77). | `edge_rules` (`check_adds`, `check_removes`) | n/a | runs |
 | `title`, `priority`, `description`, `design`, `acceptance_criteria`, `notes`, `external_ref`, `spec_id`, `estimate` | `content.hold` | Writes to an item need `ITEM_WRITE` on its CR. | `write_fields` | n/a | runs |
 | | `content.size` | A work task's long fields stay within `FIELD_LIMIT` (2500) unless the write shrinks them or only changes paths; a return's finding counts as the item description it becomes. Decisions are exempt. | `create_plan` (new), `write_fields` (`field_values`, existing), `return_item` (a finding) | runs | runs |
+| | `content.choice` | A choice record's `description` and `design` (metadata `choice` set) are written only by `ruling record --unratified`, which resets the verdict: a field write would carry an approval over text the user never judged. | `field_values` (called by `write_fields`) | n/a | runs |
 | | `content.export` | `field apply` refuses a field that moved since its export, or an empty file. | `field_apply_one` | n/a | runs |
 | `labels` | `labels.hold` | A label write to an item needs `ITEM_WRITE` on its CR. | `write_fields` | n/a | runs |
 | | `labels.form` | A label has a known prefix, a `kind:` from `KIND_LABELS`, and no status word. | `create_plan` (new), `write_fields` (`field_values`, existing) | runs | runs |
@@ -234,7 +235,7 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `update` | label | any | labels.{hold, form}, queue.route, held-record.write, fields.allowlist |
 | `update` | setting | any | setting.{values, who}, fields.allowlist |
 | `update` | refused-flag | any | status.owner, assignee.owner, issue_type.owner, parent-child.owner, meta.move-keys, fields.allowlist |
-| `field apply` | any | any | content.{hold, size, export}, held-record.write, fields.allowlist, actor.none |
+| `field apply` | any | any | content.{hold, size, export, choice}, held-record.write, fields.allowlist, actor.none |
 | `route` | any | any | queue.attended, labels.hold, held-record.write, fields.allowlist, actor.none |
 | `send` | any | any | queue.{attended, top-level}, meta.sent-at, held-record.write, fields.allowlist, actor.none |
 | `comment` | any | any | comments.{size, owner}, actor.none |
@@ -276,8 +277,8 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `ruling revise` | holds | decision | blocks.{waiter, hold}, held-record.wait |
 | `ruling revise` | label | decision | labels.form, queue.route |
 | `ruling release` | any | decision | status.{row, release-holds, release, release-closes, release-inputs}, supersedes.{ruling-only, row, who, hold}, replaces.{one-replacer, revisable}, answers.one-release, meta.rulings, blocks.{waiter, cycle}, assignee.row, actor.none |
-| `ratify` | yes | decision | status.row, meta.choice, actor.none |
-| `ratify` | no | decision | status.row, relates-to.types, actor.none |
+| `ratify` | yes | decision | status.{row, release-done}, meta.choice, actor.none |
+| `ratify` | no | decision | status.{row, release-done}, relates-to.types, actor.none |
 | `ruling supersede` | any | decision | status.row, supersedes.{ruling-only, row, who, hold}, replaces.{one-replacer, revisable}, meta.rulings, blocks.{waiter, cycle}, actor.none |
 | `landed` | seen | any | config.owner |
 | `setup` | any | any | config.owner, db.owner |

@@ -3108,6 +3108,16 @@ def test_board(root: Path, board_env, part: str) -> None:
                             or fake.files[("update", "fx-fld", "--design-file")] != "Design B\n" or Path(folder, "fx-fld").exists() \
                             or "design updated (9 -> 9 characters)" not in output or "notes updated" not in output or "description unchanged" not in output:
                         raise ValueError(f"board field apply must make one update with every changed field and clear the item's exports: {code} {output!r} {errors!r} {fake.writes()}")
+                    # nixes-cop95: a choice record's text has one writer, the record verb that resets its verdict
+                    chc = {**held[0], "id": "fx-chc", "title": "A choice", "issue_type": "decision", "status": "in_force", "assignee": None, "metadata": {"choice": "ratified"},
+                           "description": "## Decision\nd\n"}
+                    fake = Fake([*held, chc])
+                    exported(["fx-chc", "--field", "description"], fake)
+                    Path(folder, "fx-chc", "description.md").write_text("## Decision\nchanged\n", encoding="utf-8")
+                    code, output, errors = field(["apply", "fx-chc"], fake)
+                    if not code or "ruling record fx-chc" not in errors or any(w[0] == "update" for w in fake.writes()):
+                        raise ValueError(f"board field apply must refuse a choice record's description, naming ruling record: {code} {output!r} {errors!r} {fake.writes()}")
+                    field(["discard", "fx-chc"], fake)
                     # each field has its own bd flag; acceptance answers to both names
                     for name, key, expect in (("description", "description", ["update", "fx-fl2", "--body-file", str(folder / "fx-fl2" / "description.md"), "--json"]),
                                               ("acceptance", "acceptance_criteria", ["update", "fx-fl2", "--acceptance=Done when B\n", "--json"]),
@@ -8761,6 +8771,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, _, errors = invoke(["review", "open", "lr3"], Fake([*landed3, follow3]), "lead0001")
                         if not code or "already has the follow-up lr3f" not in errors or Path(repo_root, ".worktrees", "lr3").exists():
                             raise ValueError(f"review open of a landing whose follow-up holds the edits must be refused, naming it: {code} {errors}")
+                        # an open follow-up with a review branch beside it (made by hand): the edits' home is the follow-up
+                        git("branch", "review/lr3", tip3)
+                        code, _, errors = invoke(["cr", "edits", "lr3", "--tip", tip3, "--commit", "-m", "beside"], Fake([*landed3, follow3]), "lead0001")
+                        git("branch", "-D", "review/lr3")
+                        if not code or "already has the follow-up lr3f" not in errors:
+                            raise ValueError(f"cr edits --commit must refuse a landing whose open follow-up has a review branch beside it: {code} {errors}")
                         # the follow-up landed (its branch and worktree gone, the record closed): nothing may open or edit through the landing, and the closed record is not written
                         git("worktree", "remove", "--force", str(Path(repo_root, ".worktrees", "lr3f")))
                         git("branch", "-D", "cr/lr3f")
@@ -8803,6 +8819,21 @@ def test_board(root: Path, board_env, part: str) -> None:
                         moved4 = Path(repo_root, ".worktrees", "lr4f")
                         if code or git("status", "--porcelain", cwd=moved4) or git("log", "-1", "--format=%s", cwd=moved4) != "four":
                             raise ValueError(f"a rerun after the stop before the reset must sync the index and finish: {code} {output} {errors} {git('status', '--porcelain', cwd=moved4)}")
+                        # a review branch that lost the landing (a reset): nothing is filed
+                        issues7, tip7, wt7 = make_cr("lr7", "lr7.txt", "seventh\n")
+                        base7 = at_main()
+                        git("merge", "-q", "--ff-only", tip7)
+                        git("worktree", "remove", "--force", str(wt7))
+                        git("branch", "-D", "cr/lr7")
+                        landed7 = [{**issues7[0], "status": "closed", "closed_at": "2026-10-22T16:00:00Z", "metadata": {**issues7[0]["metadata"], "outcome": "landed", "landing": tip7, "check_base_tip": base7}}]
+                        invoke(["review", "open", "lr7"], Fake(landed7), "lead0001")
+                        wt7 = Path(repo_root, ".worktrees", "lr7")
+                        git("reset", "--hard", "-q", base7, cwd=wt7)
+                        Path(wt7, "lr7.txt").write_text("rewritten\n", encoding="utf-8")
+                        fake = Fake(landed7)
+                        code, _, errors = invoke(["cr", "edits", "lr7", "--tip", tip7, "--commit", "-m", "x"], fake, "lead0001")
+                        if not code or "no longer contains the landing" not in errors or fake.graphs or fake.writes():
+                            raise ValueError(f"cr edits --commit must refuse a review that no longer contains the landing, filing nothing: {code} {errors} {fake.writes()}")
                         # review open refuses a worktree that is another change request's
                         issues5, tip5, wt5 = make_cr("lrw", "lrw.txt", "w\n")
                         base5 = at_main()
@@ -8820,6 +8851,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                             dashed = board.looked_key()
                         if dotted == dashed:
                             raise ValueError(f"pat.s and pat-s must keep distinct markers: {dotted}")
+                        with patch.object(board, "person", lambda: "\u00e9a"):
+                            accent = board.looked_key()
+                        with patch.object(board, "person", lambda: "\u0e9a"):
+                            lao = board.looked_key()
+                        if accent == lao:
+                            raise ValueError(f"names whose escapes differ in length only must keep distinct markers: {accent}")
                         # the landed list: since the caller's marker, with the items' outcomes; --seen moves the marker
                         older = {**issues[0], "id": "lr0", "title": "an older landing", "status": "closed", "closed_at": "2026-10-20T12:00:00Z", "metadata": {"outcome": "landed"}}
                         code, output, errors = invoke(["landed"], Fake([older, *landed]), "lead0001")
@@ -17936,6 +17973,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                          ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, description=long_text)])], f"{board.FIELD_LIMIT + 1} characters", actor=None),
                          ("return", "any"): refused(["return", "r-ir", long_text], "characters", issues=W(r_ir={"assignee": agent}), actor=agent),  # a finding is held to the field limit
                          ("field apply", "any"): None})
+    add("content.choice", {("field apply", "any"): None})
     add("content.hold", {("update", "content"): every(refused(["update", "r-item", "--title", "x"], "r-held", actor=agent),
                                                       refused(["update", "r-t", "r-item", "--title", "x"], "r-held", actor=agent)),  # every id before the write
                          ("field apply", "any"): None})
@@ -18073,7 +18111,11 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("status.release-done", {("claim", "any"): refused(["claim", "r-rule"], "release is not done", issues=revises(("r-rule", "r-dec")), actor=planner),
                                 ("take", "any"): refused(["take", "r-rule"], "release is not done", issues=revises(("r-rule", "r-dec")), actor=agent),
                                 ("close", "one-id"): refused(["close", "r-rule", "--reason", "planned into the store change request", "--outcome", "planned"], "release is not done",
-                                                             issues=revises(("r-rule", "r-dec")), actor=None)})
+                                                             issues=revises(("r-rule", "r-dec")), actor=None),
+                                ("ratify", "yes"): refused(["ratify", "r-choice", "yes"], "release is not done", actor=solo,
+                                                           issues=W(r_choice={"metadata": {"choice": "unratified", "replaces": '["r-rule2"]'}})),
+                                ("ratify", "no"): refused(["ratify", "r-choice", "no"], "release is not done", actor=solo,
+                                                          issues=W(r_choice={"metadata": {"choice": "unratified", "replaces": '["r-rule2"]'}}))})
     add("replaces.revisable", {("ruling revise", "any"): refused(["ruling", "revise", "r-q", "--title", "t", "--body-file", str(body), "--holds", "none"], "not yet a ruling", actor=lead),
                                ("ruling release", "any"): refused(RELEASE, "closed dropped", issues=revises(("r-dec", "r-q2x")), actor=lead),
                                ("ruling supersede", "any"): refused(["ruling", "supersede", "r-q", "--with", "r-rule2"], "not decided or released", issues=W(**held_new), actor=solo),
@@ -18133,7 +18175,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                   "ratify": ["ratify", "r-choice", "yes"], "ruling release": ["ruling", "release", "r-dec"], "ruling supersede": ["ruling", "supersede", "r-rule", "--with", "r-rule2"]}
     # Rule cases still static (review-deep-pzbhv F8: outside the fix pass nixes-7mj0n); any other rule cell's case must run the verb.
     static_left = {("bd", "any", "raw.door"), ("close", "conflict", "blocks.no-dropped-close"), ("cr request-review", "any", "comments.size"),
-                   ("task", "for", "queue.attended"), *(("field apply", "any", cell) for cell in ("content.export", "content.hold", "content.size", "held-record.write")),
+                   ("task", "for", "queue.attended"), *(("field apply", "any", cell) for cell in ("content.choice", "content.export", "content.hold", "content.size", "held-record.write")),
                    ("gate create", "any", "blocks.cycle"), ("gate create", "any", "blocks.target"), ("reopen", "any", "supersedes.row"), ("reopen", "any", "replaces.one-replacer"),
                    *(("return", "finding", cell) for cell in ("labels.form", "parent-child.item-create", "parent-child.kind-fit", "parent-child.open-parent", "parent-child.work-needs-cr", "queue.route")),
                    ("share", "any", "held-record.write"), ("share", "any", "queue.owner")}

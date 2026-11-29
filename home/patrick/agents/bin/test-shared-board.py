@@ -1545,8 +1545,8 @@ def t_migrate() -> None:
         return [i for i in now.values() if i['issue_type'] == 'decision' and f"Confirm ruling {ids[name]} or revise it" in str(i.get('description')) and (ids[name], 'relates-to') in {(d['depends_on_id'], d['type']) for d in i.get('dependencies') or []}]
 
     check(meta_of('unratified').get('choice') == 'unratified' and not confirmations('unratified') and meta_of('unratified2').get('choice') == 'unratified'
-          and meta_of('confirmed').get('choice') == 'unratified' and row('confirmed')['status'] == 'in_force' and meta_of('oldlanded').get('outcome') == 'landed',
-          'migrate: an unratified ruling is an in-force choice record awaiting the verdict, a closed confirmation question infers no approval (the choice awaits it too), no question is made, and a landing recorded before outcomes is landed',
+          and meta_of('confirmed').get('choice') is None and row('confirmed')['status'] == 'in_force' and meta_of('oldlanded').get('outcome') == 'landed',
+          'migrate: an unratified ruling is an in-force choice record awaiting the verdict, a closed confirmation question is left alone (its ruling stays an ordinary one), no question is made, and a landing recorded before outcomes is landed',
           [meta_of(n).get('choice') for n in ('unratified', 'unratified2', 'confirmed')])
     names = ('old_ruling', 'planned', 'dropped', 'closed_gate', 'ms_closed', 'planned_carried', 'planned_lower', 'answered', 'dropped_word', 'unmapped')
     check([meta_of(name).get('outcome') for name in names] == ['superseded', 'planned', 'dropped', 'resolved', 'accepted', 'planned', 'planned', 'superseded', 'dropped', None],
@@ -1582,9 +1582,15 @@ def t_migrate() -> None:
           and any((g['id'], 'blocks') in deps('waiter') for g in gates) and row('user_gate')['status'] == 'closed' and row('user_item')['status'] == 'closed',
           'migrate: a gate and a user item become human gates that supersede them, the waiter moved to the new gate', (gates, deps('waiter')))
     check(row('dated_live')['status'] == 'open' and 'revisit' not in meta_of('dated_live'), 'migrate: a live record with a stale defer_until is not parked by it', (row('dated_live')['status'], meta_of('dated_live')))
-    confirm2 = confirmations('unratified2')
-    check(len(confirm2) == 1 and confirm2[0]['id'] == ids['confirm_q'] and confirm2[0]['status'] == 'closed' and meta_of('confirm_q').get('outcome') == 'dropped',
-          'migrate: an open confirmation question closes dropped, the choice record replaces it', confirm2)
+    settled = all(row(f'{name}_q')['status'] == 'closed' and meta_of(f'{name}_q').get('outcome') == 'superseded' and (ids[f'{name}_q'], 'supersedes') in deps(name)
+                  and (ids[name], 'relates-to') not in {(d['issue_id'], d['type']) for d in row(f'{name}_q').get('dependencies') or []}
+                  for name in ('keep', 'dec', 'ans') if name in ids) and row('confirm_q')['status'] == 'closed' and meta_of('confirm_q').get('outcome') == 'superseded' \
+        and (ids['confirm_q'], 'supersedes') in deps('unratified2')
+    check(settled and all(meta_of(name).get('choice') == 'unratified' and row(name)['status'] == 'in_force' for name in ('keep', 'dec', 'ans'))
+          and any('Keep it as it stands' in str(c.get('text')) for c in row('keep').get('comments') or []) and any('Keep.' in str(c.get('text')) for c in row('dec').get('comments') or [])
+          and 'answers' not in meta_of('ans_rec'),
+          'migrate: every confirmation question not closed (open, decided, in force, named in a record\'s answers) is superseded by its ruling, which awaits the verdict and carries a recorded answer as a comment',
+          [(n, row(f'{n}_q')['status'], meta_of(f'{n}_q'), deps(n)) for n in ('keep', 'dec', 'ans')])
     check(row('user_item2')['status'] == 'closed' and any(i.get('title') == 'check the logs' and i['status'] == 'open' for i in now.values())
           and any(i.get('title') == 'Existing human gate' and i['status'] == 'open' for i in now.values()),
           'migrate: a user item that waits on an existing human gate gets a gate of its own, the existing one stays', [(i.get('title'), i['status']) for i in now.values() if i['issue_type'] == 'gate'])
@@ -1595,9 +1601,6 @@ def t_migrate() -> None:
     now = items(side)
     check('topic:big-topic-epic' in row('child')['labels'] and row('epic')['status'] == 'closed', 'migrate: an epic gives its children a topic label and closes', row('child'))
     check(meta_of('cr2').get('author') == 'abcd1234' and 'author' not in meta_of('cr3'), 'migrate: the author is the holder of record, and none is invented', (meta_of('cr2'), meta_of('cr3')))
-    check(row('keep_q')['status'] == 'in_force' and meta_of('keep').get('choice') == 'unratified' and row('keep')['status'] == 'in_force',
-          'migrate: a confirmation question with a recorded answer (a Keep in force) stays in force; its ruling awaits the verdict', (row('keep_q')['status'], meta_of('keep')))
-    check(raw(side, 'close', ids['keep_q'], '--force', '--reason', 'the agent settled the answered confirmation: its ruling awaits the verdict')[0] == 0 and raw(side, 'update', ids['keep_q'], '--set-metadata', 'outcome=superseded')[0] == 0, 'migrate: the agent settles the listed answered confirmation question')
     rc, out, err, _ = run(side, 'check', '--limit', '0')
     check(rc == 1 and 'cr-checkpoint' in out and 'convention deviations: 2' in out, 'migrate: check names the live checkpoints, which only the checkpoint conversion settles', err + out)
     subprocess.run([REGISTRY, 'activate', 'lead'], cwd=ROOT / side, env={**base_env(side), 'CLAUDE_CODE_SESSION_ID': session(side, 'lead')}, capture_output=True, check=True)
@@ -1629,14 +1632,14 @@ def t_migrate() -> None:
     timer = next(i['id'] for i in items(side).values() if i['issue_type'] == 'gate' and i.get('await_type') == 'timer' and i['status'] != 'closed')
     check(rc == 1 and setting(side, 'custom.board.model') == '' and all(one in err for one in (ids['unmapped'], timer)),
           'migrate: --mark refuses while forms listed for the agent remain, naming them', err + out)
-    check(meta_of('cq_ruling').get('choice') == 'unratified' and row('cq_q')['status'] == 'closed' and 'outcome' not in meta_of('cq_q'),
-          'migrate: a closed confirmation question whose close says nothing is not guessed to be a confirmation: its ruling awaits the user\'s verdict', (meta_of('cq_ruling'), meta_of('cq_q')))
+    check(meta_of('cq_ruling').get('choice') is None and row('cq_q')['status'] == 'closed' and 'outcome' not in meta_of('cq_q'),
+          'migrate: a closed confirmation question whose close says nothing is left alone, nothing is guessed from it', (meta_of('cq_ruling'), meta_of('cq_q')))
     for one, flags in ((ids['unmapped'], ('--set-metadata', 'outcome=dropped')), (ids['cq_q'], ('--set-metadata', 'outcome=superseded'))):  # the agent's resolutions, raw writes
         check(raw(side, 'update', one, *flags)[0] == 0, f'migrate: the agent settles {one}')
     check(raw(side, 'close', timer, '--force', '--reason', 'the agent resolved the timer gate with the user')[0] == 0, 'migrate: the agent resolves the timer gate')
     check(migrate('--apply')[0] == 0, 'migrate: a rerun writes the outcome of the gate the agent closed')
     now = items(side)
-    check(meta_of('cq_ruling').get('choice') == 'unratified', 'migrate: once its outcome is settled the closed confirmation question still infers no approval', meta_of('cq_ruling'))
+    check(meta_of('cq_ruling').get('choice') is None, 'migrate: once its outcome is settled the closed confirmation question still infers nothing', meta_of('cq_ruling'))
     # A partial supersede whose conversion bd refuses stops the run before outcomes, which would read the edge as a whole supersede.
     planned, partner = (raw(side, 'create', title, '--type', 'decision', '--description', 'x', '--silent')[1].strip().splitlines()[-1]
                         for title in ('planned ruling a rule of which was superseded', 'record that superseded the rule'))
