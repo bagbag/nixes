@@ -1249,7 +1249,7 @@ def migrate_runs_the_expiry_scan_at_once(e: Env):
     check(len(columns) == 4 and columns[0] == 'trashed stale' and 'KB' in columns[1] and columns[2] == 'idle 20 days'
           and columns[3] == f'{shared}/stale', f'trashed row: {out.stdout!r}')
     check('scratch restore <name' in out.stdout and '7 days' in out.stdout, f'restore hint: {out.stdout!r}')
-    check('recent' not in ''.join(l for l in lines(out) if l.startswith('trashed ')), 'only the old one is reported')
+    check([l.split('\t')[0] for l in lines(out) if l.startswith('trashed ')] == ['trashed stale'], 'only the old one is reported')  # the name column: the row's path holds the random temp dir
     check(e.scratch('restore', 'stale', cwd=repo).returncode == 0 and os.path.exists(f'{shared}/stale/f.txt'), 'it restores')
 
 
