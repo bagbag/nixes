@@ -220,8 +220,8 @@ Read `$HOME/.agents/skills/role/protocols/accept.md` at entry and follow it.
 
 ## Ratify
 
-**Entry:** `ratify` rows in `agents board next` (choice records agents took, in force and
-awaiting the user's verdict), or the user asks to look at what landed.
+**Entry:** `ratify` rows in `agents board next` (choice records agents took, in force or
+closed planned, awaiting the user's verdict), or the user asks to look at what landed.
 
 Read `$HOME/.agents/skills/role/protocols/accept.md` After the fact and follow it: show the
 landed list, give each choice's decision, alternative, reason and reversal, take the user's

@@ -376,8 +376,8 @@ def convertible(ruling: dict | None) -> bool:
 def confirmations(b: Board, left: list[str]) -> list[Step]:
     """Every stored confirmation question, open or closed (nixes-0yilx). Its ruling R, when convertible, becomes a choice record awaiting the user's
     `ratify`; a question still open and clear (unanswered, waited on by nothing, in no live record's `answers`) then closes dropped, after R's
-    write, so a stop between them leaves it open for the rerun. A closed question stays as it is (outcomes owns its outcome). Every other shape
-    is listed for the migrating agent and blocks the mark; nothing of it is written."""
+    write, so a stop between them leaves it open for the rerun. A closed question stays as it is (outcomes owns its outcome), and one whose ruling
+    is not convertible is left alone. Every other shape is listed for the migrating agent and blocks the mark; nothing of it is written."""
     steps = []
     named = {one for other in b.live() if other.get('issue_type') == 'decision' for one in json.loads(meta(other).get('answers') or '[]')}
     for question in b.issues.values():
@@ -386,6 +386,8 @@ def confirmations(b: Board, left: list[str]) -> list[Step]:
             continue
         qid, ruling = question['id'], b.issues.get(rid)
         if not convertible(ruling):
+            if question['status'] == 'closed':
+                continue  # history, and its ruling holds nothing to judge (superseded, dropped or rejected)
             state = 'missing' if ruling is None else 'no decision' if ruling.get('issue_type') != 'decision' else ruling['status'] + (
                 f" ({meta(ruling).get('outcome') or decision_outcome(ruling) or 'no outcome'})" if ruling['status'] == 'closed' else '')
             left.append(Blocks(f'{qid}: a confirmation question of {rid}, which is {state}, not a ruling in force or planned: settle both by hand'))

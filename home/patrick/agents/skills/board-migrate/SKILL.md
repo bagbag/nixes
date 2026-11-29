@@ -129,9 +129,11 @@ model change set is installed, not per intermediate landing.
      open and clear (unanswered, waited on by nothing, in no live record's
      `answers`), makes the ruling an unratified choice, and an open one then
      closes dropped, its reason naming `ratify` (a closed one stays as it is):
-     that clear shape is converted mechanically, and every other shape (an
-     answered, decided, waited-on or `answers`-named question, a missing or
-     unconverted ruling) is listed for your judgment and blocks the mark; a
+     that clear shape is converted mechanically; a closed question whose
+     ruling is not convertible is left alone, and every other shape (an
+     answered, decided, waited-on or `answers`-named question, an open one
+     with a missing or unconverted ruling) is listed for your judgment and
+     blocks the mark; a
      closed change request with a recorded landing gets outcome `landed`;
    - holds on items cleared (one held by the user stays held and is listed: its step is a human gate you make); legacy holders
      cleared; a deferred item of a deferred change request is open (the

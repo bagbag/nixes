@@ -1597,6 +1597,9 @@ def t_migrate() -> None:
           and meta_of('ans_rec').get('answers') == json.dumps([ids['ans_q']]) and (ids['wq_q'], 'blocks') in deps('wq_w'),
           'migrate: an answered, decided, answers-named or waited-on confirmation question is listed for the agent and nothing of it is written',
           [(n, row(f'{n}_q')['status'], meta_of(n)) for n in listed])
+    check(meta_of('sup').get('choice') is None and row('sup')['status'] == 'closed' and row('sup_q')['close_reason'] == 'Superseded: its ruling was replaced'
+          and not any(ids['sup_q'] in line and ('confirmation' in line or line.startswith('for the user:')) for line in first_apply.splitlines()),
+          'migrate: a closed confirmation question whose ruling is closed superseded is left alone: no write, no line', (meta_of('sup'), row('sup_q').get('close_reason')))
     check(row('user_item2')['status'] == 'closed' and any(i.get('title') == 'check the logs' and i['status'] == 'open' for i in now.values())
           and any(i.get('title') == 'Existing human gate' and i['status'] == 'open' for i in now.values()),
           'migrate: a user item that waits on an existing human gate gets a gate of its own, the existing one stays', [(i.get('title'), i['status']) for i in now.values() if i['issue_type'] == 'gate'])

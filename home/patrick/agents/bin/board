@@ -649,7 +649,7 @@ MOVES = (
     Move('unclaim', 'milestone', ('open',), '=', '*', '-', FREE_HOLD),
     Move('close', 'milestone', ('open',), 'closed', '*', '-', ATTENDED_CLOSE, ('reason',), ('accepted',)),
     Move('reopen', 'milestone', ('closed',), 'open', '*', '-', ATTENDED_CLOSE),
-    Move('reopen', 'decision', ('closed',), 'open', '*', '-', DECIDING_CLOSE, ('not-superseded', 'one-replacer', 'no-dropped-target')),
+    Move('reopen', 'decision', ('closed',), 'open', '*', '-', DECIDING_CLOSE, ('not-rejected', 'not-superseded', 'one-replacer', 'no-dropped-target')),
     Move('close', 'gate', ('open',), 'closed', '*', '-', ('attended', 'user'), ('reason',), ('resolved',)),
     Move('reopen', 'gate', ('closed',), 'open', '*', '-', ('attended', 'user')),
     # Status-less verbs: same-state rows (`write=False` only: they write no status) and creation rows (from none: the record does not exist yet).
@@ -944,6 +944,9 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
         f"{old}: already replaced by {', '.join(rivals)}, a live record; reopened, {issue['id']} would be a second replacer: file the draft "
         f"again, or drop {old} from {', '.join(rivals)} first" for old in ruling_ids(issue, REPLACES)
         if (rivals := board.replacer(old)))),
+    'not-rejected': ('meta.choice', lambda issue, board, reason, outcome, together, who: meta(issue).get('outcome') == 'rejected' and (
+        f"it is a choice the user rejected, which is final: its reversal is {tagged(reversal_tag(issue['id'])) or 'not filed yet (agents board ratify ' + issue['id'] + ' no files it)'}; "
+        'record a new choice instead (agents board ruling record <new id> <file> --unratified)')),
     'not-superseded': ('supersedes.row', lambda issue, board, reason, outcome, together, who: f'it is superseded by {", ".join(found)}: record a revision to put it back in force (agents board ruling revise {issue["id"]})' if board and (found := superseding(board, issue['id'])) else None),
     'release-done': ('status.release-done', lambda issue, board, reason, outcome, together, who: board and issue['status'] == 'in_force' and (left := board.release_left(issue['id'])) and
                      f"its release is not done ({', '.join(write['id'] for write in left)} left): finish it first: agents board ruling release {issue['id']}"),
@@ -965,6 +968,16 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
         f'it is an item of {cr}, which is closed (landed or dropped): an open item under it would be reached by no queue; file the work again in an open '
         f'change request ({filing_form("add")}). move re-parents only open items')),
 }
+
+
+def closed_choices(board: 'Board', root: str | None) -> list[dict]:
+    """The closed planned choices awaiting the user's verdict (nixes-u9hem), which a status snapshot lacks: one read of the closed decisions
+    carrying `choice`. A decision has no parent, so a root scopes them out; a queue view keeps those labelled for it."""
+    if root is not None:
+        return []
+    found = [issue for issue in json.loads(bd_checked('list', '--json', '--limit', '0', '--status', 'closed', '--type', 'decision', '--has-metadata-key', CHOICE) or '[]')
+             if choice_awaiting(issue)]
+    return found if board.view is None else [issue for issue in found if f'{QUEUE_PREFIX}{board.view}' in (issue.get('labels') or [])]
 
 
 def choice_awaiting(issue: dict) -> bool:
@@ -995,6 +1008,8 @@ def move(issue: dict, command: str, *, to: str | None = None, actor: str | None 
     if not rows:
         raise refuse('status.row', f"{issue['id']}: {command} {NO_ROW} {group or issue.get('issue_type')} that is {issue['status']}")
     row = rows[0]
+    if command == 'ratify no' and issue['status'] == 'in_force':
+        force = True  # a choice's premise waits are its inputs, not blockers of its rejection (nixes-u9hem); the guards still run
     if outcome and not row.outcomes:
         raise refuse('status.row', f"{issue['id']}: {command} records no outcome")
     if row.outcomes:
@@ -2896,12 +2911,13 @@ def next_data(board: Board, args) -> dict:
             kind = board.kind(issue)
             if kind == 'accept' and not row_waits(board, issue) or kind == 'milestone' and board.claimable(issue):
                 wait(issue, f"the user's step ({kind})", user=True)
-    for issue in [*unheld, *(i for i in mine if release_ready(i))]:  # the user's side: a release, a gate, a deferral due for the user, and the caller's own due deferrals
+    awaiting = closed_choices(board, args.root) if caller.attended or caller.role == 'autopilot' else []
+    for issue in [*unheld, *(i for i in mine if release_ready(i)), *awaiting]:  # the user's side: a release, a gate, a choice to judge, a deferral due for the user, and the caller's own due deferrals
         if release_ready(issue):
             step, command = 'decided', 'ruling release'
         elif is_human_gate(issue) and not board.open_blockers(issue['id']):
             step, command = 'gate', 'close'
-        elif choice_awaiting(issue) and issue['status'] == 'in_force':
+        elif choice_awaiting(issue):  # in force or closed planned
             step, command = 'ratify', 'ratify yes'
         elif due_deferral(issue, 'user'):
             step, command = 'due', 'undefer'
