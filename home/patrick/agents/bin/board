@@ -2653,24 +2653,28 @@ STEPS = {
     'held': Step('continue it under its protocol', (('agents board unclaim {id} --resume "<next action>"', 'hands back'),),
                  ('hand it over or close it when it is done',)),  # an open change request or task in work
     'holding': Step('continue it under its protocol', (('agents board unclaim {id}', 'hands back'),), ('finish it, or hand it back',)),  # any other hold
-    'child': Step('agents board claim {id}', (), ('return it with its findings', 'agents board return {id} "<findings>"')),  # a passed look-after CR waiting for its parent: only returned
     'dispatch': Step('brief a worker per suitable id (plan protocol Dispatch)'),
     'wait': Step('it waits', (('agents board comment {on} -m "<the change>"', 'free'),)),
-    # What a write prints says what its writer does next, or who acts next and on what: no command of another actor's.
-    'handed': Step("it waits for agent review by a fresh worker, then the user's Accept"),
-    'handed-lands': Step('it waits for agent review by a fresh worker, then it lands on its pass'),
-    'handed-base': Step('it waits for agent review by a fresh worker, then for its base {on} to land'),
-    'passed': Step("it waits for the user's Accept"),
-    'passed-after': Step('it waits for its base {on} to land, and lands with it when its check and review still match'),
-    'returned': Step('it is back in the queue for implement work'),
 }
 STEP_WORDS_ORDER = tuple(STEPS)
 
 
+# What a write prints (`next: ...`) says what its writer does next, or who acts next and on what: no command of another actor's. Not step kinds: no row has them.
+WRITTEN = {
+    'handed': "it waits for agent review by a fresh worker, then the user's Accept",
+    'handed-lands': 'it waits for agent review by a fresh worker, then it lands on its pass',
+    'handed-base': 'it waits for agent review by a fresh worker, then for its base {on} to land',
+    'passed': "it waits for the user's Accept",
+    'passed-after': 'it waits for its base {on} to land, and lands with it when its check and review still match',
+    'returned': 'it is back in the queue for implement work',
+}
+# A passed look-after change request waiting for its parent, claimed by a deciding session so it can return it: the claim's continuation, only returned.
+CHILD_THEN = ('return it with its findings', 'agents board return {id} "<findings>"')
+
+
 def written_step(word: str, record: str, on: str | None = None) -> str:
-    """The continuation a write prints for `record` (`next: ...`): its step's usual move, then what follows; `on`: the record it waits on."""
-    step = STEPS[word]
-    return ' → '.join(text.format(id=record, on=on or record) for text in (step.usual, *step.then))
+    """The sentence a write prints after `next: ` for `record`; `on`: the record it waits on."""
+    return WRITTEN[word].format(id=record, on=on or record)
 
 
 def printed_verb(command: str) -> str:
@@ -2747,6 +2751,8 @@ def dispatch_pool(board: Board, caller: Caller, unheld: list[dict]) -> list[tupl
     own hand-over is theirs to review)."""
     if caller.actor is None or caller.worker:
         return []
+    # A stand-in actor, not a parameter: the checks it feeds (self_review_refusal, the claim's MOVES row and its work and queue predicates) read the actor
+    # string for who it is, and a fresh worker of the session is exactly the actor `<session>/fresh`.
     fresh = caller._replace(actor=f'{session_actor(caller.actor)}/fresh', worker=True)
     return [(issue, kind) for issue, kind in ready_rows(board, fresh, unheld) if kind in WORKER_KINDS and kind in caller.pulls]
 
@@ -2898,18 +2904,24 @@ def step_options(step: Step, rows: list[dict]) -> list[tuple[str, str]]:
     return [(command, cost) for command, cost in step.options if ('{on}' not in command or any(row.get('on') for row in rows)) and advertised(command, rows)]
 
 
+def resolved_step(word: str, rows: list[dict], person: bool) -> Step:
+    """A step as its rows show it: its usual move (NO_USUAL when no row advertises it), the alternatives and continuation some row advertises."""
+    shown = [row for row in rows if row['step'] == word]
+    step = STEPS[word].seen_by(person)
+    return step._replace(usual=step.usual if advertised(step.usual, shown) else NO_USUAL, options=tuple(step_options(step, shown)),
+                         then=tuple(text for text in step.then if advertised(text, shown)))
+
+
 def step_lines(rows: list[dict], person: bool) -> list[str]:
     """Each appearing step's guidance once, under the list: the usual move, its alternatives with their cost word, then what follows (and what else
     is open once the caller holds it)."""
     lines = []
     for word in sorted({row['step'] for row in rows}, key=STEP_WORDS_ORDER.index):
-        step = STEPS[word].seen_by(person)
-        shown = [r for r in rows if r['step'] == word]
-        lines.append(f"  {word}: " + (step.usual.format(id='<id>', on='<on>') if advertised(step.usual, shown) else NO_USUAL))
-        lines += [f"    or {command.format(id='<id>', on='<on>')} ({COST_WORDS[cost]})" for command, cost in step_options(step, [r for r in rows if r['step'] == word])]
-        then = [text for text in step.then if advertised(text, [r for r in rows if r['step'] == word])]
-        if then:
-            lines.append('    then ' + ' → '.join(text.format(id='<id>', on='<on>') for text in then))
+        step = resolved_step(word, rows, person)
+        lines.append(f"  {word}: {step.usual.format(id='<id>', on='<on>')}")
+        lines += [f"    or {command.format(id='<id>', on='<on>')} ({COST_WORDS[cost]})" for command, cost in step.options]
+        if step.then:
+            lines.append('    then ' + ' → '.join(text.format(id='<id>', on='<on>') for text in step.then))
         lines += [f"    once you hold it, or {command.format(id='<id>', on='<on>')} ({COST_WORDS[cost]})" for command, cost in step.after]
     return lines
 
@@ -2932,10 +2944,10 @@ def next_command(board: Board, args) -> None:
 def next_json(board: Board, args) -> dict:
     caller, rows = next_page(board, args)
     person = caller.actor is None
-    steps = {word: STEPS[word].seen_by(person) for word in dict.fromkeys(row['step'] for row in rows if row['step'] != 'dispatch' or row['ids'])}
+    steps = {word: resolved_step(word, rows, person) for word in dict.fromkeys(row['step'] for row in rows if row['step'] != 'dispatch' or row['ids'])}
     return {'actor': caller.actor, 'role': caller.role, 'pulls': list(caller.pulls), 'rows': rows,
-            'steps': {word: {'usual': step_json(step.usual) if advertised(step.usual, [r for r in rows if r['step'] == word]) else step_json(NO_USUAL), 'options': [{**step_json(command), 'cost': COST_WORDS[cost]} for command, cost in step_options(step, [r for r in rows if r['step'] == word])],
-                             'then': [step_json(text) for text in step.then if advertised(text, [r for r in rows if r['step'] == word])], 'after': [{**step_json(command), 'cost': COST_WORDS[cost]} for command, cost in step.after]}
+            'steps': {word: {'usual': step_json(step.usual), 'options': [{**step_json(command), 'cost': COST_WORDS[cost]} for command, cost in step.options],
+                             'then': [step_json(text) for text in step.then], 'after': [{**step_json(command), 'cost': COST_WORDS[cost]} for command, cost in step.after]}
                       for word, step in steps.items()}}
 
 
@@ -4596,8 +4608,8 @@ def claim(board: Board, args) -> int:
         print(f"claimed {issue['id']} ({kind}{by}{counts_as}): {issue.get('title', '')}")
         if args.agreed and kind == 'review' and self_review_refusal(issue, actor):
             comment(issue['id'], agreed_review_text(actor, args.agreed))
-        if (word := issue.get('next_step') or kind) in STEPS and STEPS[word].then:
-            print('  next: ' + ' → '.join(text.format(id=issue['id'], on=issue['id']) for text in STEPS[word].then))
+        if then := CHILD_THEN if issue.get('next_step') == 'child' else STEPS[kind].then if kind in STEPS else ():
+            print('  next: ' + ' → '.join(text.format(id=issue['id'], on=issue['id']) for text in then))
         if resume := issue.get('resume_note'):  # printed once: the claim row cleared it
             print(f'  resume: {resume}')
         for blocker in board.foreign_waits(issue):  # an in-force ruling waits for planning only (r21-q139): the plan session removes it

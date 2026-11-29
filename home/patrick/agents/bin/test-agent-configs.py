@@ -9063,7 +9063,7 @@ def test_board_next(root: Path, board_env) -> None:
 
             with patch.object(board.Board, "ended", lambda self: {"dead0001"}):  # a session whose hold is gone
                 survey()
-            wanted = {word for word in board.STEPS if not word.startswith(("handed", "passed", "returned", "child"))}  # what a write prints, and the look-after child's continuation, are no rows
+            wanted = set(board.STEPS)
             if wanted - seen:
                 raise ValueError(f"the printed-command test must reach every step kind: missing {sorted(wanted - seen)}")
             if not {"claim", "handover", "return", "review open", "cr land", "unclaim", "take", "ruling release", "gate resolve", "undefer", "close"} <= printed:
