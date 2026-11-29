@@ -60,8 +60,31 @@ STALE_HOURS = 1  # a held work item without an update (fields, notes, comments) 
 DEEP_REVIEW = 'deep_review'  # item metadata a review sets to the failure path it escalates to deep-review; board show prints it
 FIELD_LIMIT = 2500  # characters a work item's description, design, acceptance or notes, and a return's finding, may hold (refused above)
 COMMENT_LIMIT = 1000  # characters a comment a session writes may hold (refused above; the board's packets are exempt) and plain show prints of one
-FIELD_RULE = ('Fields hold the current state; cite rulings and items by id; history stays in agents board bd history; long material goes in a linked doc; '
-              'open decisions (options, paths, trade-offs, planning) are questions (agents board ask ... --holds), not prose; '
+# The one owner of how a filing verb is printed in a refusal or hint (the scan test in test-agent-configs.py allows no other `agents board <filing verb>` literal):
+# FILING_FORMS has each verb's command with the arguments it requires (the VERBS examples hold concrete values and optional flags, so they do not fit), and
+# filing_names names verbs where no command is meant.
+# filing-forms begin
+FILING_FORMS = {
+    'file': 'agents board file "<title>" --kind <kind> --description-file <file>',
+    'add': 'agents board add <change request> "<title>" --kind <kind> --description-file <file>',
+    'task': 'agents board task "<title>" --description-file <file>',
+    'ask': 'agents board ask "<title>" --description-file <file> --holds <ids>|none',
+}
+
+
+def filing_form(verb: str, *more: str) -> str:
+    """The printable command of a filing verb, its required arguments included, then `more` (`--found-in <id>`)."""
+    return ' '.join((FILING_FORMS[verb], *more))
+
+
+def filing_names(*verbs: str) -> str:
+    """Filing verbs named in prose: `agents board file, task or ask`."""
+    return f"agents board {', '.join(verbs[:-1])} or {verbs[-1]}" if len(verbs) > 1 else f'agents board {verbs[0]}'
+# filing-forms end
+
+
+FIELD_RULE = (f'Fields hold the current state; cite rulings and items by id; history stays in agents board bd history; long material goes in a linked doc; '
+              f'open decisions (options, paths, trade-offs, planning) are questions ({filing_form("ask")}), not prose; '
               'a go to continue ("start it now?") is no decision and stays a plain ask.')  # the one text field export, the filing verbs' --help and the limit refusal print
 FIELD_LIMIT_TEXT = f"a work item's field holds up to {FIELD_LIMIT} characters (a decision's record is exempt)"
 WORKER_KINDS = ('implement', 'review')  # kinds workers take; an agent's pulls narrow them
@@ -929,7 +952,7 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
                     f"{issue['id']}: {issue['status']}, held by {issue.get('assignee') or 'nobody'}; its reviewer returns it: claim it first"),
     'open-parent': ('status.open-parent', lambda issue, board, reason, outcome, together, who: board and (cr := board.cr_of(issue['id'])) and cr != issue['id'] and board.by_id.get(cr, {}).get('status') == 'closed' and (
         f'it is an item of {cr}, which is closed (landed or dropped): an open item under it would be reached by no queue; file the work again in an open '
-        'change request (agents board add <change request> "<title>" --kind <kind> --description-file <file>). move re-parents only open items')),
+        f'change request ({filing_form("add")}). move re-parents only open items')),
 }
 
 
@@ -7241,7 +7264,7 @@ def type_refusal(types: list[str]) -> str | None:
         return 'a gate is a step only a person takes: agents board gate create --blocks <id> --reason "<why>" makes the human gate that holds an item up'
     bad = sorted({kind for kind in types if kind not in ITEM_TYPES})
     return (f"type {', '.join(bad)} is not a board type ({', '.join(ITEM_TYPES)}; board-core.md Kinds); "
-            'a bug, feature, design or cleanup is a task labelled kind:<kind> (a task node of a plan with that label; agents board file or add --kind for one item), a question is a decision node (agents board ask for one)') if bad else None
+            f'a bug, feature, design or cleanup is a task labelled kind:<kind> (a task node of a plan with that label; {filing_names("file", "add")} --kind for one item), a question is a decision node ({filing_names("ask")} for one)') if bad else None
 
 
 def setting_reason(issue: dict, name: str, value: str) -> str | None:
@@ -7410,8 +7433,8 @@ READ_GUARD = 'items are read through agents board show <ids> [--section …] [--
 # The one map from a bd write word to the board command that does it; None: no board command does it (raw only). The refusal warning,
 # pointer_for and every printed fix text use it (board_form, raw_form).
 BOARD_FOR = {
-    'create': 'agents board file, add, task or ask', 'new': 'agents board file, add, task or ask', 'q': 'agents board file, add or task',
-    'todo': 'agents board add or task (new), agents board close (done)', 'close': 'agents board close',
+    'create': filing_names('file', 'add', 'task', 'ask'), 'new': filing_names('file', 'add', 'task', 'ask'), 'q': filing_names('file', 'add', 'task'),
+    'todo': f"{filing_names('add', 'task')} (new), agents board close (done)", 'close': 'agents board close',
     'done': 'agents board close', 'comment': 'agents board comment', 'comments': 'agents board comment', 'note': 'agents board field (notes), agents board comment', 'claim': 'agents board claim',
     'unclaim': 'agents board unclaim', 'assign': 'agents board claim, agents board send, agents board route', 'priority': 'agents board update --priority', 'tag': 'agents board update --label',
     'label': 'agents board update --label / --unlabel', 'link': 'agents board link / agents board wait', 'reopen': 'agents board reopen', 'defer': 'agents board defer',
@@ -7519,7 +7542,7 @@ def kind_refusal(labels: list[str]) -> str | None:
 def label_refusal(labels: list[str]) -> str | None:
     bad = [label for label in labels if label.startswith(BOARD_LABEL_PREFIXES)]
     return (f"{', '.join(bad)}: the board routes on {' and '.join(BOARD_LABEL_PREFIXES)} labels; a queue changes by agents board send <person> <id> or "
-            'agents board route <person> <id> (lead), a find for another person is filed with agents board file, task or ask --for <person>') if bad else None
+            'agents board route <person> <id> (lead), a find for another person is filed with ' + filing_names('file', 'task', 'ask') + ' --for <person>') if bad else None
 
 
 def label_shape(label: str) -> str | None:
@@ -7559,7 +7582,7 @@ def parent_move_refusal(board: Board, ids: list[str], target: str | None) -> Boa
         for item_id in ids:
             if item_id in board.by_id and not queue_labels(board.routing(item_id)[0]) and board.queues(item_id) != (board.queues(target) if target else []):
                 return refuse('parent-child.queue', "only lead and solo sessions move an item's parent, which moves it to the parent's queue; file a find for another "
-                              'person with agents board file, task or ask --for <person>, and ask your lead to route the rest (agents board route)')
+                              'person with ' + filing_names('file', 'task', 'ask') + ' --for <person>, and ask your lead to route the rest (agents board route)')
     return None
 
 
@@ -7569,7 +7592,7 @@ def plan_queue_refusal(plan: dict) -> BoardError | None:
     named = queue_labels([label for node in plan['nodes'] for label in node.get('labels') or []])
     if any(label != mine for label in named) and not may_attend():
         return refuse('queue.attended', "only lead and solo sessions change an item into someone else's queue; file a find for another person with "
-                      'agents board file, task or ask --for <person>, and ask your lead to route the rest (agents board route)')
+                      + filing_names('file', 'task', 'ask') + ' --for <person>, and ask your lead to route the rest (agents board route)')
     return None
 
 
@@ -7616,7 +7639,7 @@ OLD_LINK_WORDS = {  # input words the board refuses -> the form that replaces th
     'waits-for': 'agents board wait <item> --on <target> --for "<input>" (a plan node: waits_on [{on, for}])',
     'conditional-blocks': 'agents board wait <item> --on <target> --for "<input>" (a plan node: waits_on [{on, for}])',
     'related': 'the link type relates-to',
-    'discovered-from': 'the found-in field: --found-in <id> on agents board file, add, task or ask (a plan node: found_in)',
+    'discovered-from': f"the found-in field: --found-in <id> on {filing_names('file', 'add', 'task', 'ask')} (a plan node: found_in)",
 }
 PAIR_VERBS = ('link', 'record')  # writers that add to a pair as it is; wait replaces the pair's relates-to link itself, a supersede's edge batch drops it
 RULING_LINKS = ('supersedes',)  # the edge rulings carry: ruling record, release and supersede own it, no other verb writes it
@@ -7731,8 +7754,8 @@ def parent_refusal(item_id: str) -> str:
 
 def filing_refusal(child: str, refusal: str, cr_id: str) -> str:
     """parent-child.refusal-text: the item-create refusal names the routes that work (nixes-psxz8)."""
-    return (f'{child}: filing into {refusal}; file it as a no-commit task (agents board task "<title>" --description-file <file> --found-in {cr_id}), as a new change request '
-            f'(agents board file "<title>" --kind <kind> --description-file <file> --found-in {cr_id}; several items in one agents board create --graph <plan.json>), or as a comment on {cr_id}')
+    return (f"{child}: filing into {refusal}; file it as a no-commit task ({filing_form('task', f'--found-in {cr_id}')}), as a new change request "
+            f"({filing_form('file', f'--found-in {cr_id}')}; several items in one agents board create --graph <plan.json>), or as a comment on {cr_id}")
 
 
 def supersede_who_refusal(board: Board, old: str, actor: str | None) -> BoardError | None:
@@ -8068,7 +8091,7 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
     for node in nodes:  # queue.route: only --for writes for:, and a node's queue is its creator's call on a parentless node (another person's: queue.attended)
         labels = node.get('labels') or []
         if filed := [label for label in labels if label.startswith(FOR_PREFIX)]:
-            raise refuse('queue.route', f"{node['key']}: {', '.join(filed)}: a find for another person is filed with agents board file, task or ask --for <person>")
+            raise refuse('queue.route', f"{node['key']}: {', '.join(filed)}: a find for another person is filed with {filing_names('file', 'task', 'ask')} --for <person>")
         if queue_labels(labels) and (node.get('parent') or node.get('parent_key') or node.get('parent_id') or node['key'] in children):
             raise refuse('queue.route', f"{node['key']}: {', '.join(queue_labels(labels))}: a part takes its parent's queue")
     for node in nodes:  # the limit a plain create had: a work item's long fields, not a decision's record
@@ -8609,7 +8632,7 @@ def reopen_command(board: Board, args) -> int:
     known_items(board, args.ids)
     crs = [item_id for item_id in args.ids if board.by_id[item_id].get('issue_type') == CR_TYPE]
     if crs:
-        raise bad_input(f"{', '.join(crs)} is a change request: closed means landed or rejected; a change that still has to land is a new change request (agents board file)")
+        raise bad_input(f"{', '.join(crs)} is a change request: closed means landed or rejected; a change that still has to land is a new change request ({filing_form('file')})")
     named: dict[str, list[str]] = {}
     for item_id in dict.fromkeys(args.ids):
         for old in ruling_ids(board.by_id[item_id], REPLACES) if board.by_id[item_id].get('issue_type') == 'decision' else ():
@@ -9812,7 +9835,7 @@ def item_node(args, key: str, type_: str, labels: list[str]) -> dict:
         if not target:
             raise bad_input(f'--deps takes type:ID, got {dep}')
         if kind == 'parent-child':
-            raise bad_input('a parent is agents board add <change request> (a graph node: parent)')
+            raise bad_input(f"a parent is {filing_form('add')} (a graph node: parent)")
         if kind == 'waits-on':
             waits_on.append({'on': target})
         else:
@@ -9864,9 +9887,9 @@ def for_person(plan: dict, target: str, verb: str) -> None:
 
 def loose_work_refusal(name: str) -> str:
     """Work that commits here belongs to a change request (model.md Types); only a no-commit task stands outside one."""
-    return (f'{name}: this would leave work outside a change request: file it in one (agents board add <change request> "<title>" --kind <kind> --description-file <file>, or agents board file "<title>" --kind <kind> --description-file <file>; a graph node\'s parent: agents board create --graph <plan.json>; '
-            f'a milestone or task is no change request; agents board move <id> --to <change request> for an existing task), or, for work that commits '
-            f'nothing to this repository, agents board task "<title>" --description-file <file>')
+    return (f"{name}: this would leave work outside a change request: file it in one ({filing_form('add')}, or {filing_form('file')}; a graph node's parent: "
+            f"agents board create --graph <plan.json>; a milestone or task is no change request; agents board move <id> --to <change request> for an existing task), "
+            f"or, for work that commits nothing to this repository, {filing_form('task')}")
 
 
 def write_plan(plan: dict, verb: str, args, holds_value: str | None = None) -> int:
@@ -9914,7 +9937,7 @@ def file_command(args) -> int:
                **({'priority': args.priority} if args.priority is not None else {}), **({'labels': args.label} if args.label else {}),
                **{name: getattr(args, name) for name in CR_SETTINGS if getattr(args, name)}}
     item['parent'] = 'change-request'
-    return write_plan(validate_plan({'nodes': [request, item]}, 'agents board file', GIVEN_NODE_KEYS), 'file', args)
+    return write_plan(validate_plan({'nodes': [request, item]}, f'agents board {args.command}', GIVEN_NODE_KEYS), 'file', args)
 
 
 def add_command(args) -> int:
@@ -9922,20 +9945,20 @@ def add_command(args) -> int:
     kind_flag_refusal(args)
     node = item_node(args, 'item', WORK_TYPE, [])
     node['labels'] = with_parent(node, [*args.label, KIND_LABEL + args.kind], args.parent)
-    return write_plan(validate_plan({'nodes': [node]}, 'agents board add', GIVEN_NODE_KEYS), 'add', args)
+    return write_plan(validate_plan({'nodes': [node]}, f'agents board {args.command}', GIVEN_NODE_KEYS), 'add', args)
 
 
 def task_command(args) -> int:
     """`board task "<title>"`: standalone work that commits nothing to this repository (ruling nixes-2xczf)."""
     node = item_node(args, 'item', WORK_TYPE, args.label)
     node[NO_COMMIT] = True
-    return write_plan(validate_plan({'nodes': [node]}, 'agents board task', GIVEN_NODE_KEYS), 'task', args)
+    return write_plan(validate_plan({'nodes': [node]}, f'agents board {args.command}', GIVEN_NODE_KEYS), 'task', args)
 
 
 def ask_command(args) -> int:
     """`board ask "<title>" --holds <ids>|none`: a question, a decision record that holds the named items up."""
     node = item_node(args, 'item', 'decision', args.label)
-    return write_plan(validate_plan({'nodes': [node]}, 'agents board ask', GIVEN_NODE_KEYS), 'ask', args, ','.join(args.holds) if args.holds else None)
+    return write_plan(validate_plan({'nodes': [node]}, f'agents board {args.command}', GIVEN_NODE_KEYS), 'ask', args, ','.join(args.holds) if args.holds else None)
 
 
 class Verb(NamedTuple):
@@ -10374,7 +10397,7 @@ def build_parser():
     sub = add('send', "move top-level items into a person's inbox, unrouted until their lead routes them (lead, solo or a person's terminal)", send)
     sub.add_argument('person')
     sub.add_argument('ids', nargs='+', type=board_id)
-    sub = add('create', 'create a planned set: --graph <plan.json> (nodes, edges) in one transaction; prints the ids. One item is agents board file, add, task or ask', create_command)
+    sub = add('create', 'create a planned set: --graph <plan.json> (nodes, edges) in one transaction; prints the ids. One item is ' + filing_names('file', 'add', 'task', 'ask'), create_command)
     sub.epilog = f'{FIELD_RULE} ({FIELD_LIMIT_TEXT})\n{sub.epilog}'
     sub.add_argument('--graph', metavar='PLAN', required=True,
                      help="a bd graph plan: {nodes: [{key, title, type, description, design, acceptance_criteria, priority, labels, "
@@ -10415,9 +10438,9 @@ def build_parser():
         sub.add_argument('--dry-run', action='store_true', help='validate the plan and its links without writing')
         return sub
 
-    filing('file', 'file new work: an item in its own new change request (kind bug, feature, design or cleanup is a label); prints both ids', file_command,
+    filing('file', 'file new work: an item in its own new change request (kind bug, feature, design or cleanup is a label; a queue: label goes on the request only); prints both ids', file_command,
            kind=True, settings=True)
-    filing('add', 'add an item to an existing open change request; prints the id', add_command, parent=True, kind=True, person=False)
+    filing('add', 'add an item to an existing open change request, copying its labels except its queue and kind; prints the id', add_command, parent=True, kind=True, person=False)
     filing('task', 'file standalone work that commits nothing to this repository (a probe, research, an outside step); prints the id', task_command)
     filing('ask', 'ask a question: a decision record that holds the items named by --holds up; prints the id', ask_command, holds=True)
     sub = add('setup', 'create this project\'s board, or bring an existing one to the current settings (safe to rerun)', setup)

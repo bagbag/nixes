@@ -4929,8 +4929,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                     raise ValueError(f"board create dry-run validates without writes: {code} {output} {errors} {fake.calls}")
                 if board.writes(["task", "T", "--dry-run"]) or not board.writes(["task", "--", "--dry-run"]):
                     raise ValueError("a dry-run filing is read-only, but a title after -- is text and the call writes")
-                if board.options_of(["task", "--", "--help"]) != ["task"] or not board.writes(["task", "--", "--help"]):
-                    raise ValueError("a title after -- is text: it is no help request, and the call writes")
+                moved = types.SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: "git@example.com:b.git")
+                moved_said = io.StringIO()
+                with patch.object(board, "find_shared", lambda directory=None: moved), contextlib.redirect_stderr(moved_said):
+                    moved_code = board.main(["task", "--", "--help"])
+                if moved_code != 1 or "this board moved" not in moved_said.getvalue():
+                    raise ValueError(f"a title after -- is text, no help request: a moved board refuses the write: {moved_code} {moved_said.getvalue()!r}")
                 if board.writes(["create", "--graph", "plan.json", "--dry-run"]) \
                         or board.writes(["ruling", "revise", "fx-old", "--dry-run"]):
                     raise ValueError("dry-run create and revise must skip shared-board write/sync hooks")
@@ -9266,6 +9270,7 @@ with open({str(log)!r}, "a") as handle:
     handle.write(json.dumps({{"args": args, "stdin": stdin, "plan": plan}}) + "\\n")
 items = [{{"id": "fx-" + name, "title": name, "status": "open", "issue_type": "task", "priority": 2, "labels": ["topic:t", "queue:ann"]}}
          for name in ("a", "b", "p", "x", "y")] + [{{"id": "fx-cr", "title": "cr", "status": "open", "issue_type": "change-request", "priority": 2}},
+           {{"id": "fx-kind", "title": "kind", "status": "open", "issue_type": "change-request", "priority": 2, "assignee": "9999aaaa", "labels": ["topic:x", "kind:feature", "queue:ann"]}},
            {{"id": "fx-done", "title": "landed", "status": "closed", "issue_type": "change-request", "priority": 2}}] \\
         + [{{"id": "fx-" + name, "title": name, "status": "open", "issue_type": "decision", "priority": 2}} for name in ("d", "e")]
 if args[:2] == ["config", "get"]:
@@ -9337,29 +9342,28 @@ else:
                  "parent": "change-request"}]
         if result.returncode != 0 or len(made) != 1 or nodes != want or result.stdout != "change-request fx-change-request-new\nitem fx-item-new\n":
             raise ValueError(f"board file must make the change request and its item with the kind label in one plan: {result.returncode} {result.stdout!r} {result.stderr!r} {nodes}")
+        # add: the request's labels come to the item but its kind and its queue
+        result, calls = run_fake("add", "fx-kind", "T", "--kind", "bug")
+        added = writes_of(calls, "create")[0]["plan"]["nodes"][0] if writes_of(calls, "create") else {}
+        if result.returncode != 0 or added.get("labels") != ["kind:bug", "topic:x"] or added.get("parent_id") != "fx-kind":
+            raise ValueError(f"board add must copy the request's labels except its kind and queue: {result.returncode} {result.stderr!r} {added}")
         # file: a queue label is the request's own (its item takes the request's queue); add copies the request's labels but its kind
         result, calls = run_fake("file", "T", "--kind", "bug", "-l", "queue:ann")
         nodes = writes_of(calls, "create")[0]["plan"]["nodes"] if writes_of(calls, "create") else [{}, {}]
         if result.returncode != 0 or nodes[0].get("labels") != ["queue:ann"] or nodes[1].get("labels") != ["kind:bug"]:
             raise ValueError(f"board file must give a queue label to the request, not its item: {result.returncode} {result.stderr!r} {nodes}")
-        copied = board.with_parent({}, ["kind:bug"], "fx-cr", types.SimpleNamespace(by_id={"fx-cr": {"id": "fx-cr", "labels": ["topic:x", "kind:feature", "queue:ann"]}}))
-        if copied != ["kind:bug", "topic:x"]:
-            raise ValueError(f"add copies the request's labels except its kind and its queue: {copied}")
-        # every filing command a refusal prints parses and runs (placeholders filled), not just names a verb
+        # one owner prints each filing verb: its form carries every argument the verb needs, and no other `agents board <filing verb>` literal is in the source
         parser = board.build_parser()[0]
-        stub = types.SimpleNamespace(cr_of=lambda item: "fx-cr", by_id={"fx-cr": {"status": "closed"}})
-        texts = [board.loose_work_refusal("x"), board.filing_refusal("x", "r", "fx-cr"), board.GUARDS["open-parent"][1]({"id": "x"}, stub, None, None, frozenset(), "w")]
-        printed = 0
-        for text in texts:
-            for found in re.finditer(r"agents board (file|add|task|ask|create) ([^;,)]*)", text):
-                words = shlex.split(re.sub(r"<change request>", "fx-cr", re.sub(r"<(kind)>", "bug", re.sub(r"<(file|plan\.json)>", "x.md", found.group(2)))).replace("<id>", "fx-x"))
-                try:
-                    args = parser.parse_args([found.group(1), *words])
-                except SystemExit:
-                    raise ValueError(f"a printed command must parse: agents board {found.group(1)} {found.group(2)!r} in {text!r}") from None
-                printed += 1
-        if printed < 5:
-            raise ValueError(f"the refusal texts print filing commands: {printed}")
+        for verb, form in board.FILING_FORMS.items():
+            words = shlex.split(form.replace("<change request>", "fx-cr").replace("<kind>", "bug").replace("<file>", "x.md").replace("<ids>|none", "none").replace("<title>", "T"))
+            args = parser.parse_args(words[2:])
+            if args.command != verb or not args.description_file or (verb in ("file", "add") and not args.kind) or (verb == "ask" and not args.holds):
+                raise ValueError(f"the printable form of {verb} must set the arguments the verb needs: {form!r} {args}")
+        source = (root / "bin" / "board").read_text(encoding="utf-8")
+        owner = re.sub(r"# filing-forms begin.*?# filing-forms end", "", source, flags=re.S)
+        copies = [line.strip()[:100] for line in owner.splitlines() if re.search(r"agents board (file|add|task|ask)\b", line) and not re.match(r"\s+'(file|add|task|ask)': Verb\(", line)]
+        if copies:
+            raise ValueError(f"a filing verb is printed through filing_form or filing_names, never a hand-written copy: {copies}")
         # task: standalone work that commits nothing
         result, calls = run_fake("task", "T")
         if result.returncode != 0 or writes_of(calls, "create")[0]["plan"]["nodes"][0].get("metadata") != {"no_commit": True} or "parent" in writes_of(calls, "create")[0]["plan"]["nodes"][0]:

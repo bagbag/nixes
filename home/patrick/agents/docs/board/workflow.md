@@ -12,8 +12,8 @@ Owner of the rule: `agents board next` answers "what can I do now" from the boar
 
 One verb per shape, so the right shape is the only path (nixes-fe4am, nixes-2xczf); each is a plan that `create_plan` checks whole before one transaction writes it, under its own `MOVES` creation rows.
 
-- `file "<title>" --kind <bug|feature|design|cleanup>`: an item in its own new CR, both in one plan (a failure leaves no empty CR). The CR takes the title, description, priority, `--look`, `--view` and the labels (not the kind); the item takes the title, description, priority, design, acceptance, dependencies, `--found-in` and the labels plus `kind:<kind>`. Prints `change-request <id>` and `item <id>`.
-- `add <cr> "<title>" --kind <kind>`: an item in an existing CR, which must be open and which the caller may file into (`ITEM_CREATE`); the item copies the CR's labels, not its queue. Handover then refuses until the item is closed or moved.
+- `file "<title>" --kind <bug|feature|design|cleanup>`: an item in its own new CR, both in one plan (a failure leaves no empty CR). The CR takes the title, description, priority, `--look`, `--view` and the labels (not the kind; a `queue:` label goes on the CR only, the item takes its queue); the item takes the title, description, priority, design, acceptance, dependencies, `--found-in` and the labels plus `kind:<kind>`. Prints `change-request <id>` and `item <id>`.
+- `add <cr> "<title>" --kind <kind>`: an item in an existing CR, which must be open and which the caller may file into (`ITEM_CREATE`); the item copies the CR's labels except its queue and its kind (`--kind` is the item's own). Handover then refuses until the item is closed or moved.
 - `task "<title>"`: standalone work that commits nothing to this repository (a probe, research, an outside step).
 - `ask "<title>" --holds <ids>|none`: a question; `--holds` is required and names the items it holds up.
 - All four take the title, `--priority`, `--label`, the description, design and acceptance files, `--deps`, `--found-in` and `--dry-run`; `file`, `task` and `ask` take `--for <person>` (a find for another person; `add` joins a CR and takes its queue).
