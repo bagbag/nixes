@@ -31,7 +31,7 @@ export const BOARD_COUNTS = { ...COUNTS, toImplement: { ready: 90, held: 1, wait
 
 /** `board console` held rows: `count` decided records held by `holder` (the session's actor, or `actor/worker`). */
 export const decided = (count: number, holder = '617adf08'): { id: string; holder: string; status: string; mark: null }[] =>
-  Array.from({ length: count }, (_, i) => ({ id: `fx-d${holder.length}${i}`, holder, status: 'decided', mark: null }))
+  Array.from({ length: count }, (_, i) => ({ id: `fx-${holder.replace('/', '-')}-d${i}`, holder, status: 'decided', mark: null }))
 
 export function roundJson(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {

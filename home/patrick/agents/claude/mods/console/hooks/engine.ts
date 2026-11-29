@@ -256,7 +256,7 @@ export function parseBoardConsole(raw: unknown): Omit<ConsoleBoard, 'agents' | '
 
 /** The registry entry (`session show`, its owner), or null while the session has no registered role. */
 export async function readRole($: $, session: string): Promise<ConsoleRole | null> {
-  const raw = record(JSON.parse(stdoutOf('session show', await registry($, ['show', session]))))
+  const raw = record(jsonOf('session show', await registry($, ['show', session])))
   const role = text(raw.role)
   return role === '' ? null : { session, role, actor: text(raw.actor), tool: text(raw.tool) }
 }

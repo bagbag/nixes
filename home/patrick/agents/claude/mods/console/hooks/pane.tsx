@@ -34,6 +34,11 @@ const LABEL = 11
 const COUNT_LABEL_WIDTH = Math.max(...COUNT_GROUPS.map(group => group.key.length)) + 2
 const SESSION_COLUMNS = { role: 7, tool: 8, actor: 10, pulls: 9, holds: 9, workers: 13, state: 9 } as const
 
+/** The model's proposed rounds alone, as `suggestions` lists them: what /start-round and the /console text read (neither takes a release). */
+export const proposedRounds = (round: ConsoleRound | null): Extract<ConsoleSuggestion, { kind: 'round' }>[] =>
+  round === null || isRoundOpen(round) ? []
+    : (round.next?.rounds ?? []).map((one, i) => ({ ...one, kind: 'round' as const, key: `round-${i}`, number: i + 1, isCompacting: one.fresh && round.isContextLarge, isRecommended: false }))
+
 /**
  * The steps to offer while no run is open: the model's proposed rounds (the first recommended), then the pending release
  * (`releasable` records: `releasableCount`), then a compact-only proposal (a stored proposal without rounds). Only a large context compacts: the model knows a round reuses nothing, the console knows
@@ -43,11 +48,10 @@ const SESSION_COLUMNS = { role: 7, tool: 8, actor: 10, pulls: 9, holds: 9, worke
 export function suggestions(round: ConsoleRound | null, releasable: number): ConsoleSuggestion[] {
   if (round === null || isRoundOpen(round)) return []
   const rounds = round.next?.rounds
-  const isLarge = round.isContextLarge
   const found: ConsoleSuggestion[] = [
-    ...(rounds ?? []).map((one, i) => ({ ...one, kind: 'round' as const, key: `round-${i}`, number: i + 1, isCompacting: one.fresh && isLarge, isRecommended: false })),
+    ...proposedRounds(round),
     ...(releasable === 0 ? [] : [{ kind: 'release' as const, key: 'release', count: releasable, isRecommended: false }]),
-    ...(rounds !== undefined && rounds.length === 0 && isLarge ? [{ kind: 'compact' as const, key: 'compact', isRecommended: false }] : []),
+    ...(rounds !== undefined && rounds.length === 0 && round.isContextLarge ? [{ kind: 'compact' as const, key: 'compact', isRecommended: false }] : []),
   ]
   return found.map((one, i) => ({ ...one, isRecommended: i === 0 }))
 }
@@ -288,8 +292,8 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
 
   // One session's row: role, tool, actor, pulls, holds, the workers cap (a select where it can be set) and state.
   const sessionRow = (session: ConsoleSession) => {
-      if (session.pulls.length > 0) hint.add(`pulls-${session.session}`, `${session.actor} pulls: ${session.pulls.join(', ')}`)
-      hint.add(`workers-${session.session}`, `How many workers ${session.actor} keeps running`)
+    if (session.pulls.length > 0) hint.add(`pulls-${session.session}`, `${session.actor} pulls: ${session.pulls.join(', ')}`)
+    hint.add(`workers-${session.session}`, `How many workers ${session.actor} keeps running`)
     return (
       <Box key={`session-${session.session}`} flexDirection="row">
         <Box width={SESSION_COLUMNS.role} flexShrink={0}><Text>{roleText(session.role)}</Text></Box>
@@ -664,7 +668,6 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
     )
   }
   type CrFact = { key: string; text: string; color: string; hover?: string }
-  type CrColumn = 'priority' | 'unblocks'
   /** One request's line-two parts: the aligned columns and the right group; their hovers are added here. */
   const crFacts = (cr: ConsoleCr) => {
     const check = crRowCheckText(cr)
@@ -676,7 +679,7 @@ export async function drawPane($: $, e: { surface: string; props: RenderPropsOf[
     if (unblocks !== null) hint.add(`unblocks-${cr.id}`, crUnblocksHint(cr, boardPrefix))
     const raised = crPriorityHint(cr, boardPrefix)
     if (raised !== null) hint.add(`priority-${cr.id}`, raised)
-    const columns: (CrFact & { key: CrColumn })[] = [
+    const columns: (CrFact & { key: 'priority' | 'unblocks' })[] = [
       { key: 'priority', text: crPriorityText(cr), color: 'inactive', ...(raised === null ? {} : { hover: `priority-${cr.id}` }) },
       { key: 'unblocks', text: unblocks ?? '', color: 'inactive', ...(unblocks === null ? {} : { hover: `unblocks-${cr.id}` }) },
     ]
