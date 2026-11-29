@@ -1802,7 +1802,7 @@ def t_guards() -> None:
             thread.join()
         return results
 
-    guarded = create('a', 'guards: the guard itself', '--no-commit', kind='task')
+    guarded = create('a', 'guards: the guard itself', kind='task')
     first = raw('a', 'update', guarded, '--assignee', 'closer-one', '--if-assignee', '', '--if-status', 'open', '--json')
     second = raw('a', 'update', guarded, '--assignee', 'closer-two', '--if-assignee', '', '--if-status', 'open', '--json')
     check(first[0] == 0 and second[0] == 13 and row(guarded).get('assignee') == 'closer-one',

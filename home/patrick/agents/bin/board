@@ -7731,8 +7731,8 @@ def parent_refusal(item_id: str) -> str:
 
 def filing_refusal(child: str, refusal: str, cr_id: str) -> str:
     """parent-child.refusal-text: the item-create refusal names the routes that work (nixes-psxz8)."""
-    return (f'{child}: filing into {refusal}; file it as a no-commit task (agents board task --found-in {cr_id}), as a new change request '
-            f'(agents board file --found-in {cr_id}; several items in one agents board create --graph), or as a comment on {cr_id}')
+    return (f'{child}: filing into {refusal}; file it as a no-commit task (agents board task "<title>" --found-in {cr_id}), as a new change request '
+            f'(agents board file "<title>" --kind <kind> --found-in {cr_id}; several items in one agents board create --graph), or as a comment on {cr_id}')
 
 
 def supersede_who_refusal(board: Board, old: str, actor: str | None) -> BoardError | None:
