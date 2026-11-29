@@ -929,7 +929,7 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
                     f"{issue['id']}: {issue['status']}, held by {issue.get('assignee') or 'nobody'}; its reviewer returns it: claim it first"),
     'open-parent': ('status.open-parent', lambda issue, board, reason, outcome, together, who: board and (cr := board.cr_of(issue['id'])) and cr != issue['id'] and board.by_id.get(cr, {}).get('status') == 'closed' and (
         f'it is an item of {cr}, which is closed (landed or dropped): an open item under it would be reached by no queue; file the work again in an open '
-        'change request (agents board add <change request> "<title>" --kind <kind>). move re-parents only open items')),
+        'change request (agents board add <change request> "<title>" --kind <kind> --description-file <file>). move re-parents only open items')),
 }
 
 
@@ -8122,9 +8122,9 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
 
 
 def inherited_labels(parent: dict, labels: list[str]) -> list[str]:
-    """The labels a new part copies from its parent (bd copies none): all but the routing ones; a part takes its parent's queue, and an
+    """The labels a new part copies from its parent (bd copies none): all but the routing ones and the kind (a part has its own); a part takes its parent's queue, and an
     inbox parent's for: is that parent's alone."""
-    return [label for label in parent.get('labels') or [] if not label.startswith(BOARD_LABEL_PREFIXES) and label not in labels]
+    return [label for label in parent.get('labels') or [] if not label.startswith((*BOARD_LABEL_PREFIXES, KIND_LABEL)) and label not in labels]
 
 
 def create_item(board: Board, title: str, kind: str, parent: str | None = None, deps: list[tuple[str, str]] = (), holds: list[str] = (),
@@ -9796,7 +9796,7 @@ def read_text_arg(path: str) -> str:
 def item_node(args, key: str, type_: str, labels: list[str]) -> dict:
     """The plan node the flags of a filing verb describe (title, priority, the three long fields, `labels` as given, deps, found-in). bd's graph node fields
     were verified against a board: acceptance_criteria, labels, metadata, priority, parent_id (an existing parent: bd copies
-    none of its labels, so the caller copies them as `create --parent` did), deps ({target, type}: this item depends on target)."""
+    none of its labels, so the caller copies them: with_parent), deps ({target, type}: this item depends on target)."""
     node: dict = {'key': key, 'title': args.title, 'type': type_}
     if args.priority is not None:
         node['priority'] = args.priority
@@ -9864,9 +9864,9 @@ def for_person(plan: dict, target: str, verb: str) -> None:
 
 def loose_work_refusal(name: str) -> str:
     """Work that commits here belongs to a change request (model.md Types); only a no-commit task stands outside one."""
-    return (f'{name}: this would leave work outside a change request: file it in one (agents board add <change request> "<title>" --kind <kind> --description-file <file>, or agents board file; a graph node\'s parent: agents board create --graph <plan.json>; '
-            f'a milestone or task is no change request; agents board move <id> --to <change request> for an existing task), or agents board task for work that commits '
-            f'nothing to this repository')
+    return (f'{name}: this would leave work outside a change request: file it in one (agents board add <change request> "<title>" --kind <kind> --description-file <file>, or agents board file "<title>" --kind <kind> --description-file <file>; a graph node\'s parent: agents board create --graph <plan.json>; '
+            f'a milestone or task is no change request; agents board move <id> --to <change request> for an existing task), or, for work that commits '
+            f'nothing to this repository, agents board task "<title>" --description-file <file>')
 
 
 def write_plan(plan: dict, verb: str, args, holds_value: str | None = None) -> int:
@@ -9908,8 +9908,8 @@ def kind_flag_refusal(args) -> None:
 def file_command(args) -> int:
     """`board file "<title>" --kind <kind>`: new work as an item in its own new change request, made in one transaction (a failure leaves no empty request)."""
     kind_flag_refusal(args)
-    labels = [*args.label, KIND_LABEL + args.kind]
-    item = item_node(args, 'item', WORK_TYPE, labels)
+    queue = queue_labels(args.label)  # the request's own: its item takes its queue
+    item = item_node(args, 'item', WORK_TYPE, [*(label for label in args.label if label not in queue), KIND_LABEL + args.kind])
     request = {'key': 'change-request', 'title': args.title, 'type': CR_TYPE, 'description': item.get('description', ''),
                **({'priority': args.priority} if args.priority is not None else {}), **({'labels': args.label} if args.label else {}),
                **{name: getattr(args, name) for name in CR_SETTINGS if getattr(args, name)}}
@@ -10035,9 +10035,14 @@ def bd_word(argv: list[str]) -> str:
     return argv[at] if at < len(argv) else ''
 
 
+def options_of(argv: list[str]) -> list[str]:
+    """The arguments before a `--`: after it they are text (a title that reads like an option)."""
+    return argv[:argv.index('--')] if '--' in argv else argv
+
+
 def is_dry_run(argv: list[str]) -> bool:
     """A verb's check-only form: no write, no sync."""
-    return '--dry-run' in argv[:argv.index('--') if '--' in argv else len(argv)] and (argv[:1] in (['create'], *([word] for word in FILING_VERBS)) or argv[:2] in (['ruling', 'revise'], ['ruling', 'release']))
+    return '--dry-run' in options_of(argv) and (argv[:1] in (['create'], *([word] for word in FILING_VERBS)) or argv[:2] in (['ruling', 'revise'], ['ruling', 'release']))
 
 
 def writes(argv: list[str]) -> bool:
@@ -10075,7 +10080,7 @@ def main(argv: list[str] | None = None) -> int:
 
     word = bd_word(argv) if argv[:1] == ['bd'] else (argv[0] if argv else '')
     dry_run = is_dry_run(argv)
-    bare = bool({'-h', '--help'} & set(argv)) or argv in (['cr'], ['ruling'], ['review'])  # a bare group only lists its verbs
+    bare = bool({'-h', '--help'} & set(options_of(argv))) or argv in (['cr'], ['ruling'], ['review'])  # a bare group only lists its verbs
     if not bare and not dry_run and (word not in BD_NO_PULL if argv[:1] == ['bd'] else verb_named(word).pulls):
         quietly(shared.before)
     if not bare and shared.moved() and (writes(argv) or verb_named(argv[0]).syncs_itself):
