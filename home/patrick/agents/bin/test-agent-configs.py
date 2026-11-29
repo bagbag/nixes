@@ -8731,6 +8731,32 @@ def test_board(root: Path, board_env, part: str) -> None:
                                 or config_of("branch.cr/lr1f.merge") != "refs/heads/main" or git("branch", "--list", "review/lr1*") \
                                 or not any(w[:2] == ["update", "lr1f"] and f"base_sha={tip}" in " ".join(w) and "base=main" in " ".join(w) for w in fake.writes()):
                             raise ValueError(f"cr edits --commit of a landed review must make a follow-up holding the user's commits on cr/<follow-up>: {code} {output} {errors} {fake.writes()}")
+                        # a stop between the branch and the worktree move: the rerun finds the follow-up by its tag and finishes
+                        issues3, tip3, wt3 = make_cr("lr3", "lr3.txt", "third\n")
+                        base3 = at_main()
+                        git("merge", "-q", "--ff-only", tip3)
+                        git("worktree", "remove", "--force", str(wt3))
+                        git("branch", "-D", "cr/lr3")
+                        landed3 = [{**issues3[0], "status": "closed", "closed_at": "2026-10-22T13:00:00Z", "metadata": {**issues3[0]["metadata"], "outcome": "landed", "landing": tip3, "check_base_tip": base3}}]
+                        follow3 = {**cr_issue("lr3f", "open", base="main"), "external_ref": f"follow-up:lr3:{tip3[:12]}", "metadata": {}}
+                        invoke(["review", "open", "lr3"], Fake(landed3), "lead0001")
+                        wt3 = Path(repo_root, ".worktrees", "lr3")
+                        Path(wt3, "lr3.txt").write_text("edited three\n", encoding="utf-8")
+                        real_git = board.git
+
+                        def stops_on_move(root, *args, **kwargs):
+                            if args[:2] == ("worktree", "move"):
+                                raise board.fault("stopped")
+                            return real_git(root, *args, **kwargs)
+                        with patch.object(board, "git", stops_on_move):
+                            code, _, errors = invoke(["cr", "edits", "lr3", "--tip", tip3, "--commit", "-m", "three"], Fake([*landed3, follow3]), "lead0001")
+                        if not code or not git("branch", "--list", "cr/lr3f") or not wt3.exists():
+                            raise ValueError(f"the stopped cr edits must leave the branch renamed and the worktree where it was: {code} {errors}")
+                        code, output, errors = invoke(["cr", "edits", "lr3", "--tip", tip3, "--commit", "-m", "three"], Fake([*landed3, follow3]), "lead0001")
+                        moved3 = Path(repo_root, ".worktrees", "lr3f")
+                        if code or not moved3.is_dir() or wt3.exists() or attached(moved3) != "refs/heads/cr/lr3f" or git("log", "-1", "--format=%s", cwd=moved3) != "three" \
+                                or git("branch", "--list", "review/lr3*") or config_of("branch.cr/lr3f.merge") != "refs/heads/main":
+                            raise ValueError(f"a rerun of cr edits on a landed review must finish the follow-up: {code} {output} {errors}")
                         # the landed list: since the caller's marker, with the items' outcomes; --seen moves the marker
                         older = {**issues[0], "id": "lr0", "title": "an older landing", "status": "closed", "closed_at": "2026-10-20T12:00:00Z", "metadata": {"outcome": "landed"}}
                         code, output, errors = invoke(["landed"], Fake([older, *landed]), "lead0001")
@@ -17371,6 +17397,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     WORLD[-1]["dependencies"].append({"issue_id": "r-ruleold", "depends_on_id": "r-rule", "type": "supersedes"})
     choice_text = "## Question\nq\n## Alternatives Considered\na\n## Decision\nd\n## Rationale\nr\n## Rule owner\nx\n## Reversal\nundo it\n"
     WORLD += [record("r-choice", "decision", status="in_force", metadata={"choice": "unratified"}, description=choice_text),
+              record("r-choice2", "decision", status="in_force", metadata={"choice": "unratified"}, description=choice_text.replace("undo it", "undo the second")),
               record("r-choiced", "decision", status="in_force", metadata={"choice": "ratified"}, description=choice_text)]
 
     def W(*edges, **changes):
@@ -17380,6 +17407,14 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         for waiter, target, kind in edges:
             by_id[waiter]["dependencies"] = [*by_id[waiter]["dependencies"], {"issue_id": waiter, "depends_on_id": target, "type": kind}]
         return issues
+
+    def ratify_no_list():
+        code, out, err, fake = run(["ratify", "r-choice", "r-choice2", "no"], actor=solo)
+        plans = [node for plan in fake.graphs.values() for node in plan["nodes"]]
+        closed = [w[1] for w in fake.writes() if w[0] == "update" and "outcome=rejected" in w and "--status" in w]
+        if code or sorted(n.get("external_ref") for n in plans) != ["reverses:r-choice", "reverses:r-choice2"] or sorted(closed) != ["r-choice", "r-choice2"] \
+                or "undo the second" not in next(n for n in plans if n["external_ref"].endswith("2"))["description"]:
+            raise ValueError(f"ratify no on a list must file each recorded reversal as its own change request and close every choice rejected: {code} {out} {err} {fake.writes()}")
 
     def ratify_no_files_once():
         code, out, err, fake = run(["ratify", "r-choice", "no"], actor=solo)
@@ -18227,6 +18262,8 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                 # nixes-cop95: a verdict on a list is checked whole before the first write, and a no files its reversal once
                 "ratify checks every choice before the first write": refused(["ratify", "r-choice", "r-rule", "yes"], "not a choice record", cell="status.row", actor=solo),
                 "ratify no names the change request its reversal filed, and a rerun finds it by its tag": lambda case_cell=None: ratify_no_files_once(),
+                "ratify yes writes every choice of the list": wrote(["ratify", "r-choice", "r-choice2", "yes"], lambda w, f: all(update_has(one, "choice=ratified")(w, f) for one in ("r-choice", "r-choice2")), actor=solo),
+                "ratify no files one change request per choice of the list and closes each rejected": lambda case_cell=None: ratify_no_list(),
                 "ratify is the user's, not a worker's": refused(["ratify", "r-choice", "yes"], "lead or solo", cell="status.row", actor=agent),
                 "R1 record stops before superseding when a replaced record's waiter cannot be moved": lambda case_cell=None: record_stops_on_failed_transfer(),
                 "malformed --inputs are bad input before any write": lambda case_cell=None: malformed_inputs(),

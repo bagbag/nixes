@@ -7157,53 +7157,61 @@ def landed_open(board: Board, cr: dict) -> int:
 
 def landed_edits(board: Board, cr: dict, args, main: Path) -> int:
     """`cr edits` on a landed change request: prints the user's edits of its review (commits after the landing and uncommitted changes), or with
-    --commit makes them a follow-up change request: the review's branch becomes `cr/<follow-up>` with its worktree, based on the target at the landing.
-    A rerun after a stop finds the follow-up by its tag and finishes what is left."""
+    --commit makes them a follow-up change request: the review's branch becomes `cr/<follow-up>` and its worktree follows, based on the target at the
+    landing. A rerun after a stop finds the follow-up by its tag, and finishes from wherever the branch and worktree stand."""
     base, tip = landed_range(cr, main)
     if rev(main, args.tip) != tip:
         raise refuse('meta.edits', f"{args.id}: it landed at {tip[:12]}, not {args.tip}")
     wt, (branch, base_branch) = cr_worktree(main, args.id), review_branches(args.id)
-    if not linked_worktree(wt) or git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.strip() != f'refs/heads/{branch}':
-        raise refuse('meta.edits', f'{args.id}: your review is not open (or its worktree is off {branch}): agents board review open {args.id} first')
-    head = rev(main, f'refs/heads/{branch}')
-    tree = review_edits_tree(main, wt, head)
-    commits = git_text(main, 'rev-list', '--reverse', f'{tip}..{head}').split()
-    dirty = tree != git_text(main, 'rev-parse', f'{head}^{{tree}}').strip()
-    names = git_text(main, 'diff', '--name-status', tip, tree).splitlines()
-    if not commits and not names:
-        print(f'no edits in {wt} against {tip[:12]}')
-        return 0
-    if not args.commit:
-        print(f'edits in {wt} against {tip[:12]} ({len(commits)} commits, {len(names)} files):' + ''.join(f'\n  {row}' for row in names)
-              + f"\n\n{git_text(main, 'diff', '--binary', '--no-color', tip, tree)}", end='')
-        return 0
-    if row_refusal(board, cr, 'review open'):
-        raise refuse('meta.edits', 'only a lead or solo session, or a person, commits the review edits')
-    if dirty and not args.message:
-        raise bad_input('--commit needs -m <message> when the review holds uncommitted changes')
     tag = f'follow-up:{args.id}:{tip[:12]}'
-    made = tagged(tag) or create_item(board, f"Follow-up to {cr.get('title', '')}: review edits", CR_TYPE, verb='review', external_ref=tag, priority=cr.get('priority', 2),
-                                      labels=[label for label in cr.get('labels') or [] if label.startswith('topic:')],
-                                      description=f"The user's edits to {cr.get('title', '')} ({args.id}), made in its review folder on top of its landing {tip[:12]}; "
-                                                  'they are this change request\'s commits, to check and land like any other change.', deps=[('relates-to', args.id)])
-    follow = next(iter(bd_show([made], comments=False)), None)
-    if follow is None:
-        raise fault(f'{made}: created, but not readable; run this command again')
-    commit = edits_commit(main, head, tree, args.message) if dirty else None
-    final, new_branch, new_wt = commit or head, cr_branch(made), cr_worktree(main, made)
-    if commit and git(main, 'update-ref', f'refs/heads/{branch}', commit, head, check=False).returncode != 0:
-        raise fault(f'{args.id}: {branch} moved meanwhile; nothing committed')
-    if commit:
-        git(wt, 'reset', '-q', commit)  # the branch already is there: the index follows, the files are its tree
-    target = target_branch(board, main)
-    put_meta(follow, base=target, base_sha=tip, review_edits=json.dumps([{'commit': c} for c in [*commits, *([commit] if commit else [])]]))
-    git(main, 'branch', '-m', branch, new_branch)
-    git(main, 'worktree', 'move', str(wt), str(new_wt))
+    made = tagged(tag) if args.commit else None
+    new_branch = cr_branch(made) if made else None
+    renamed = bool(made) and rev(main, f'refs/heads/{new_branch}') is not None  # an earlier run got as far as the branch
+    if not renamed:
+        if not linked_worktree(wt) or git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.strip() != f'refs/heads/{branch}':
+            raise refuse('meta.edits', f'{args.id}: your review is not open (or its worktree is off {branch}): agents board review open {args.id} first')
+        head = rev(main, f'refs/heads/{branch}')
+        tree = review_edits_tree(main, wt, head)
+        commits = git_text(main, 'rev-list', '--reverse', f'{tip}..{head}').split()
+        dirty = tree != git_text(main, 'rev-parse', f'{head}^{{tree}}').strip()
+        names = git_text(main, 'diff', '--name-status', tip, tree).splitlines()
+        if not commits and not names:
+            print(f'no edits in {wt} against {tip[:12]}')
+            return 0
+        if not args.commit:
+            print(f'edits in {wt} against {tip[:12]} ({len(commits)} commits, {len(names)} files):' + ''.join(f'\n  {row}' for row in names)
+                  + f"\n\n{git_text(main, 'diff', '--binary', '--no-color', tip, tree)}", end='')
+            return 0
+        if row_refusal(board, cr, 'review open'):
+            raise refuse('meta.edits', 'only a lead or solo session, or a person, commits the review edits')
+        if dirty and not args.message:
+            raise bad_input('--commit needs -m <message> when the review holds uncommitted changes')
+        made = made or create_item(board, f"Follow-up to {cr.get('title', '')}: review edits", CR_TYPE, verb='review', external_ref=tag, priority=cr.get('priority', 2),
+                                   labels=[label for label in cr.get('labels') or [] if label.startswith('topic:')],
+                                   description=f"The user's edits to {cr.get('title', '')} ({args.id}), made in its review folder on top of its landing {tip[:12]}; "
+                                               'they are this change request\'s commits, to check and land like any other change.', deps=[('relates-to', args.id)])
+        follow = next(iter(bd_show([made], comments=False)), None)
+        if follow is None:
+            raise fault(f'{made}: created, but not readable; run this command again')
+        commit = edits_commit(main, head, tree, args.message) if dirty else None
+        if commit and git(main, 'update-ref', f'refs/heads/{branch}', commit, head, check=False).returncode != 0:
+            raise fault(f'{args.id}: {branch} moved meanwhile; nothing committed')
+        if commit:
+            git(wt, 'reset', '-q', commit)  # the branch already is there: the index follows, the files are its tree
+        new_branch = cr_branch(made)
+        put_meta(follow, base=target_branch(board, main), base_sha=tip, review_edits=json.dumps([{'commit': c} for c in [*commits, *([commit] if commit else [])]]))
+        git(main, 'branch', '-m', branch, new_branch)
+    elif not args.commit:
+        print(f'{args.id}: your edits are already the follow-up {made} (branch {new_branch}); nothing to show')
+        return 0
+    new_wt = cr_worktree(main, made)
+    if wt.exists() and not new_wt.exists():
+        git(main, 'worktree', 'move', str(wt), str(new_wt))
     drop_upstream(main, branch)
-    set_upstream(main, new_branch, target)
+    set_upstream(main, new_branch, target_branch(board, main))
     if rev(main, f'refs/heads/{base_branch}'):
         git(main, 'update-ref', '-d', f'refs/heads/{base_branch}')
-    print(f"{made}: follow-up to {args.id}: your {len(commits) + (1 if commit else 0)} commits are its branch {new_branch} in {new_wt} (tip {final[:12]}); a session claims it to hand it over")
+    print(f"{made}: follow-up to {args.id}: your edits are its branch {new_branch} in {new_wt} (tip {rev(main, f'refs/heads/{new_branch}')[:12]}); a session claims it to hand it over")
     return 0
 
 

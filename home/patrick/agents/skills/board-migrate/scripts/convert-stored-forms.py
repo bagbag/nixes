@@ -366,8 +366,9 @@ def confirmed_ruling(question: dict) -> str | None:
 
 def confirmations(b: Board, left: list[str]) -> list[Step]:
     """Each stored confirmation question, open or closed, becomes a verdict on its ruling's choice record: an open one leaves the choice awaiting the user
-    (the question closes dropped, the choice record replaces it); a closed one was answered (the ruling stayed in force: confirmed, or it would be
-    superseded) so its choice is ratified, unless it was dropped unanswered. A ruling already closed superseded or rejected keeps nothing to judge."""
+    (the question closes dropped, the choice record replaces it); a closed one with a known outcome other than dropped was answered, and its ruling is
+    still in force (confirmed), so its choice is ratified. Nothing is guessed: a closed question with no outcome waits for the agent to settle it (the
+    outcomes phase lists it), a dropped one was never answered, and a ruling a live record replaces is being revised, not confirmed."""
     steps = []
     for question in b.issues.values():
         rid = confirmed_ruling(question) if question.get('issue_type') == 'decision' else None
@@ -377,10 +378,14 @@ def confirmations(b: Board, left: list[str]) -> list[Step]:
                 left.append(Blocks(f'{question["id"]}: a confirmation question of {rid}, which is no ruling here; close it by hand'))
             continue
         judged = ruling['status'] == 'in_force' or ruling['status'] == 'closed' and meta(ruling).get('outcome') == 'planned'
-        answered = question['status'] == 'closed' and meta(question).get('outcome') != 'dropped'
+        closed, outcome = question['status'] == 'closed', meta(question).get('outcome')
+        if closed and not outcome:
+            continue
+        revised = any(other['status'] != 'closed' and rid in json.loads(meta(other).get(BOARD_MODULE.REPLACES) or '[]') for other in b.issues.values() if other.get('issue_type') == 'decision')
+        answered = closed and outcome != 'dropped' and not revised
         verdict = RATIFIED if answered else UNRATIFIED
         if judged and meta(ruling).get(CHOICE) in (None, UNRATIFIED) and meta(ruling).get(CHOICE) != verdict:
-            steps.append((f'{rid}: its confirmation question {question["id"]} {"was answered" if answered else "is still open"}: the choice is {verdict}',
+            steps.append((f'{rid}: its confirmation question {question["id"]} {"was answered" if answered else "is open or unanswered"}: the choice is {verdict}',
                           update(rid, '--set-metadata', f'{CHOICE}={verdict}')))
         if verdict == UNRATIFIED and judged:
             left.append(f'{rid}: a choice record awaiting your verdict: agents board ratify {rid} yes|no')

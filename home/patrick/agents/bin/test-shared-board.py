@@ -1627,10 +1627,14 @@ def t_migrate() -> None:
     timer = next(i['id'] for i in items(side).values() if i['issue_type'] == 'gate' and i.get('await_type') == 'timer' and i['status'] != 'closed')
     check(rc == 1 and setting(side, 'custom.board.model') == '' and all(one in err for one in (ids['unmapped'], timer)),
           'migrate: --mark refuses while forms listed for the agent remain, naming them', err + out)
-    for one, flags in ((ids['unmapped'], ('--set-metadata', 'outcome=dropped')),):  # the agent's resolutions, raw writes
+    check(meta_of('cq_ruling').get('choice') is None and row('cq_q')['status'] == 'closed' and 'outcome' not in meta_of('cq_q'),
+          'migrate: a closed confirmation question whose close says nothing is not guessed to be a confirmation: its ruling is left as it was', (meta_of('cq_ruling'), meta_of('cq_q')))
+    for one, flags in ((ids['unmapped'], ('--set-metadata', 'outcome=dropped')), (ids['cq_q'], ('--set-metadata', 'outcome=superseded'))):  # the agent's resolutions, raw writes
         check(raw(side, 'update', one, *flags)[0] == 0, f'migrate: the agent settles {one}')
     check(raw(side, 'close', timer, '--force', '--reason', 'the agent resolved the timer gate with the user')[0] == 0, 'migrate: the agent resolves the timer gate')
     check(migrate('--apply')[0] == 0, 'migrate: a rerun writes the outcome of the gate the agent closed')
+    now = items(side)
+    check(meta_of('cq_ruling').get('choice') == 'ratified', 'migrate: once its outcome is settled the answered confirmation question ratifies its choice', meta_of('cq_ruling'))
     # A partial supersede whose conversion bd refuses stops the run before outcomes, which would read the edge as a whole supersede.
     planned, partner = (raw(side, 'create', title, '--type', 'decision', '--description', 'x', '--silent')[1].strip().splitlines()[-1]
                         for title in ('planned ruling a rule of which was superseded', 'record that superseded the rule'))
