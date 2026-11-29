@@ -1482,7 +1482,8 @@ def rewrite_paths_maps_live_items_and_memories(e: Env):
     check('p-1' in dry.stdout and 'p-4' in dry.stdout and 'm1' in dry.stdout, f'the dry run names what it would change:\n{dry.stdout}')
     check(f'.scratch/overhaul -> {new}' in dry.stdout, f'the dry run shows each old -> new form:\n{dry.stdout}')
     for kept in ('p-2', 'p-3', 'm2'):
-        check(kept not in dry.stdout, f'{kept} stays as written:\n{dry.stdout}')
+        # a bare substring would match a temp path fragment (test-scratch.<random>): match the id only as a token
+        check(not re.search(rf'(?<![\w./-]){re.escape(kept)}(?![\w./-])', dry.stdout), f'{kept} stays as written:\n{dry.stdout}')
     applied = run('--apply')
     check(applied.returncode == 0, applied.stderr)
     done = [json.loads(line) for line in Path(writes).read_text().splitlines()]
