@@ -32,14 +32,15 @@ findings or stops.
    Output: ruling ids and owner anchors read, or `<id> moot: <reason>`.
 3. **Do.** Run the open items in dependency order yourself or through item
    workers; you judge how they share the worktree.
-   - Design items (`kind:design`): architecture where open, the package graph, and
-     one-way-door decisions as questions their dependents wait on, merged
-     only under
-     [Question format](../../shared/question-format.md#question-format); no
-     implementation. Invoke the step-back skill once on the
-     design before raising questions and once before handover. Commit the
-     design to the topic doc the item names, with its scope, constraints,
-     authority and validation criteria; scratch never holds it.
+   - Design items (`kind:design`): the design grows with the code in this CR.
+     Raise direction choices (architecture where open, the package graph,
+     one-way doors) before the work as questions the items they change wait
+     on, merged only under
+     [Question format](../../shared/question-format.md#question-format).
+     Invoke the step-back skill once on the design before raising questions
+     and once before handover. Commit the design to the topic doc the item
+     names, with its scope, constraints, authority and validation criteria;
+     scratch never holds it.
    - Implementation items: tests alongside the change; changelog and doc
      duties are in the item's acceptance.
      When writing skill, agent-definition, instruction or engine-printed

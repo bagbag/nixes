@@ -124,10 +124,10 @@ Establish the outcome's contribution to its milestone:
   slice, or when cutting would invent architecture. Use ratified design or a
   strong pattern when it settles the work. Cut work only after load-bearing architecture is ratified
   or authorized by the role. Architect results grant no authority.
-- File a `kind:design` item first in a slice's CR, the slice's other items
-  waiting on it, when the slice is architecture-opening or its reversal would
-  be costly. Continue other slices
-  on settled items.
+- File a `kind:design` item in a slice's CR when the slice is
+  architecture-opening or its reversal would be costly; ask its direction
+  choices as questions before the work, the items they change waiting on
+  them. Continue other slices on settled items.
 - Use `explore-options` for a broader choice set or when options share a
   consequential untested assumption. Use `second-opinion` for decision
   challenges and `review` for architecture assessment.

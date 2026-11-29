@@ -1,6 +1,6 @@
 # Separate design change requests
 
-A design lands with its implementation in the same change request (CR) by default ([model.md](model.md#change-request-fields)). This is the contract for the exception, a separate design CR that names its reason (`nixes-lwf8q`). It carries the design through ordinary review and Accept; no checkpoint stage exists.
+A design lands with its implementation in the same change request (CR) by default ([model.md](model.md#change-request-fields)). This is the contract for the exception, a separate design CR that names its reason (`nixes-lwf8q`). It carries the design through ordinary review and Accept.
 
 ## Contract
 

@@ -53,11 +53,10 @@ Never decide these alone.
   for the user's next round.
 - Codify new user conventions in the most specific durable layer; record
   retrofits as items.
-- File a `kind:design` item first in a slice's change request (CR), the
-  slice's other items waiting on it, at the user's request; propose one for a
-  slice meeting the plan protocol's [Frame](plan.md#frame) design-item
-  triggers. Designed work lands with its implementation
-  ([Cut work](plan.md#cut-work)).
+- File a `kind:design` item in a slice's change request (CR) at the user's
+  request; propose one for a slice meeting the plan protocol's
+  [Frame](plan.md#frame) design-item triggers. Designed work lands with its
+  implementation ([Cut work](plan.md#cut-work)).
 - Create a challenge of decided records at the user's request; propose one
   when designs will build on them. It is a question the challenged records
   wait on (`agents board wait <record>… --on <challenge> --for "<scope>"`),
