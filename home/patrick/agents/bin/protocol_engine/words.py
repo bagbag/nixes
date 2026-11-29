@@ -1034,12 +1034,16 @@ def kept_words(held: bool) -> str:
     return 'decided and held' if held else 'decided, without a Released line'
 
 
-def release_closed_stopped(round_id: str, reason: str, ids: list[str], board: str, held: bool = True) -> str:
+def bare_release(count: int) -> str:
+    return f'A bare release takes {release_takes(count)}.'
+
+
+def release_closed_stopped(round_id: str, reason: str, ids: list[str], board: str, held: bool = True, bare: int = 0) -> str:
     joined = ', '.join(ids)
     return '\n'.join([
         f"Release {round_id} stopped: {reason}. Nothing released; {joined} stay {kept_words(held)}.",
         f'Next: a round on {joined} (`protocol start round`, then classify and select them; its check loop opens '
-        'with step-back).', board])
+        'with step-back).', board, *([bare_release(bare)] if bare else [])])
 
 
 def release_closed(r: dict, board: str, bare: int = 0) -> str:
@@ -1054,7 +1058,7 @@ def release_closed(r: dict, board: str, bare: int = 0) -> str:
         *(f"- dropped {rec['id']} ({rec['reason']}): it stays decided and held for a round" for rec in dropped),
         *(f"- own ruling ({x['record']}): {x['ruling']}" for x in r['rulings'] or []),
         board,
-        *([closed_next(bare)] if bare else []),
+        *([bare_release(bare)] if bare else []),
         'Next (decide.md Release 7): run `protocol next`.'
         + (f" Dropped records go to a round: {', '.join(rec['id'] for rec in dropped)}." if dropped else '') + ' Wait for the user.',
     ])

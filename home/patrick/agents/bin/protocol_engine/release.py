@@ -305,7 +305,7 @@ def release_closed_text(ctx: Context) -> str:
     r = ctx.round
     board = words.board_line(ctx.board_read.counts if ctx.board_read else None, ctx.board is not None)
     if r['stopped']:
-        return words.release_closed_stopped(r['id'], r['stopped']['reason'], r['stopped']['ids'], board, ctx.board is not None)
+        return words.release_closed_stopped(r['id'], r['stopped']['reason'], r['stopped']['ids'], board, ctx.board is not None, releasable(ctx))
     return words.release_closed(r, board, releasable(ctx)) if ctx.board else words.release_files_closed(r)
 
 

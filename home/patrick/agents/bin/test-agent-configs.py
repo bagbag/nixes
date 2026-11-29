@@ -13529,7 +13529,7 @@ def test_protocol(root: Path, part: str) -> None:
             if shown(cwd=repo)["batch"] is not None or shown(cwd=repo)["step"] != "owners":
                 raise ValueError(f"a record that left the set asks no dialog: the typed go stands: {shown(cwd=repo)}")
             named_close = proto("step", stdin={"owners": {"fx-d1": [{"none": {"reason": "covered by the rule"}}]}}, cwd=repo).stdout
-            if "takes all 1 decided record " not in named_close:  # fx-d3 stays eligible: the close names the bare release's size
+            if "A bare release takes all 1 decided record " not in named_close:  # fx-d3 stays eligible: the close names the bare release's size
                 raise ValueError(f"a release's close names the bare release's size from its own read:\n{named_close}")
             dropped = json.loads((session_dir / "state.json").read_text())["dropReasons"]
             if list(dropped) != ["fx-d2"] or "changed (contained)" not in dropped["fx-d2"] or shown(cwd=repo)["dropped"] != ["fx-d2"]:
@@ -13554,9 +13554,11 @@ def test_protocol(root: Path, part: str) -> None:
             edit_state(lambda document: document.update(dropReasons={}))
             # A named stop gives its reasons too.
             proto("start", "release", "fx-d3", cwd=repo)
-            proto("step", stdin={"records": {"fx-d3": {"change": "moved", "reach": "spreads"}}}, cwd=repo)
+            stop_close = proto("step", stdin={"records": {"fx-d3": {"change": "moved", "reach": "spreads"}}}, cwd=repo).stdout
             if list(json.loads((session_dir / "state.json").read_text())["dropReasons"]) != ["fx-d3"]:
                 raise ValueError("a named stop must give its record a reason")
+            if "A bare release takes all 1 decided record " not in stop_close:  # fx-d1 stays eligible
+                raise ValueError(f"a stopped release's close names the bare release's size:\n{stop_close}")
             edit_state(lambda document: document.update(dropReasons={}))
             # An own ruling not sure sends its record to a round, the rest wait for the go (nixes-8pl6d); a question during the release is told to
             # abandon; the abandoned release drops nothing, so a bare release takes the records again.
