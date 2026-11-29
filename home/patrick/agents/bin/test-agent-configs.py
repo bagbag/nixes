@@ -11215,7 +11215,7 @@ def test_console_programs(root: Path) -> None:
     calls = []
     for source in (root / "claude" / "mods" / "console" / "hooks").glob("*.ts*"):
         text = source.read_text(encoding="utf-8")
-        calls += [(source.name, "direct", name) for name in re.findall(r"process\.run\(\[binary\([^,]+, '([\w-]+)'\)", text)]
+        calls += [(source.name, "direct", name) for name in re.findall(r"\brun\(\$, '([\w-]+)'", text)]  # engine.ts's one run helper
         calls += [(source.name, "bash", name) for name in re.findall(r"process\.run\(\['bash', binary\([^,]+, '([\w-]+)'\)", text)]
     if not calls:
         raise ValueError("console: found no ~/.agents/bin calls; the pattern for test_console_programs no longer matches")
