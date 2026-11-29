@@ -74,7 +74,6 @@ if shutil.which('bd') is None:  # the gate's contract (board-checks.sh): a suite
     print('test-shared-board: bd is not installed; the suite needs real bd, Dolt and git clones', flush=True)
     sys.exit(127)
 BOARD = str(Path(options.board).resolve())
-MODEL = re.search(r"^MODEL_KEY, MODEL = '[^']+', '(\d+)'", Path(BOARD).read_text(encoding='utf-8'), re.MULTILINE).group(1)  # the model version, owned by bin/board
 REGISTRY = str(Path(BOARD).parent / 'session')
 ROOT = Path(os.environ['SB_WATCH_ROOT']) if options.watch else Path(tempfile.mkdtemp(prefix='shared-board.', dir='/tmp'))
 RUNNER_PID = 'runner.pid'  # in the run's folder: tells a later run whether this one is still alive
@@ -246,7 +245,7 @@ def setup() -> None:
         raise RuntimeError(f'init: {err}{out}')
     for key, value in (('status.custom', 'decided:wip,in_force:active,in_review:wip,passed:wip'), ('types.custom', 'change-request')):
         raw('a', 'config', 'set', key, value)
-    for key, value in (('custom.board.target', git('symbolic-ref', '--short', 'HEAD', cwd=ROOT / 'a').strip()), ('custom.board.setup', 'true'), ('custom.board.checks', 'true'), ('custom.board.look', 'before'), ('custom.board.view', 'code'), ('custom.board.model', MODEL)):
+    for key, value in (('custom.board.target', git('symbolic-ref', '--short', 'HEAD', cwd=ROOT / 'a').strip()), ('custom.board.setup', 'true'), ('custom.board.checks', 'true'), ('custom.board.look', 'before'), ('custom.board.view', 'code'), ('custom.board.model', '1')):
         raw('a', 'config', 'set', key, value)
     raw('a', 'dolt', 'commit', '-m', 'config')
 
@@ -1305,7 +1304,7 @@ def t_move() -> None:
 
 SETTINGS = {'create.require-description': 'true', 'validation.on-close': 'error', 'lint.sections.decision': 'Question,Decision,Rule owner',
             'events-journal': 'true', 'events-journal-retain-days': '30', 'no-git-ops': 'true',
-            'status.custom': 'decided:wip,in_force:active,in_review:wip,passed:wip', 'types.custom': 'change-request', 'min_hash_length': '5', 'custom.board.model': MODEL}
+            'status.custom': 'decided:wip,in_force:active,in_review:wip,passed:wip', 'types.custom': 'change-request', 'min_hash_length': '5', 'custom.board.model': '1'}
 
 
 def setting(side: str, key: str) -> str:
@@ -1347,8 +1346,8 @@ def t_setup() -> None:
     check(rc != 0 and '/board-migrate' in err and 'nothing-here' not in out, 'a write verb on a board without the marker is refused, naming /board-migrate', err + out)
     rc, out, err, _ = run('setupproj', 'check', role=None)
     check(rc == 0, 'a read (check) works on a board without the marker', err + out)
-    rc, out, err, _ = run('setupproj', 'bd', '--raw', '--yes', 'config', 'set', 'custom.board.model', MODEL, role=None)
-    check(rc == 0 and setting('setupproj', 'custom.board.model') == MODEL, 'raw bd, board-migrate\'s way in, writes the marker on a board without it', err + out)
+    rc, out, err, _ = run('setupproj', 'bd', '--raw', '--yes', 'config', 'set', 'custom.board.model', '1', role=None)
+    check(rc == 0 and setting('setupproj', 'custom.board.model') == '1', 'raw bd, board-migrate\'s way in, writes the marker on a board without it', err + out)
     rc, out, err, _ = run('setupproj', 'comment', 'nothing-here', '-m', 'a write on a board with the marker', role=None)
     check('/board-migrate' not in err, 'a write verb on a board with the marker is not refused for it', err + out)
     rc, out, err, _ = run('setupproj', 'setup', '--target', 'main', '--setup', 'true', '--checks', 'true', '--look', 'after', '--view', 'result', role=None)
@@ -1546,8 +1545,8 @@ def t_migrate() -> None:
         return [i for i in now.values() if i['issue_type'] == 'decision' and f"Confirm ruling {ids[name]} or revise it" in str(i.get('description')) and (ids[name], 'relates-to') in {(d['depends_on_id'], d['type']) for d in i.get('dependencies') or []}]
 
     check(meta_of('unratified').get('choice') == 'unratified' and not confirmations('unratified') and meta_of('unratified2').get('choice') == 'unratified'
-          and meta_of('confirmed').get('choice') == 'ratified' and row('confirmed')['status'] == 'in_force',
-          'migrate: an unratified ruling is an in-force choice record awaiting the verdict, one whose confirmation question was answered is ratified, and no question is made',
+          and meta_of('confirmed').get('choice') == 'unratified' and row('confirmed')['status'] == 'in_force' and meta_of('oldlanded').get('outcome') == 'landed',
+          'migrate: an unratified ruling is an in-force choice record awaiting the verdict, a closed confirmation question infers no approval (the choice awaits it too), no question is made, and a landing recorded before outcomes is landed',
           [meta_of(n).get('choice') for n in ('unratified', 'unratified2', 'confirmed')])
     names = ('old_ruling', 'planned', 'dropped', 'closed_gate', 'ms_closed', 'planned_carried', 'planned_lower', 'answered', 'dropped_word', 'unmapped')
     check([meta_of(name).get('outcome') for name in names] == ['superseded', 'planned', 'dropped', 'resolved', 'accepted', 'planned', 'planned', 'superseded', 'dropped', None],
@@ -1627,14 +1626,14 @@ def t_migrate() -> None:
     timer = next(i['id'] for i in items(side).values() if i['issue_type'] == 'gate' and i.get('await_type') == 'timer' and i['status'] != 'closed')
     check(rc == 1 and setting(side, 'custom.board.model') == '' and all(one in err for one in (ids['unmapped'], timer)),
           'migrate: --mark refuses while forms listed for the agent remain, naming them', err + out)
-    check(meta_of('cq_ruling').get('choice') is None and row('cq_q')['status'] == 'closed' and 'outcome' not in meta_of('cq_q'),
-          'migrate: a closed confirmation question whose close says nothing is not guessed to be a confirmation: its ruling is left as it was', (meta_of('cq_ruling'), meta_of('cq_q')))
+    check(meta_of('cq_ruling').get('choice') == 'unratified' and row('cq_q')['status'] == 'closed' and 'outcome' not in meta_of('cq_q'),
+          'migrate: a closed confirmation question whose close says nothing is not guessed to be a confirmation: its ruling awaits the user\'s verdict', (meta_of('cq_ruling'), meta_of('cq_q')))
     for one, flags in ((ids['unmapped'], ('--set-metadata', 'outcome=dropped')), (ids['cq_q'], ('--set-metadata', 'outcome=superseded'))):  # the agent's resolutions, raw writes
         check(raw(side, 'update', one, *flags)[0] == 0, f'migrate: the agent settles {one}')
     check(raw(side, 'close', timer, '--force', '--reason', 'the agent resolved the timer gate with the user')[0] == 0, 'migrate: the agent resolves the timer gate')
     check(migrate('--apply')[0] == 0, 'migrate: a rerun writes the outcome of the gate the agent closed')
     now = items(side)
-    check(meta_of('cq_ruling').get('choice') == 'ratified', 'migrate: once its outcome is settled the answered confirmation question ratifies its choice', meta_of('cq_ruling'))
+    check(meta_of('cq_ruling').get('choice') == 'unratified', 'migrate: once its outcome is settled the closed confirmation question still infers no approval', meta_of('cq_ruling'))
     # A partial supersede whose conversion bd refuses stops the run before outcomes, which would read the edge as a whole supersede.
     planned, partner = (raw(side, 'create', title, '--type', 'decision', '--description', 'x', '--silent')[1].strip().splitlines()[-1]
                         for title in ('planned ruling a rule of which was superseded', 'record that superseded the rule'))
@@ -1661,7 +1660,7 @@ def t_migrate() -> None:
           and {dep['type'] for dep in items(side)[planned].get('dependencies') or []} == {'relates-to'},
           'migrate: the rerun converts it and the ruling stays planned', (rc, err + out[-400:]))
     rc, out, err = migrate('--mark')
-    check(rc == 0 and setting(side, 'custom.board.model') == MODEL, 'migrate: --mark writes the marker last', err + out)
+    check(rc == 0 and setting(side, 'custom.board.model') == '1', 'migrate: --mark writes the marker last', err + out)
     rc, out, err, _ = run(side, 'update', ids['bug'], '--title', 'a bug item, retitled', role=None)
     check(rc == 0, 'migrate: a write verb works once the marker is set', err + out)
 

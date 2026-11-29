@@ -154,8 +154,9 @@ On a shared board (`.beads/board-shared.json` exists):
 | `open` | A question: unanswered. It can wait and be waited on. |
 | `decided` | Answered, release pending. A wait on it stays unmet. |
 | `in_force` (shown "in force") | Binding. The open items it changes wait on it until a `plan` session plans it and closes it. It waits only for its own planning: a live decision, an in-force ruling until that is planned and closed, or a human gate. |
-| closed | `planned` (carried into work), `superseded` (a later ruling replaces it) or `dropped` (never ruled). A reversal is a revision record (`agents board ruling revise <id>`, [Rulings](../shared/board-coordination.md#rulings)). A wait on a question is met when it closes. |
+| closed | `planned` (carried into work), `superseded` (a later ruling replaces it), `dropped` (never ruled) or `rejected` (the user's no on a choice record). A reversal is a revision record (`agents board ruling revise <id>`, [Rulings](../shared/board-coordination.md#rulings)). A wait on a question is met when it closes. |
 
+- A **choice record** is a two-way choice an agent made: an `in_force` ruling with metadata `choice` `unratified` until the user's `agents board ratify <ids> yes|no` ([model.md](../../docs/board/model.md#lifecycles)); a no closes it `rejected` and files its Reversal as a change request.
 - Withdraw a question the user drops with
   `agents board close <id> --reason "withdrawn: <why>"`, quoting the user.
 - In role `agent`, put every user-facing question in Beads, including

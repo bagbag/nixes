@@ -343,7 +343,7 @@ def load_board():
 
 BOARD_MODULE = load_board()
 MODEL_KEY, MODEL = BOARD_MODULE.MODEL_KEY, BOARD_MODULE.MODEL
-CHOICE, UNRATIFIED, RATIFIED = BOARD_MODULE.CHOICE, BOARD_MODULE.UNRATIFIED, BOARD_MODULE.RATIFIED
+CHOICE, UNRATIFIED = BOARD_MODULE.CHOICE, BOARD_MODULE.UNRATIFIED
 meta = BOARD_MODULE.meta
 
 
@@ -354,45 +354,34 @@ def refuse_newer_board() -> None:
         raise Stop(f'this board is on model {value}, newer than this converter\'s {MODEL} (or its marker is unreadable): update the agents checkout, nothing was written')
 
 
-CONFIRMATION = re.compile(r'^## Question\s*\nConfirm ruling (\S+) or revise it\?', re.MULTILINE)  # what `ruling record --unratified` once filed beside the ruling
-
-
-def confirmed_ruling(question: dict) -> str | None:
-    """The ruling an old Confirm-or-revise question is about: its `confirms:<id>` tag, else its text."""
-    tag = str(question.get('external_ref') or '')
-    found = CONFIRMATION.search(str(question.get('description') or ''))
-    return tag.removeprefix('confirms:') if tag.startswith('confirms:') else found.group(1).rstrip('?') if found else None
-
-
 def confirmations(b: Board, left: list[str]) -> list[Step]:
-    """Each stored confirmation question, open or closed, becomes a verdict on its ruling's choice record: an open one leaves the choice awaiting the user
-    (the question closes dropped, the choice record replaces it); a closed one with a known outcome other than dropped was answered, and its ruling is
-    still in force (confirmed), so its choice is ratified. Nothing is guessed: a closed question with no outcome waits for the agent to settle it (the
-    outcomes phase lists it), a dropped one was never answered, and a ruling a live record replaces is being revised, not confirmed."""
+    """Each stored confirmation question (found as `check` finds it: BOARD_MODULE.confirmed_ruling), open or closed, leaves its ruling a choice record
+    awaiting the user's verdict. Nothing is guessed: a closed question is no evidence the user confirmed (it may have closed for another reason), so
+    approval is never inferred from it. An open question the user never answered closes dropped, the choice record replaces it; one a recorded
+    answer (a live record's `answers`) is waiting to close is left for that release. A ruling closed or already judged is left alone."""
     steps = []
     for question in b.issues.values():
-        rid = confirmed_ruling(question) if question.get('issue_type') == 'decision' else None
+        rid = BOARD_MODULE.confirmed_ruling(question) if question.get('issue_type') == 'decision' else None
         ruling = b.issues.get(rid or '')
         if ruling is None or ruling.get('issue_type') != 'decision':
-            if rid:
+            if rid and question['status'] != 'closed':
                 left.append(Blocks(f'{question["id"]}: a confirmation question of {rid}, which is no ruling here; close it by hand'))
             continue
         judged = ruling['status'] == 'in_force' or ruling['status'] == 'closed' and meta(ruling).get('outcome') == 'planned'
-        closed, outcome = question['status'] == 'closed', meta(question).get('outcome')
-        if closed and not outcome:
-            continue
-        revised = any(other['status'] != 'closed' and rid in json.loads(meta(other).get(BOARD_MODULE.REPLACES) or '[]') for other in b.issues.values() if other.get('issue_type') == 'decision')
-        answered = closed and outcome != 'dropped' and not revised
-        verdict = RATIFIED if answered else UNRATIFIED
-        if judged and meta(ruling).get(CHOICE) in (None, UNRATIFIED) and meta(ruling).get(CHOICE) != verdict:
-            steps.append((f'{rid}: its confirmation question {question["id"]} {"was answered" if answered else "is open or unanswered"}: the choice is {verdict}',
-                          update(rid, '--set-metadata', f'{CHOICE}={verdict}')))
-        if verdict == UNRATIFIED and judged:
+        if judged and CHOICE not in meta(ruling):
+            steps.append((f'{rid}: its confirmation question {question["id"]} leaves the ruling a choice record awaiting your verdict', update(rid, '--set-metadata', f'{CHOICE}={UNRATIFIED}')))
+        if judged and meta(ruling).get(CHOICE, UNRATIFIED) == UNRATIFIED:
             left.append(f'{rid}: a choice record awaiting your verdict: agents board ratify {rid} yes|no')
-        if question['status'] != 'closed':
-            steps.append((f'{question["id"]}: the confirmation question of {rid} closes dropped, the choice record replaces it',
-                          Seq(lambda q=question['id']: write('close', q, '--force', '--reason', 'dropped: the choice record of its ruling replaces this question'),
-                              update(question['id'], '--set-metadata', 'outcome=dropped'))))
+        if question['status'] == 'closed':
+            continue
+        answering = [other['id'] for other in b.issues.values() if other.get('issue_type') == 'decision' and other['status'] != 'closed'
+                     and question['id'] in json.loads(meta(other).get('answers') or '[]')]
+        if answering:
+            left.append(f'{question["id"]}: the confirmation question of {rid} has a recorded answer ({", ".join(answering)}); its release closes it')
+            continue
+        steps.append((f'{question["id"]}: the confirmation question of {rid} closes dropped, the choice record replaces it',
+                      Seq(lambda q=question['id']: write('close', q, '--force', '--reason', 'dropped: the choice record of its ruling replaces this question'),
+                          update(question['id'], '--set-metadata', 'outcome=dropped'))))
     return steps
 
 
@@ -656,6 +645,8 @@ def outcomes(b: Board, left: list[str]) -> list[Step]:
                 steps.append((f'{item_id}: an open record carries no outcome', update(item_id, '--unset-metadata', 'outcome')))
         elif 'outcome' not in meta(issue):
             outcome = {'gate': 'resolved', 'milestone': 'accepted'}.get(kind)
+            if kind == 'change-request' and meta(issue).get('landing'):
+                outcome = 'landed'  # a landing the board recorded (its range): one to one, a change request closed by landing
             if kind == 'decision':
                 outcome = decision_outcome(issue)
                 if outcome is None:

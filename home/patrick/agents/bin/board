@@ -137,8 +137,8 @@ RECORD_SECTIONS = ('Question', 'Alternatives Considered', 'Decision', 'Rationale
 # What a ruling replaces and the questions it answers: metadata JSON lists of ids on the replacing record (bd has no edge for pending
 # intent, and an edge on the pair would occupy the one link per pair its `supersedes` edge needs). They stay as history once done.
 REPLACES, ANSWERS = 'replaces', 'answers'
-CHOICE = 'choice'  # metadata of a choice record (an agent's two-way choice): `unratified` until the user's `ratify yes` sets `ratified`; a no closes it rejected
-UNRATIFIED, RATIFIED, REJECTED = 'unratified', 'ratified', 'rejected'
+CHOICE = 'choice'  # metadata of a choice record (an agent's two-way choice): `unratified` until the user's `ratify yes` sets `ratified`; a no closes it, outcome rejected
+UNRATIFIED, RATIFIED = 'unratified', 'ratified'
 SYNC_SECONDS = float(os.environ.get('AGENT_BOARD_SYNC_SECONDS') or 60)  # the send window and the pull interval; tests shorten it
 PULL_TIMEOUT = 5  # a pull a command waits for gives up after this
 SYNC_TIMEOUT = 300  # a sync running longer counts as stuck
@@ -945,7 +945,7 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
     'release-done': ('status.release-done', lambda issue, board, reason, outcome, together, who: board and issue['status'] == 'in_force' and (left := board.release_left(issue['id'])) and
                      f"its release is not done ({', '.join(write['id'] for write in left)} left): finish it first: agents board ruling release {issue['id']}"),
     'unratified': ('status.row', lambda issue, board, reason, outcome, together, who: None if choice_awaiting(issue) else
-                   f"it is {'a ruling, not a choice record' if not meta(issue).get(CHOICE) else meta(issue)[CHOICE] + ' already'}: only a choice record awaiting ratification takes a verdict (agents board ruling record --unratified writes one)"),
+                   f"it is {'a ruling, not a choice record' if not meta(issue).get(CHOICE) else 'rejected' if meta(issue).get('outcome') == 'rejected' else meta(issue)[CHOICE] + ' already'}: only a choice record awaiting ratification takes a verdict (agents board ruling record --unratified writes one)"),
     'settled-premises': ('status.release-holds', lambda issue, board, reason, outcome, together, who: board and issue['status'] != 'in_force' and release_holds_refusal(board, issue['id'], together)),
     'no-deferred-target': ('blocks.target', lambda issue, board, reason, outcome, together, who: board and (undefer_refusal(board, issue, together) or guard_problems(
         board, issue, together, lambda record: {'status': 'open'}, 'deferred-blocker'))),
@@ -2719,6 +2719,8 @@ def printed_move(command: str, issue: dict) -> str:
     verb = printed_verb(command)
     if verb == 'handover' and issue['status'] == 'in_review':
         return 'handover (reviewer passes)'
+    if verb == 'ratify':
+        return f'ratify {shlex.split(command)[-1]}'
     return VERB_MOVES.get(verb, ((verb,), None))[0][0]
 
 
@@ -2902,7 +2904,8 @@ def next_data(board: Board, args) -> dict:
         else:
             continue
         if caller.attended and (me is not None or STEPS[step].person is not None) and not row_refusal(board, issue, command, me):
-            add(issue, step, f"P{issue.get('priority', '?')}" + (f" for {','.join(filed_for(issue))}" if filed_for(issue) else ''))
+            add(issue, step, f"P{issue.get('priority', '?')}" + (f" for {','.join(filed_for(issue))}" if filed_for(issue) else ''),
+                without=('ratify no',) if step == 'ratify' and row_refusal(board, issue, 'ratify no', me) else ())
         elif caller.role == 'autopilot':
             wait(issue, f"the user's step ({step})", user=True)
     if caller.attended and 'plan' in caller.pulls:  # another session's idle or gone hold, assessed before it is freed or taken (nixes-lleg9)
@@ -2930,7 +2933,13 @@ def next_data(board: Board, args) -> dict:
 
 def advertised(command: str, rows: list[dict]) -> bool:
     """Whether a row of the step advertises the printed command: not where every row's MOVES refusal withholds its verb (`add`'s `without`)."""
-    return not command.startswith('agents board ') or any(printed_verb(command) not in row.get('without', ()) for row in rows)
+    return not command.startswith('agents board ') or any(withheld_key(command) not in row.get('without', ()) for row in rows)
+
+
+def withheld_key(command: str) -> str:
+    """What a row's `without` names for a printed command: its verb, and for a `ratify` its verdict's own row (`ratify no`: only yes may be admitted)."""
+    verb = printed_verb(command)
+    return f"ratify {shlex.split(command)[-1]}" if verb == 'ratify' else verb
 
 
 def step_options(step: Step, rows: list[dict]) -> list[tuple[str, str]]:
@@ -3636,6 +3645,16 @@ def write_order(board: Board, ids: list[str], fields: dict) -> list[str]:
     return order
 
 
+CONFIRMATION = re.compile(r'^## Question\s*\nConfirm ruling (\S+) or revise it\?', re.MULTILINE)  # the old Confirm-or-revise question's text
+
+
+def confirmed_ruling(question: dict) -> str | None:
+    """The ruling an old Confirm-or-revise question is about (its `confirms:<id>` tag, else its text); the one reader `check` and board-migrate share."""
+    tag = str(question.get('external_ref') or '')
+    found = CONFIRMATION.search(str(question.get('description') or ''))
+    return tag.removeprefix('confirms:') if tag.startswith('confirms:') else found.group(1) if found else None
+
+
 def deviations(board: Board, root: str | None, dropped: set[str] | None = None) -> list[tuple[str, str, str]]:
     """(id, class, detail) for every convention deviation of a live (not closed) item in scope; the wait classes are `wait_problems`', one row
     per relation (a cycle: one row). `dropped`: the waited-on records closed dropped (dropped_blockers), which a status snapshot lacks."""
@@ -3664,8 +3683,8 @@ def deviations(board: Board, root: str | None, dropped: set[str] | None = None) 
                 and not board.waits_on_decision(item_id):
             found.append((item_id, 'no-cr', f'work item outside any change request: agents board move {item_id} --to <change request>, '
                                             f'or --no-commit for work that commits nothing to this repository'))
-        if kind == 'decision' and str(issue.get('external_ref') or '').startswith('confirms:'):  # what `ruling record --unratified` once filed: board-migrate makes the ruling a choice record
-            found.append((item_id, 'confirmation-question', f"a question to confirm {issue['external_ref'].removeprefix('confirms:')}: its ruling is judged by agents board ratify; follow /board-migrate"))
+        if kind == 'decision' and (confirmed := confirmed_ruling(issue)):  # what `ruling record --unratified` once filed: board-migrate makes the ruling a choice record
+            found.append((item_id, 'confirmation-question', f"a question to confirm {confirmed}: its ruling is judged by agents board ratify; follow /board-migrate"))
         for key in sorted(set(meta(issue)) - BOARD_METADATA - {'checkpoint'}):
             found.append((item_id, 'unknown-metadata', f'metadata {key}: {metadata_fix(issue, key)}'))
         for dep in issue.get('dependencies') or []:
@@ -4958,7 +4977,7 @@ LOOK_DEFAULT = 'after'  # a new board's look unless setup is given one (nixes-xn
 # The model marker is the model version: a change request that changes stored forms raises MODEL and adds its conversions to board-migrate's
 # convert-stored-forms.py, which reads MODEL from here. Written by `board setup` on a board it creates and, last, by board-migrate on an older one. Every write verb refuses a board
 # without it, naming /board-migrate; reads and raw bd stay open so migrate can inspect and convert, and MODEL_EXEMPT names the writes that need no marker.
-MODEL_KEY, MODEL = 'custom.board.model', '2'
+MODEL_KEY, MODEL = 'custom.board.model', '1'
 # Worktrees live inside the main checkout, <main>/.worktrees/<cr id>, so every runtime's workspace sandbox covers them without
 # a grant (q239 reversed 2026-11-11); the repository's local exclude file hides them from git status.
 WORKTREES = '.worktrees'
@@ -7137,6 +7156,8 @@ def landed_open(board: Board, cr: dict) -> int:
     wt, (branch, base_branch) = cr_worktree(main, cr['id']), review_branches(cr['id'])
     if wt.exists() and not linked_worktree(wt):
         raise fault(f"{cr['id']}: {wt} exists but is no git worktree of its own (a plain folder would make git act on the main checkout): remove it, then open again")
+    if wt.exists() and (on := git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.strip()) != f'refs/heads/{branch}':
+        raise fault(f"{cr['id']}: {wt} is on {on.removeprefix('refs/heads/') or 'no branch'}, not {branch}: it is another change request's worktree or a follow-up's; move it away, then open again")
     if rev(main, f'refs/heads/{base_branch}') is None:
         git(main, 'update-ref', f'refs/heads/{base_branch}', base, '')
     if not wt.exists():
@@ -7164,9 +7185,15 @@ def landed_edits(board: Board, cr: dict, args, main: Path) -> int:
         raise refuse('meta.edits', f"{args.id}: it landed at {tip[:12]}, not {args.tip}")
     wt, (branch, base_branch) = cr_worktree(main, args.id), review_branches(args.id)
     tag = f'follow-up:{args.id}:{tip[:12]}'
+    if args.commit and row_refusal(board, cr, 'review open'):  # every attempt, a rerun included
+        raise refuse('meta.edits', 'only a lead or solo session, or a person, commits the review edits')
     made = tagged(tag) if args.commit else None
     new_branch = cr_branch(made) if made else None
-    renamed = bool(made) and rev(main, f'refs/heads/{new_branch}') is not None  # an earlier run got as far as the branch
+    taken = bool(made) and rev(main, f'refs/heads/{new_branch}') is not None  # the follow-up already has a branch
+    if taken and rev(main, f'refs/heads/{branch}') is not None:
+        raise refuse('meta.edits', f"{args.id}: its landing already has the follow-up {made}, which holds your earlier edits: edit that change request; close this review "
+                                   f"(git worktree remove {wt}, git branch -D {branch}) to open another")
+    renamed = taken  # an earlier run renamed the branch; the review's is gone
     if not renamed:
         if not linked_worktree(wt) or git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.strip() != f'refs/heads/{branch}':
             raise refuse('meta.edits', f'{args.id}: your review is not open (or its worktree is off {branch}): agents board review open {args.id} first')
@@ -7182,8 +7209,6 @@ def landed_edits(board: Board, cr: dict, args, main: Path) -> int:
             print(f'edits in {wt} against {tip[:12]} ({len(commits)} commits, {len(names)} files):' + ''.join(f'\n  {row}' for row in names)
                   + f"\n\n{git_text(main, 'diff', '--binary', '--no-color', tip, tree)}", end='')
             return 0
-        if row_refusal(board, cr, 'review open'):
-            raise refuse('meta.edits', 'only a lead or solo session, or a person, commits the review edits')
         if dirty and not args.message:
             raise bad_input('--commit needs -m <message> when the review holds uncommitted changes')
         made = made or create_item(board, f"Follow-up to {cr.get('title', '')}: review edits", CR_TYPE, verb='review', external_ref=tag, priority=cr.get('priority', 2),
@@ -7196,8 +7221,7 @@ def landed_edits(board: Board, cr: dict, args, main: Path) -> int:
         commit = edits_commit(main, head, tree, args.message) if dirty else None
         if commit and git(main, 'update-ref', f'refs/heads/{branch}', commit, head, check=False).returncode != 0:
             raise fault(f'{args.id}: {branch} moved meanwhile; nothing committed')
-        if commit:
-            git(wt, 'reset', '-q', commit)  # the branch already is there: the index follows, the files are its tree
+        git(wt, 'reset', '-q', commit or head)  # the branch is there already: the index follows, whatever an earlier stop left (files are untouched)
         new_branch = cr_branch(made)
         put_meta(follow, base=target_branch(board, main), base_sha=tip, review_edits=json.dumps([{'commit': c} for c in [*commits, *([commit] if commit else [])]]))
         git(main, 'branch', '-m', branch, new_branch)
@@ -7219,24 +7243,27 @@ LANDED_KEY = 'custom.board.looked.'  # bd config, one marker per person: the new
 
 
 def looked_key() -> str:
-    return LANDED_KEY + re.sub(r'[^a-z0-9_-]+', '-', (person() or 'user').lower())
+    """The person's marker; characters outside `[A-Za-z0-9_-]` are escaped (`.` as `.2e`), so distinct names keep distinct markers."""
+    return LANDED_KEY + re.sub(r'[^A-Za-z0-9_-]', lambda found: f'.{ord(found.group()):02x}', person() or 'user')
 
 
 def landed(board: Board, args) -> int:
     """`board landed [--seen]`: the change requests landed since the caller's last look (derived from the closed ones and one marker per person),
-    each with its items' outcomes and the command that shows it; `--seen` moves the marker to the newest one shown."""
+    each with its items' outcomes and the command that shows it, oldest first, paged by `--offset` and `--limit`; `--seen` moves the marker to the
+    newest one listed."""
     marker = current_setting(looked_key())
     crs = sorted((i for i in board.by_id.values() if i.get('issue_type') == CR_TYPE and i['status'] == 'closed' and meta(i).get('outcome') == 'landed'
                   and (i.get('closed_at') or '') > marker), key=lambda i: (i.get('closed_at') or '', i['id']))
+    shown = crs[args.offset:][:args.limit or None]
     rows = []
-    for cr in crs:
+    for cr in crs[args.offset:]:
         outcomes = collections.Counter(meta(board.by_id[item]).get('outcome') or 'none' for item in board.children.get(cr['id'], []) if item in board.by_id)
         rows.append(f"  {cr['id']}  {(cr.get('closed_at') or '')[:10]}  {cr.get('title', '')}  items: {', '.join(f'{n} {word}' for word, n in sorted(outcomes.items())) or 'none'}"
                     f"  (agents board cr diff {cr['id']})")
     section(f"landed since your last look{' (' + marker[:10] + ')' if marker else ''}", rows, args.limit)
-    if args.seen and crs:
-        set_config([(looked_key(), crs[-1].get('closed_at'))])
-        print(f"seen: your marker is now {crs[-1]['closed_at'][:19]}")
+    if args.seen and shown:
+        set_config([(looked_key(), shown[-1].get('closed_at'))])
+        print(f"seen: your marker is now {shown[-1]['closed_at'][:19]}")
     return 0
 
 
@@ -8463,6 +8490,11 @@ def with_sets(issue: dict, replaces: list[str], answers: list[str]) -> dict:
 PREMISE_FOR = 'the record rests on it: a ruling comes into force only on settled premises (nixes-9cbib)'
 
 
+def reversal_body(record: dict) -> str:
+    """The text under a record's `## Reversal` heading (empty when the section has none)."""
+    return '\n'.join(section_text(record, 'description', 'Reversal').splitlines()[1:]).strip()
+
+
 def reversal_tag(choice: str) -> str:
     return f'reverses:{choice}'
 
@@ -8475,30 +8507,41 @@ def reversal_cr(board: Board, choice: dict) -> str:
         return found
     labels = [label for label in choice.get('labels') or [] if label.startswith('topic:')]
     return create_item(board, f"Reverse: {choice.get('title', '')}", CR_TYPE, labels=labels, verb='ratify', external_ref=tag, priority=choice.get('priority', 2),
-                       description=f"Reverses the choice {choice['id']}, which the user rejected. Its recorded reversal:\n\n{section_text(choice, 'description', 'Reversal').strip()}\n",
+                       description=f"Reverses the choice {choice['id']}, which the user rejected. Its recorded reversal:\n\n{reversal_body(choice)}\n",
                        metadata={PLAN_FIRST: f"reversal of the rejected choice {choice['id']}"}, deps=[('relates-to', choice['id'])])
 
 
 def ratify(board: Board, args) -> int:
-    """`ratify <id>... yes|no` (model.md Choice records): the user's verdict on choice records. Every id is checked before the first write. yes
-    sets the choice ratified; no files its recorded reversal as a change request (found again by its tag on a rerun) and closes the choice
-    rejected, citing it. A stop is finished by running the same call again."""
+    """`ratify <id>... yes|no` (model.md Choice records): the user's verdict on choice records. Every id still to judge is checked before the first
+    write; one already at the verdict is left as it is, so a list stopped midway is finished by the same call. yes sets the choice ratified; no
+    files its recorded reversal as a change request (found again by its tag) and closes the choice rejected, citing it; a stop between the status
+    write and the close is finished by the rerun, which comments the reason."""
     ids = list(dict.fromkeys(args.ids))
     if unknown := [one for one in ids if one not in board.by_id]:
         raise bad_input(f"unknown {', '.join(unknown)}")
-    records = {one: board.by_id[one] for one in ids}
     yes = args.verdict == 'yes'
-    if not yes and (bare := [one for one in ids if not section_text(records[one], 'description', 'Reversal').strip()]):
-        raise bad_input(f"{', '.join(bare)}: no recorded Reversal to file as a change request")
     verb = f'ratify {args.verdict}'
-    check_moves(board, records, ids, verb, nothing='ratified', reason=None if yes else 'rejected by the user; its reversal is filed as a change request')
+    done = [one for one in ids if (meta(board.by_id[one]).get(CHOICE) == RATIFIED if yes else board.by_id[one]['status'] == 'closed' and meta(board.by_id[one]).get('outcome') == 'rejected'
+                                   and meta(board.by_id[one]).get(CHOICE) == UNRATIFIED)]
+    records = {one: board.by_id[one] for one in ids if one not in done}
+    if not yes and (bare := [one for one in records if not reversal_body(records[one])]):
+        raise bad_input(f"{', '.join(bare)}: no recorded Reversal to file as a change request")
+    check_moves(board, records, list(records), verb, nothing='ratified', reason=None if yes else 'rejected by the user; its reversal is filed as a change request')
     for one in ids:
-        if yes:
+        if one in done and yes:
+            print(f'{one}: ratified already')
+        elif one in done:
+            made = reversal_cr(board, board.by_id[one])
+            why = f'rejected by the user; its reversal is filed as {made}'
+            if not board.by_id[one].get('close_reason') and why not in [c.get('text') for c in next(iter(bd_show([one])), {}).get('comments') or []]:
+                comment(one, why, session_text=False)  # the stop left the close without its reason: the comment records it
+            print(f'{one}: rejected already; its reversal is filed as {made}')
+        elif yes:
             move(records[one], verb, board=board, fields={CHOICE: RATIFIED})
             print(f'{one}: ratified')
         else:
             made = reversal_cr(board, records[one])
-            move(records[one], verb, board=board, reason=f'rejected by the user; its reversal is filed as {made}', fields={CHOICE: REJECTED})
+            move(records[one], verb, board=board, reason=f'rejected by the user; its reversal is filed as {made}')
             print(f'{one}: rejected; its reversal is filed as {made}')
     return 0
 
@@ -8523,6 +8566,8 @@ def record(board: Board, args) -> int:
     # An unratified ruling carries how to reverse it (unattended protocol).
     if missing := missing_sections(text, RECORD_SECTIONS + (('Reversal',) if args.unratified else ())):
         raise bad_input(f"{args.file} lacks the record section(s) {', '.join('## ' + name for name in missing)}")
+    if args.unratified and not reversal_body({'description': text}):
+        raise bad_input(f'{args.file}: ## Reversal has no steps: say how to undo the choice')
     named = given_ids(args.replaces, board.revises(args.id))
     if args.id in named:
         raise bad_input(f'--replaces {args.id}: not another decision ruling')
@@ -8561,8 +8606,7 @@ def record(board: Board, args) -> int:
     for _, target, _ in premises:
         if not reason_optional(issue, board.by_id[target]) and wait_comment(target, PREMISE_FOR) not in [c.get('text') for c in issue.get('comments') or []]:
             comment(args.id, wait_comment(target, PREMISE_FOR))
-    verdict = meta(issue).get(CHOICE) or UNRATIFIED  # a re-record keeps a verdict already given
-    move(issue, command, board=board, text=args.file, fields={REPLACES: ids_value(replaces), ANSWERS: ids_value(answers), CHOICE: verdict}
+    move(issue, command, board=board, text=args.file, fields={REPLACES: ids_value(replaces), ANSWERS: ids_value(answers), CHOICE: UNRATIFIED}  # changed text is a new choice to judge
          if args.unratified else {REPLACES: ids_value(replaces), ANSWERS: ids_value(answers)})
     for draft in drafts:
         replace_draft(Board.load('all'), draft, args.id, actor)  # the writes before it are what its guards read
@@ -10217,7 +10261,7 @@ VERBS = {
     'cr prune': Verb('agents board cr prune <cr>'),
     'cr edits': Verb('agents board cr edits <cr> --tip <sha> [--commit -m "fix typo" (--no-gate "docs only" | --gate "<cmd>" | --checks)] | agents board cr edits <cr> --merged <commit>', cr_aware=True),
     'review open': Verb('agents board review open <cr>', cr_aware=True),
-    'cr diff': Verb('agents board cr diff <cr>', reads=True),
+    'cr diff': Verb('agents board cr diff <cr>', reads=True, git_reader=True),
     'landed': Verb('agents board landed [--seen]'),  # a listing reads; `writes` makes only --seen a write (its marker)
     'review': Verb('agents board review open <cr>'),
     'ruling revise': Verb('agents board ruling revise <old> --title "May X replace Y?" --body-file packet.md --holds <id>,<id> [--dry-run]'),
@@ -10232,6 +10276,11 @@ VERBS = {
     'unclaim': Verb('agents board unclaim <id>', cr_aware=True),
     'help': Verb('agents board help', reads=True, pulls=False),
 }
+
+
+def verb_for(argv: list[str]) -> Verb:
+    """The row of a command line: a group verb's own (`cr diff`) when it has one, else its first word's."""
+    return VERBS.get(' '.join(argv[:2])) or verb_named(argv[0] if argv else '')
 
 
 def verb_named(word: str) -> Verb:
@@ -10277,7 +10326,7 @@ def writes(argv: list[str]) -> bool:
         if '--raw' not in argv[1:3]:
             return False  # board bd runs bd read-only
         return not (bd_word(argv) in BD_READS or argv[1:3] in (['dolt', 'stop'], ['dolt', 'start'], ['dolt', 'status']))
-    row = verb_named(argv[0] if argv else '')
+    row = verb_for(argv)
     return not (row.reads or row.syncs_itself)
 
 
@@ -10302,9 +10351,9 @@ def main(argv: list[str] | None = None) -> int:
     word = bd_word(argv) if argv[:1] == ['bd'] else (argv[0] if argv else '')
     dry_run = is_dry_run(argv)
     bare = bool({'-h', '--help'} & set(options_of(argv))) or argv in (['cr'], ['ruling'], ['review'])  # a bare group only lists its verbs
-    if not bare and not dry_run and (word not in BD_NO_PULL if argv[:1] == ['bd'] else verb_named(word).pulls):
+    if not bare and not dry_run and (word not in BD_NO_PULL if argv[:1] == ['bd'] else verb_for(argv).pulls):
         quietly(shared.before)
-    if not bare and shared.moved() and (writes(argv) or verb_named(argv[0]).syncs_itself):
+    if not bare and shared.moved() and (writes(argv) or verb_for(argv).syncs_itself):
         print(f'board: {moved_refusal(shared.moved())}', file=sys.stderr)
         return 1
     try:

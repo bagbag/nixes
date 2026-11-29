@@ -40,8 +40,8 @@ review folder is User review (accept.md).
    - For a large CR, a map by concern.
    - Per concern: what changed, why, the key excerpt, and what is the user's
      to judge.
-   - The author's disclosed choices, with the two-way defaults its hand-over
-     lists: the user keeps or changes each.
+   - The author's disclosed choices, with the choice records linked to the CR
+     (`agents board show <cr>`): the user ratifies or rejects each.
    - Findings by severity, each with its fix shape.
    - For a design CR, the ruling it opens runs as a
      [Round](../role/protocols/decide.md#round)
