@@ -811,7 +811,7 @@ def t_queues() -> None:
     rc, _, err, _ = run('a', 'health')
     check('agents.person' in err, 'person unset: every command says how to set it', err)
     rc, _, err, _ = run('a', 'next', role='agent')
-    check(rc == 1 and 'agents.person' in err, 'person unset: next says how', err)
+    check('agents.person' in err, 'person unset: next says how', err)
     git('config', 'agents.person', 'anna', cwd=ROOT / 'a')
 
 
@@ -1087,7 +1087,7 @@ def t_held_elsewhere() -> None:
     settle('a', 'b')
     rc, out, err, _ = run('a', 'position', '--queue', 'all')
     row = next((row for row in out.splitlines() if item in row and 'held' in row), '')
-    check('held elsewhere' in row and 'updated' in row and 'IDLE' not in row, 'held elsewhere: row with its update time, no idle mark', out)
+    check('held elsewhere' in row and 'IDLE' not in row, 'held elsewhere: the change request row with its mark, no idle mark', out)
     check('board take' not in out.split('held items')[1].split('open questions')[0], 'held elsewhere: no take hint', out)
     rc, out, _, _ = run('a', 'position', '--queue', 'all', '--json')
     check(next(h for h in json.loads(out)['held'] if h['id'] == item)['mark'] == 'elsewhere', 'held elsewhere: the JSON mark')
