@@ -5456,7 +5456,7 @@ def is_in_work_unit(issue: dict) -> bool:
 
 
 def is_in_work_cr(board: Board, cr: dict) -> bool:
-    """Built or reviewed now: in agent review, held while open, or passed and waiting for its parent's landing."""
+    """Built or reviewed now: in agent review, held while open, or passed with no kind (waiting for its parent's landing, or its own landing pending)."""
     return cr['status'] == 'in_review' or (cr['status'] == 'open' and bool(cr.get('assignee'))) or (cr['status'] == PASSED and board.kind(cr) is None)
 
 
@@ -6305,8 +6305,8 @@ def settle_landed(board: Board) -> None:
     """The next CR-aware write finishes what a failed second write left (a read only shows it, `cr_deviations`, nixes-in813); the write holds the
     write lock. The change requests it finished are `board.landed_now`, for the verb that named one. A failure is said on stderr and never stops
     the command."""
-    if (pending := pending_landings(board)) is None:
-        return
+    if not (pending := pending_landings(board)) or not pending.landed:
+        return  # nothing pending: the read stays cached for the command's views
     del board._pending_landings  # what the landings below move is read again
     board.landed_now = set()
     for cr, tip in pending.landed:
