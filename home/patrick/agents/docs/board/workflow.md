@@ -10,12 +10,14 @@ Owner of the rule: `agents board next` answers "what can I do now" from the boar
 
 ## Ranking
 
-One list in claim order (`claim_order`): P0 first, then the caller's own held work (unless it waits), then ready work, the user's steps, stale holds, the dispatch row, then waits. Each row has a step word and a reason: priority and what raises it, milestone, a change request's exceptions (check not current, problems). Each appearing step prints once under the list with its alternatives and continuation. Claim-order tiers: P0, planning, milestone work, reviewing and accepting, the rest; within a tier priority, unlock score, kind (plan, review, refresh, accept, question, implement, milestone), age. Rows in `--json` carry the same fields and the steps in the views' step shape.
+One list in claim order (`claim_order`): P0 rows first, then the caller's own held work (unless it waits), then ready work, the user's steps and stale holds interleaved by claim order, then the dispatch row, then waits. Each row has a step word and a reason: priority and what raises it, milestone, a change request's exceptions (check not current, problems). Each appearing step prints once under the list with its alternatives and continuation. Claim-order tiers: P0, planning, milestone work, reviewing and accepting, the rest; within a tier priority, unlock score, kind (plan, review, refresh, accept, question, implement, milestone), age. Rows in `--json` carry the same fields and the steps in the views' step shape.
 
 ## Who sees what
 
-- Pulls filter plan, implement, review/refresh rows and the dispatch row; the role's own steps come by role and authority: question, accept, milestone; for a lead, solo or the user's terminal also `decided` (release), `gate` (bring to the user), `due` (undefer), `stale` (assess another session's idle hold, `gone` for one whose session ended).
+- Pulls filter plan, implement, review/refresh rows and the dispatch row; the role's own steps come by role and authority: question, accept, milestone; for a lead or solo session also `decided` (release, recorded and held by its recorder or not), `gate` (bring to the user), `due` (undefer), and with the plan pull `stale` (assess another session's idle hold; `gone` for one whose session ended).
+- A person's terminal takes only the steps it can run itself (`Step.person`): accept (`review open`, then `cr land`), milestone (`close`), gate (`gate resolve`) and the user's due deferrals; a step only a session takes (claim, ruling release, question) is no row for it.
 - Autopilot sees the user's steps (accept, milestone, release, gate) as waits.
+- A change request waiting for its Accept shows its unlanded parent as its wait (`row_waits`, the readiness fact).
 - A worker sees its held rows only: no dispatch, no plan rows (nixes-sm4es).
 - A session's own hand-over is no review row for it; a row whose claim by id would refuse (queue, work item, readiness, `MOVES`) is not listed.
 
@@ -32,5 +34,5 @@ One rule per record in `claimable`: unblocked, and for an in-force ruling no liv
 - `next` (text, `--json`; `--limit` and `--offset` page it): the caller's moves.
 - `position`: who does what: sessions, held items, every live change request once (holder, stage, check, base, exceptions), questions holding work, ready milestones; ready counts from `ready_work`.
 - `show <cr>`: the check line `check <state> on <tip>, base <base>`; `mine`: the held slice, its stopped-worker line from `STEPS['held']`; `health` points at `position`.
-- Writes print one continuation line (`next: ...` from `STEPS`) and the dispatch line; refusals keep `BoardError.next`.
-- `watch`: blocks until `next` has a ready, user-step or dispatch row it did not have when it started, prints those rows (exit 0); exit 3 at `--timeout`, 1 for an unregistered session. Rows present at the start never wake it.
+- Writes (`claim`, `handover`, `return`, `wait`) print the written record's continuation (`next: ...` from `STEPS`) and, while it applies, the dispatch line; refusals keep `BoardError.next`.
+- `watch`: blocks until `next` has a row of ready work or a user step (`WAKING_STEPS`), or a dispatch row, that it did not have when it started, prints those rows (exit 0); a new stale or gone hold wakes nothing; exit 3 at `--timeout`, 1 for an unregistered session. Rows present at the start never wake it.

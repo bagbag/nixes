@@ -5,7 +5,7 @@
 # create or touch the worker's marker, SubagentStop deletes it; the session's
 # own tool calls touch its activity file. board reads them: mine marks the
 # holds of stopped workers WORKER STOPPED, position derives idle marks, and the
-# capacity line counts active workers. Always exits 0 and stays fast (no board
+# dispatch row counts active workers. Always exits 0 and stays fast (no board
 # calls): a failing SubagentStop hook can keep the worker running, and
 # PreToolUse runs before every tool call.
 # Codex 0.166 (probed 2026-10-31): the matcher-less group fires for every tool (shell,

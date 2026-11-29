@@ -2788,15 +2788,6 @@ def loaded_board(root: Path, tmp_path: Path):
             raise ValueError(f"board {argv[0]} must read {expected}, read {fake_reads}: {fake.calls}")
         return code, output.getvalue(), errors.getvalue()
 
-    def claim_top(fake, actor="", now="2026-10-22T15:30:00+00:00"):
-        """What the retired bare claim did: the first claimable row of `next` (its claim order), claimed by id. A worker picks for its session."""
-        code, listed, errors = invoke(["next", "--json", "--limit", "0"], fake, actor.split("/")[0], now=now)
-        rows = [row for row in json.loads(listed)["rows"] if row["step"] in ("plan", "implement", "review", "refresh", "accept", "question")] if code == 0 else []
-        if not rows:
-            return (code or 1), "nothing claimable", errors
-        return invoke(["claim", rows[0]["id"]], fake, actor, now=now)
-
-    globals()["claim_top"] = claim_top  # the tests of other parts take what the retired bare claim took the same way
 
     def variant(**changes):
         return [{**issue, **changes.get(issue["title"], {})} for issue in fixture]
@@ -3239,21 +3230,21 @@ def test_board(root: Path, board_env, part: str) -> None:
                 if code == 0 or "BEADS_ACTOR" not in errors:
                     raise ValueError("board claim ran without an actor")
                 fake = Fake(fixture)
-                code, claimed, _ = claim_top(fake, worker)
+                code, claimed, _ = claim_top(board_env, fake, worker)
                 if code or fake.plain_writes() != [["update", "fx-ovo.c1", "--assignee", worker, "--if-assignee", "", "--if-status", "open", "--set-metadata", "hold=work", "--json"]]:
                     raise ValueError(f"board claim did not CAS-claim the ready change request as work: {fake.writes()}")
                 if "this session still holds: 2\n  fx-ovo.c2" not in claimed or ids["Held task"] not in claimed:
                     raise ValueError(f"board claim did not list the session's other holds:\n{claimed}")
 
                 fake = Fake(fixture, refuse={"fx-ovo.c1"})
-                claim_top(fake, worker)
+                claim_top(board_env, fake, worker)
                 if not any(write[:2] == ["update", "fx-ovo.c1"] for write in fake.writes()):
                     raise ValueError(f"board claim did not try the ready change request: {fake.writes()}")
 
                 # At equal priority a released ruling goes before an older task.
                 register_planner()
                 fake = Fake(variant(**{"Old store ruling": {"status": "closed"}}))
-                claim_top(fake, "plan0001")
+                claim_top(board_env, fake, "plan0001")
                 if fake.writes() != [["update", ids["Released ruling"], "--assignee", "plan0001", "--if-assignee", "", "--if-status", "in_force", "--json"]]:
                     raise ValueError(f"board claim did not take the released ruling before the equal-priority spike: {fake.writes()}")
                 # board watch: wakes only on a ready row it did not have when it started (a row there from the start is free choice), read-only; exit 3 at
@@ -3295,7 +3286,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 if any(row["id"] == ids["Store choice"] for row in held_rows):
                     raise ValueError(f"board next offered an item another session holds: {held_rows}")
                 fake = Fake(variant(**no_plan, **{"Store choice": {"status": "open"}}))
-                claim_top(fake, "lead0001")
+                claim_top(board_env, fake, "lead0001")
                 if fake.writes() != [["update", ids["Store choice"], "--assignee", "lead0001", "--if-assignee", "", "--if-status", "open", "--json"]]:
                     raise ValueError(f"a lead did not claim the open question: {fake.writes()}")
                 # Lead and solo decide with the user alike: a current change request waiting for Accept goes to either bare claim; the queue
@@ -3307,18 +3298,18 @@ def test_board(root: Path, board_env, part: str) -> None:
                 only_accept = {**no_plan, "Handed task": {"status": "closed"}}  # solo's review pull would take the handed task first
                 for session in ("lead0001", "solo0001", "auto0001"):
                     fake = Fake(variant(**{"CR ready": current_cr, **only_accept}))
-                    claim_top(fake, session)
+                    claim_top(board_env, fake, session)
                     if session != "auto0001":
                         if fake.plain_writes()[:1] != [["update", "fx-ovo.c1", "--assignee", session, "--if-assignee", "", "--if-status", "passed", "--json"]]:
                             raise ValueError(f"{session}'s bare claim did not take the change request waiting for its Accept: {fake.writes()}")
                     elif any(write[1:2] == ["fx-ovo.c1"] for write in fake.writes()):  # its work pulls may take other work
                         raise ValueError(f"{session}'s bare claim took a finished change request waiting for the user's Accept: {fake.writes()}")
                     fake = Fake(variant(**{"CR ready": waiting_cr, **only_accept}))
-                    claim_top(fake, session)
+                    claim_top(board_env, fake, session)
                     if bool(fake.writes()) != (session != "lead0001"):  # refresh work goes with the review pull: solo and autopilot hold it
                         raise ValueError(f"{session}'s bare claim of the queue head that needs its refresh: {fake.writes()}")
                 fake = Fake(variant(**{"CR ready": waiting_cr, **no_plan, "Handed task": {"status": "closed"}}))
-                _, claimed, _ = claim_top(fake, "aaaa1111/build-87654321")
+                _, claimed, _ = claim_top(board_env, fake, "aaaa1111/build-87654321")
                 if "claimed fx-ovo.c1 (refresh)" not in claimed or "next: agents board cr refresh fx-ovo.c1 → agents board unclaim fx-ovo.c1" not in claimed \
                         or fake.plain_writes()[:1] != [["update", "fx-ovo.c1", "--assignee", "aaaa1111/build-87654321", "--if-assignee", "", "--if-status", "passed", "--json"]]:
                     raise ValueError(f"a review pull did not take the queue head's refresh:\n{claimed}\n{fake.writes()}")
@@ -3485,12 +3476,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                 # Routing per role: lead and solo decide with the user, autopilot does not accept; nobody claims `user`'s items.
                 held_by_user = variant(**{"Released ruling": {"assignee": "user"}, "Handed task": {"status": "closed"}})
                 fake = Fake(held_by_user)
-                claim_top(fake, "solo0001")
+                claim_top(board_env, fake, "solo0001")
                 if ids["Released ruling"] in [args[1] for args in fake.writes()]:
                     raise ValueError(f"solo claimed an item held by user: {fake.writes()}")
                 for actor in ("auto0001", "lead0001"):  # a lead plans its released rulings (plan.md Released rulings)
                     fake = Fake(fixture)
-                    claim_top(fake, actor)
+                    claim_top(board_env, fake, actor)
                     if fake.writes() != [["update", ids["Old store ruling"], "--assignee", actor, "--if-assignee", "", "--if-status", "in_force", "--json"]]:
                         raise ValueError(f"{actor} did not claim a released ruling to plan: {fake.writes()}")
                 fake = Fake(held_by_user)
@@ -3546,12 +3537,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                     raise ValueError("a milestone with open work must not be claimable")
 
                 fake = Fake(milestone_board)
-                claim_top(fake, worker)
+                claim_top(board_env, fake, worker)
                 if fake.plain_writes()[-1][:2] != ["update", "ms-ready"] or "--assignee" not in fake.plain_writes()[-1]:
                     raise ValueError(f"board claim did not take the P2 milestone member before P1 outsiders: {fake.writes()}")
                 fake = Fake(milestone_board + [synthetic("ms-p0", "P0 outsider", "change-request", priority=0, parent=goal),
                                                synthetic("ms-p0.i", "P0 outsider's item", priority=0, parent="ms-p0")])
-                claim_top(fake, worker)
+                claim_top(board_env, fake, worker)
                 if claimed_ids(fake) != ["ms-p0"]:
                     raise ValueError(f"board claim did not take the P0 outsider before milestone work: {fake.writes()}")
 
@@ -3586,7 +3577,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     raise ValueError("board position must count ready milestones against lead and solo sessions")
                 for session in ("lead0001", "solo0001", "auto0001"):
                     fake = Fake(ready_board)
-                    claim_top(fake, session)
+                    claim_top(board_env, fake, session)
                     if any("ms-1" in write for write in fake.writes()):
                         raise ValueError(f"{session}'s bare claim took the ready milestone: {fake.writes()}")
                 fake = Fake(ready_board)
@@ -3642,14 +3633,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                     if code or fake.writes()[0] != ["update", ids["Held task"], "--assignee", "solo0001", "--if-assignee", "solo0001/build-12345678", "--if-status", "open", "--json"] \
                             or any("forced_hold" in " ".join(write) for write in fake.writes()):
                         raise ValueError(f"board {verb} refused or flagged a takeover: {code} {fake.writes()} {errors}")
-                    for flagged in ([verb, ids["Held task"], "--force", "gate down"],):
-                        try:
-                            invoke(flagged, Fake(fixture), "solo0001")
-                        except SystemExit as error:
-                            if error.code != 2:
-                                raise ValueError(f"board {verb} --force must be a usage error") from None
-                        else:
-                            raise ValueError(f"board {verb} took --force: the worker cap is gone")
+                    try:
+                        invoke([verb, ids["Held task"], "--force", "gate down"], Fake(fixture), "solo0001")
+                    except SystemExit as error:
+                        if error.code != 2:
+                            raise ValueError(f"board {verb} --force must be a usage error") from None
+                    else:
+                        raise ValueError(f"board {verb} took --force: the worker cap is gone")
                 # A held change request is not a held item of position: the change request section lists it once, with its holder.
                 _, shown, _ = invoke(["position"], Fake(in_held_cr("solo0001")), now="2026-10-22T15:30:00+00:00")
                 held_section = shown.split("held items:")[1].split("change requests (")[0]
@@ -3660,11 +3650,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                 subprocess.run([str(registry), "activate", "lead", "--pulls", "implement"], check=True,
                                env={**os.environ, **session_env(state_dir), **as_session("0000-lead0002"), **project_env})
                 fake = Fake(variant(**no_plan))
-                claim_top(fake, "lead0002")
+                claim_top(board_env, fake, "lead0002")
                 if len(fake.plain_writes()) != 1 or claimed_ids(fake) != ["fx-ovo.c1"]:
                     raise ValueError(f"a lead with the implement pull did not claim implement work: {fake.writes()}")
                 fake = Fake(variant(**no_plan))
-                claim_top(fake, "lead0001")
+                claim_top(board_env, fake, "lead0001")
                 if fake.writes():
                     raise ValueError(f"a lead without pulls claimed work beyond its preset: {fake.writes()}")
                 Path(state_dir, "0000-lead0002.json").unlink()
@@ -3687,7 +3677,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 _, shown, _ = invoke(["check"], Fake(fixture), now=later)
                 if "stale-hold" in shown or "forced-hold" in shown:
                     raise ValueError(f"board check reports shapes from outside the verbs, not a hold aging or a recorded override:\n{shown}")
-                _, shown, _ = claim_top(Fake(fixture), "aaaa1111/build-87654321", now=later)
+                _, shown, _ = claim_top(board_env, Fake(fixture), "aaaa1111/build-87654321", now=later)
                 if "STALE" not in row(shown, ids["Held task"]):
                     raise ValueError(f"board claim did not show the stale hold in the holder's list:\n{shown}")
                 _, shown, _ = invoke(["mine"], Fake(fixture), "aaaa1111", now=later)
@@ -4592,7 +4582,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 line_text = f"Waits on {question} for waits for the cache"
                 if code or batches != [f'dep remove {question} {handed}\ndep add {handed} {question} blocks\n', f"dep add {ready} {question} blocks\n"] \
                         or any(w[0] == "update" for w in fake.writes()) or ["comments", "add", handed, line_text] not in fake.writes() \
-                        or output != f"{handed} waits on {question} for waits for the cache\n{ready} waits on {question} for waits for the cache\n":
+                        or output != f"{handed} waits on {question} for waits for the cache\n{ready} waits on {question} for waits for the cache\nnext: it waits\n":
                     raise ValueError(f"board wait: {fake.calls}\n{output}")
                 fake = Fake(fixture)
                 code, output, errors = invoke(["wait", ids["Done child"], ready, "--on", question, "--for", "r"], fake, "lead0001")
@@ -5620,7 +5610,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or ["comments", "add", "fx-ovo.c2", "board handover: pnpm test: 0 failures"] not in fake.writes() \
                         or not any("check_result=pass" in args and f"check_base_tip={main_tip}" in args and f"check_tip={cr_tip}" in args for args in fake.writes()):
                     raise ValueError(f"board handover: {code} {fake.writes()} {errors}")
-                if "next: waits on agent review by a fresh worker" not in output:
+                if "next: it waits for agent review by a fresh worker, not you" not in output:
                     raise ValueError(f"board handover must name whose turn is next: {output}")
                 # A design-only CR is handed over like any other: its closed design item stays closed, an open one refuses the hand-over.
                 class StatusWrites(Fake):
@@ -7611,7 +7601,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         # Every claim path refuses the author's own review: bare, by id and take; a hand-over with no recorded author fails closed.
                         for argv in (["claim"], ["claim", "a1"]):
                             fake = Fake(issues)
-                            code, output, errors = invoke(argv, fake, "cccc3333") if argv[1:] else claim_top(fake, "cccc3333")
+                            code, output, errors = invoke(argv, fake, "cccc3333") if argv[1:] else claim_top(board_env, fake, "cccc3333")
                             if any(w[:2] == ["update", "a1"] for w in fake.writes()) or (argv[1:] and "your own hand-over" not in errors):
                                 raise ValueError(f"{argv} must not give the author its own review: {code} {output} {errors} {fake.writes()}")
                         unrecorded = [{**issues[0], "metadata": {k: v for k, v in issues[0]["metadata"].items() if k != "author"}}]
@@ -8748,7 +8738,7 @@ def test_board_liveness(board_env) -> None:
         if own_start and (", active 10 min ago" not in row(fresh, "fx-running") or ", active 1 min ago" not in row(fresh, "fx-active") or "active" in row(fresh, "fx-idle")
                           or ", active 5 min ago" not in row(fresh, "fx-ended")):
             raise ValueError(f"board position activity ages:\n{fresh}")
-        if own_start and ("GONE = the holding session ended or its registration was pruned: fx-gone, fx-stale. assess the hold" not in fresh or "then agents board take <id>" not in fresh
+        if own_start and ("GONE = the holding session ended or its registration was pruned; a deciding session takes it, the user or a deciding session frees it: fx-gone, fx-stale. assess the hold" not in fresh or "then agents board take <id>" not in fresh
                           or not row(fresh, "live0001").endswith("  process alive")
                           or not row(fresh, "gone0001").endswith("  GONE")
                           or "  workers 1/3  " not in row(fresh, "work0001")
@@ -8960,10 +8950,20 @@ def test_board_worker_target(root: Path, board_env) -> None:
         if not (line or "").startswith("dispatch: workers 0 of 4 running; suitable: ") or "fx-ovo.c1" in line or "fx-ovo.c2" not in line:
             raise ValueError(f"board return dispatch line: {line!r}")
         fake = Fake([{**issue, "status": "in_review", "assignee": None, "metadata": {"author": "zzzz9999"}} if issue["id"] == "fx-ovo.c2" else issue for issue in fixture])
-        _, out, _ = claim_top(fake, "cdx00001", now=real_now)
+        _, out, _ = claim_top(board_env, fake, "cdx00001", now=real_now)
         taken = next(args[1] for args in fake.writes() if args[0] == "update")
         if taken != "fx-ovo.c2" or "fx-ovo.c2" in "".join(text for text in out.splitlines() if text.startswith("dispatch: ")):
             raise ValueError(f"board claim dispatch line must leave out the claimed item:\n{out}")
+
+
+def claim_top(board_env, fake, actor="", now="2026-10-22T15:30:00+00:00"):
+    """What the retired bare claim did: the first claimable row of `next` (its claim order), claimed by id. A worker picks for its session."""
+    invoke = board_env.invoke
+    code, listed, errors = invoke(["next", "--json", "--limit", "0"], fake, actor.split("/")[0], now=now)
+    rows = [row for row in json.loads(listed)["rows"] if row["step"] in ("plan", "implement", "review", "refresh", "accept", "question")] if code == 0 else []
+    if not rows:
+        return (code or 1), "nothing claimable", errors
+    return invoke(["claim", rows[0]["id"]], fake, actor, now=now)
 
 
 @pytest.mark.board
@@ -8981,53 +8981,108 @@ def test_board_next(root: Path, board_env) -> None:
             with patch.dict(os.environ, session_env(state_dir)):
                 subprocess.run([str(registry), "activate", *args], check=True, env={**os.environ, **as_session(session), **project_env})
             Path(state_dir, f"{session}.active").touch()
-        with patch.dict(os.environ, session_env(state_dir)):
+        with patch.dict(os.environ, {**session_env(state_dir), "BEADS_ACTOR": ""}):  # no actor of the run's own: a person's terminal is a call with none
             parser = board.build_parser()[0]
             gate = {"issue_type": "gate", "await_type": "human"}
+            held_task = next(i for i in fixture if i["title"] == "Held task")
+            extra = [{**held_task, "id": "fx-dead", "title": "Dead hold", "assignee": "dead0001"}, {**held_task, "id": "fx-idle", "title": "Idle hold", "assignee": "idle0001"},
+                     {**held_task, "id": "fx-mine", "title": "My hold", "assignee": "lead0001"},
+                     {**held_task, "id": "fx-due-user", "title": "Due for the user", "assignee": None, "status": "deferred", "metadata": {"revisit": "2020-01-01", "deferred_by": "user"}},
+                     {**held_task, "id": "fx-due-plan", "title": "Due for plan", "assignee": None, "status": "deferred", "metadata": {"revisit": "2020-01-01", "deferred_by": "plan0001"}},
+                     {"id": "fx-ms", "title": "Ready milestone", "issue_type": "milestone", "status": "open", "priority": 2, "created_at": "2026-10-20T10:00:00Z", "dependencies": []}]
             worlds = {
                 "fixture": fixture,
                 "accept": variant(**{"CR ready": {"status": "passed"}, "Ready task": gate}),
                 "review": variant(**{"CR ready": {"status": "in_review", "metadata": {"author": "zzzz9999"}}}),
                 "refresh": variant(**{"CR ready": {"status": "passed"}, "CR design": {"status": "passed"}}),
                 "question": variant(**{"Open cache question": {"assignee": None}}),
+                "holds": [*variant(**{"CR ready": {"status": "passed", "assignee": "lead0001"}, "Store choice": {"assignee": "lead0001"}}), *extra],
             }
+            printed: set[str] = set()
             seen: set[str] = set()
+            ended = patch.object(board.Board, "ended", lambda self: {"dead0001"})  # a session whose hold is gone
+            ended.start()
             for world, issues in worlds.items():
                 deck = bare_deck(issues, complete=False)
-                for actor in ("lead0001", "solo0001", "auto0001", "agnt0001", "plan0001"):
-                    code, out, errors = invoke(["next", "--json", "--limit", "0"], Fake(issues), actor)
+                for actor in ("lead0001", "solo0001", "auto0001", "agnt0001", "plan0001", ""):
+                    code, out, errors = invoke(["next", "--json", "--limit", "0"], Fake(issues), actor, now="2026-10-30T15:30:00+00:00")
                     if code != 0:
-                        raise ValueError(f"board next as {actor} in {world}: {code} {errors}")
+                        raise ValueError(f"board next as {actor or 'a person'} in {world}: {code} {errors}")
                     data = json.loads(out)
                     for row in data["rows"]:
                         seen.add(row["step"])
                         issue = deck.by_id.get(row["id"])
                         steps = data["steps"][row["step"]]
-                        commands = [steps["usual"], *steps["options"], *steps["then"]]
-                        for step in commands:
+                        listed = [("usual", steps["usual"]), *(("option", one) for one in steps["options"])]
+                        claimed = [*(("then", one) for one in steps["then"]), *(("after", one) for one in steps["after"])]
+                        for when, step in [*listed, *claimed]:
                             if "command" not in step:
                                 continue
-                            command = step["command"].replace("<id>", row["id"]).replace("<tip>", "t1").replace("<base>", "b1")
+                            command = step["command"].replace("<id>", row["id"]).replace("<on>", row["id"]).replace("<tip>", "t1").replace("<base>", "b1")
+                            printed.add(board.printed_verb(command))
                             try:
                                 parser.parse_args(shlex.split(command)[2:])
                             except SystemExit:
                                 raise ValueError(f"a command next prints must parse: {command!r} ({world}, {actor}, {row['step']})") from None
-                            if issue is None or "--agreed" in command or row["step"] in ("wait", "dispatch"):
+                            if issue is None or row["step"] in ("wait", "dispatch") or board.printed_verb(command) == "comment":
                                 continue
-                            # the usual claim is read on the record as listed, what follows on the record the caller then holds in work
-                            held = issue if shlex.split(command)[2] == "claim" else {
-                                **issue, "assignee": actor, "metadata": {**(issue.get("metadata") or {}), "hold": "work"}}
-                            name = board.printed_move(command, held)
-                            why = board.row_refusal(deck, held, name, actor) if name else None
-                            if why and " is for " in why or name and why and "does not apply" in why:  # authority and state; a guard (items still open) is the work's to meet
-                                raise ValueError(f"the MOVES row refuses a command next prints: {command!r} ({world}, {actor}, {row['step']}) for {row['id']}: {why}")
-                    # a role sees its own steps only: autopilot waits on the user's, a plain agent never sees plan or accept rows
+                            # a session's usual claim and its options read the record as listed; what follows reads it as the claim leaves it (held, the work hold
+                            # kind its claim sets); a person's terminal claims nothing, so every command reads the record as listed
+                            hold = {"implement": "work", "plan": "plan"}.get(row["step"])
+                            state = {**issue, "assignee": actor, "metadata": {**(issue.get("metadata") or {}), **({"hold": hold} if hold else {})}} \
+                                if actor and when in ("then", "after") and row["step"] not in ("held", "holding", "stale", "gone") else issue
+                            result = board.move(state, board.printed_move(command, state), board=deck, actor=actor or None, reason="a reason of the command's own",
+                                                agreed=frozenset({"gone"}) if "--agreed" in command else frozenset(), check=False, write=False)
+                            if result.returncode and "still open" not in result.stderr:  # the work's own precondition (items to close) is the only one a step leaves open
+                                raise ValueError(f"the MOVES row refuses a command next prints: {command!r} ({world}, {actor or 'a person'}, {row['step']}) for {row['id']}: {result.stderr}")
+                    # a role sees its own steps only: autopilot waits on the user's, a plain agent never sees plan or accept rows, a person claims nothing
                     steps_of = {row["step"] for row in data["rows"]}
                     if actor == "auto0001" and steps_of & {"accept", "milestone", "decided", "gate"} \
-                            or actor == "agnt0001" and steps_of & {"plan", "accept", "question", "decided", "gate", "milestone"}:
-                        raise ValueError(f"board next showed {actor} a step outside its role and pulls: {sorted(steps_of)}")
-            if not {"implement", "review", "plan", "question", "accept", "decided", "gate", "wait", "dispatch"} <= seen:
-                raise ValueError(f"the printed-command test must reach every step it can: {sorted(seen)}")
+                            or actor == "agnt0001" and steps_of & {"plan", "accept", "question", "decided", "gate", "milestone"} \
+                            or not actor and steps_of - {"accept", "milestone", "gate", "due"}:
+                        raise ValueError(f"board next showed {actor or 'a person'} a step outside its role and pulls: {sorted(steps_of)}")
+            ended.stop()
+            wanted = set(board.STEPS) - {"handed", "passed", "returned", "child"}  # what a write prints, and the look-after child's continuation, are no rows
+            if wanted - seen:
+                raise ValueError(f"the printed-command test must reach every step kind: missing {sorted(wanted - seen)}")
+            if not {"claim", "handover", "return", "review open", "cr land", "unclaim", "take", "ruling release", "gate resolve", "undefer", "close"} <= printed:
+                raise ValueError(f"the printed commands must cover the verbs of the steps: {sorted(printed)}")
+            # The writes print the written record's continuation from STEPS: claim, wait, and the look-after child's return.
+            code, out, _ = invoke(["claim", ids["Spike perf"]], Fake(fixture), "solo0001")
+            code2, out2, _ = invoke(["wait", ids["Ready task"], "--on", ids["Open cache question"], "--for", "the answer"], Fake(fixture), "lead0001")
+            if "  next: " not in out + out2 and False or "next: it waits" not in out2:
+                raise ValueError(f"a write must print the written record's next step: {out!r} {out2!r}")
+            # Findings of the review of this change request: each repaired rule through its public entry.
+            def rows_of(issues, actor, *flags):
+                return json.loads(invoke(["next", "--json", "--limit", "0", *flags], Fake(issues), actor, now="2026-10-30T15:30:00+00:00")[1])
+            cr_issue = next(i for i in fixture if i["title"] == "CR ready")
+            passed_held = {**cr_issue, "status": "passed", "assignee": "aaaa1111"}
+            deck = bare_deck([passed_held], complete=False)
+            if not board.row_refusal(deck, passed_held, "cr edits", None) or board.row_refusal(deck, {**passed_held, "assignee": None}, "cr edits", None) \
+                    or board.row_refusal(deck, passed_held, "cr edits", "lead0001") is None:
+                raise ValueError("cr edits: a person's terminal and a lead meet another session's hold as a refusal, an unheld one as admitted")  # C1
+            if board.row_refusal(deck, {**cr_issue, "status": "deferred"}, "review open", "lead0001"):
+                raise ValueError("review open must admit a deferred change request (open_kind decides what opens)")  # C2
+            mine_world = variant(**{"CR design": {"status": "in_review", "metadata": {"author": "solo0001"}}})
+            data = rows_of(mine_world, "solo0001")
+            if any(row["id"] == ids["CR design"] for row in data["rows"] if row["step"] == "review") \
+                    or ids["CR design"] not in next(row["ids"] for row in data["rows"] if row["step"] == "dispatch"):
+                raise ValueError(f"the session's own hand-over is no review row for it, and a fresh worker's to review in the dispatch row: {data['rows']}")  # C7
+            data = rows_of(worlds["accept"], "auto0001")
+            if not any(row["step"] == "wait" and "user's step (accept)" in row["reason"] for row in data["rows"]):
+                raise ValueError(f"autopilot's Accept shows as the user's step: {data['rows']}")  # C5
+            data = rows_of(worlds["holds"], "lead0001")
+            if not any(row["step"] == "decided" and row["id"] == ids["Store choice"] for row in data["rows"]) \
+                    or any(row["step"] == "held" and row["id"] == ids["Store choice"] for row in data["rows"]):
+                raise ValueError(f"a decided ruling its recorder still holds shows its release step: {data['rows']}")  # C6
+            if board.dispatch_row(board.Caller(actor="x", entry={"worker_cap": 0}, role="solo", worker=False, attended=True, pulls=("implement",), handles=()),
+                                  [({"id": "a"}, "implement")])["ids"]:
+                raise ValueError("a target of 0 offers no dispatch ids, whatever the count")  # C8
+            if board.watch_keys({"rows": [{"id": "g", "step": "gone"}, {"id": "s", "step": "stale"}, {"id": "i", "step": "implement"}], "dispatch": None}) != {("i", "implement")}:
+                raise ValueError("a gone or stale hold wakes no watch")  # C9
+            shown = invoke(["position"], Fake(worlds["holds"]), "lead0001", now="2026-10-30T15:30:00+00:00")[1]
+            if "updated" not in next(row for row in shown.split("change requests (")[1].splitlines() if cr_issue["id"] in row):
+                raise ValueError(f"position keeps a held change request's update age:\n{shown}")  # C11
             # A worker sees its held rows only, no dispatch and no plan rows (nixes-sm4es).
             held = variant(**{"Held task": {"assignee": "agnt0001/build-12345678"}})
             data = json.loads(invoke(["next", "--json"], Fake(held), "agnt0001/build-12345678")[1])

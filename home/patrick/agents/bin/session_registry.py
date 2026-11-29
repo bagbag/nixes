@@ -39,7 +39,7 @@ FIELDS = ('role', 'pulls', 'actor', 'tool', 'session', 'registered_at', 'pid', '
 
 HELP = """usage: agents session <verb> [args]
   agents session activate solo --without review --workers 3  register this session's role (lead|agent|solo|autopilot)
-  agents session set-workers <id> --workers 2                change a session's worker cap
+  agents session set-workers <id> --workers 2                change a session's worker target
   agents session actor                                       this session's actor name
   agents session get <id>                                    a session's role
   agents session show <id>                                   a session's registration as JSON
@@ -55,7 +55,7 @@ HELP = """usage: agents session <verb> [args]
   agents session help                                        this list; a call with no arguments prints it too
 `--pulls` sets the session's pulls; `--without` takes pulls out of the role's preset (lead: plan; solo, autopilot: all; agent:
 none, so it needs `--pulls`). Without either, activate keeps the pulls set before, and a first registration takes the preset.
-`--workers` sets the session's worker cap; without it, activate keeps the one set.
+`--workers` sets the session's worker target; without it, activate keeps the one set.
 """
 
 

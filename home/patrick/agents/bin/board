@@ -8,7 +8,7 @@ items or comments are read, only the named items for `board show`.
 reads excepted: `board show` renders them within the read budget). Every bd call carries the caller's
 actor (`derived_actor`) and, on a server-mode board, finds the server running.
 
-Routing: `ROLE_KINDS` and `Board.kind` route a bare claim; what a claim by id
+Routing: `ROLE_KINDS`, `ROLE_HANDLES` and `Board.kind` route `next`'s rows; what a claim by id
 does not enforce is in skills/shared/board-core.md#routing.
 
 A board is shared only by board's own mark (`MARK_FILE`), which `board share` and `board join` write: every command pulls
@@ -93,11 +93,11 @@ def is_human_gate(record: dict) -> bool:
 # Rank of a kind within one claim-order tier at equal priority (r22-q177).
 CLAIM_RANK = {kind: at for at, kind in enumerate(('plan', 'review', 'refresh', 'accept', 'question', 'implement', 'milestone'))}
 FINISHING = ('review', 'refresh', 'accept')
-# Kinds a bare `board claim` takes for a role's authority (with the user: lead, solo; unattended: autopilot); the session's
+# Kinds `board next` lists for a role's authority (with the user: lead, solo; unattended: autopilot); the session's
 # registered pulls (plan, implement, review) come on top, for every role.
 ROLE_KINDS = {'lead': ('question', 'accept'), 'agent': (), 'solo': ('question', 'accept'),
               'autopilot': ('question',)}
-# Kinds each role handles, by bare claim or by id; `board position` counts sessions from these.
+# Kinds each role handles (a claim by id takes any); `board position` counts sessions from these.
 # A ready milestone is accepted with the user: claimed by id only, never by autopilot.
 ROLE_HANDLES = {'lead': ('question', 'accept', 'milestone'), 'agent': (),
                 'solo': ('question', 'accept', 'milestone'), 'autopilot': ('question',)}
@@ -540,7 +540,7 @@ STATES = {CR_GROUP: ('open', 'in_review', 'passed', 'deferred', 'closed'), WORK_
 
 # `who` and `guards` are what `move` enforces, in the vocabulary of WHO_WORDS and GUARDS: who is a list of alternatives, one of
 # which must hold; an alternative is parts joined by '+', all of which must hold. What a command checks before it reaches `move`
-# (its pull, the worker cap, the check pair, the review) stays with the command and is not in the table.
+# (its pull, the check pair, the review) stays with the command and is not in the table.
 WHO_WORDS = {'anyone': 'anyone', 'agent': 'an agent session', 'user': 'the user', 'deciding': 'a deciding session (lead, solo or autopilot)',
              'holder': "the holder's session (or anyone while it is unheld)", 'gone': "once the holder's session is gone, or the user agrees (take or unclaim --agreed)",
              'non-author': "not the actor that handed it over or that actor's session itself, unless the user agrees (claim --agreed)", 'planner': 'a session pulling plan (the session itself, not its workers)',
@@ -605,7 +605,7 @@ MOVES = (
     Move('undefer', WORK_GROUP, ('deferred',), 'open', '-', '-', ('deferrer',), ('no-deferred-target',)),
     Move('defer', 'decision', ('open',), 'deferred', '*', '-', DEFER, ('no-hung-waiters',)),
     Move('undefer', 'decision', ('deferred',), 'open', '-', '-', ('deferrer',), ('no-deferred-target',)),
-    Move('claim', 'decision', ('open', 'decided'), '=', '-', 'you', ('agent',)),  # which sessions a bare claim gives a question is the pull (ROLE_KINDS)
+    Move('claim', 'decision', ('open', 'decided'), '=', '-', 'you', ('agent',)),  # which sessions `next` lists a question for is the role (ROLE_KINDS)
     Move('claim', 'decision', ('in_force',), '=', '-', 'you', ('planner',), ('release-done',)),
     Move('take', 'decision', ('open', 'decided', 'in_force'), '=', '*', 'you', ('agent+holder', 'agent+deciding+gone'), ('release-done',)),
     Move('unclaim', 'decision', ('open', 'decided', 'in_force'), '=', '*', '-', FREE_HOLD),
@@ -625,7 +625,7 @@ MOVES = (
     Move('close', 'gate', ('open',), 'closed', '*', '-', ('attended', 'user'), ('reason',), ('resolved',)),
     Move('reopen', 'gate', ('closed',), 'open', '*', '-', ('attended', 'user')),
     # Status-less verbs: same-state rows (`write=False` only: they write no status) and creation rows (from none: the record does not exist yet).
-    Move('review open', CR_GROUP, _ANY_CR, '=', '*', '=', ('attended', 'user')),  # the look/review split is open_kind's, not who-may
+    Move('review open', CR_GROUP, (*_ANY_CR, 'deferred'), '=', '*', '=', ('attended', 'user')),  # the look/review split is open_kind's, not who-may (a deferred CR with a worktree opens a look)
     Move('cr edits', CR_GROUP, ('passed',), '=', '*', '=', ('attended+holder', 'user+unheld')),  # --commit and --merged; printing the edits is free
     Move('cr refresh', CR_GROUP, _ANY_CR, '=', '*', '=', ('holder',)),
     Move('cr prune', CR_GROUP, STATES[CR_GROUP], '=', '*', '=', ('attended', 'user')),
@@ -689,7 +689,7 @@ def authority_part(part: str, issue: dict, actor: str | None, board: 'Board', ag
     if part == 'user':
         return actor is None
     if actor is None:
-        return part in ('deferrer', 'unheld')  # a person undefers anything and meets a record's hold as a fact; the remaining parts name sessions
+        return part == 'deferrer' or part == 'unheld' and not current  # a person undefers anything and meets a record's hold as a fact; the remaining parts name sessions
     session = session_actor(actor)
     if part == 'agent':
         return True
@@ -1909,7 +1909,7 @@ class Board:
         return names[0] if len(names) == 1 else None
 
     def listed(self, root: str | None) -> list[dict]:
-        """What default lists and bare claims cover: `scoped`, narrowed to the viewed queue on a shared board."""
+        """What default lists and `next` cover: `scoped`, narrowed to the viewed queue on a shared board."""
         scoped = self.scoped(root)
         return scoped if self.view is None else [issue for issue in scoped if self.queue(issue['id']) == self.view]
 
@@ -2364,7 +2364,7 @@ def milestones_of(board: Board, issue: dict) -> list[str]:
 
 
 def work_rank(board: Board, issue: dict) -> tuple[bool, int]:
-    """(milestone work, effective priority): the rank claims, `board queue` and the change-request lists share."""
+    """(milestone work, effective priority): the rank claims, `board next` and the change-request lists share."""
     return bool(milestones_of(board, issue)), effective_priority(board, issue)[0]
 
 
@@ -2597,47 +2597,67 @@ def claim_order(board: Board, issue: dict):
 # order; the model picks any row, and readiness and authority stay enforced by the verbs. STEPS holds each step kind's guidance: a lookup over
 # MOVES (who may) and `Board.kind` (which kind a record is), not an engine. A feature that adds a move adds its MOVES row and its STEPS entry.
 COST_WORDS = {'stays': 'stays queued', 'leaves': 'leaves the queue', 'one-way': 'one-way: no command undoes it', 'hands back': 'hands the hold back',
-              'free': 'changes no state'}
+              'frees': 'frees the hold', 'free': 'changes no state'}
 
 
 class Step(NamedTuple):
     """One step kind's guidance: the usual move, its alternatives with a cost word (COST_WORDS), and what follows it. An element starting with
-    `agents board ` is a command (`{id}` the row's record, `{on}` the record its wait names); any other is a protocol step the caller takes itself."""
+    `agents board ` is a command (`{id}` the row's record, `{on}` the record its wait names); any other is a protocol step the caller takes itself.
+    `options` are valid on the record as listed; `after` are alternatives to `then`, valid once the caller holds it. `person`: the usual move and
+    continuation of a person's terminal, which claims nothing (None: a step only a session takes, no row for the terminal)."""
     usual: str
     options: tuple[tuple[str, str], ...] = ()
     then: tuple[str, ...] = ()
+    after: tuple[tuple[str, str], ...] = ()
+    person: tuple[str, tuple[str, ...]] | None = None
+
+    def seen_by(self, person: bool) -> 'Step':
+        """The step as the caller reads it: a person's terminal takes its own usual move and continuation, and no option that is that usual move."""
+        if not person or self.person is None:
+            return self
+        usual, then = self.person
+        return self._replace(usual=usual, then=then, options=tuple(option for option in self.options if option[0] != usual), person=None)
 
 
+ASSESS = 'assess the hold: cause, worktree state, last comment (plan protocol Position)'
 STEPS = {
     'plan': Step('agents board claim {id}', (), ('plan it: a ruling into its items, a no-commit task into a worker brief (plan protocol)',)),
     'implement': Step('agents board claim {id}', (), ('work it in its worktree (work protocol)', 'agents board handover {id} "<evidence>"')),
-    'review': Step('agents board claim {id}', (('agents board return {id} "<findings>"', 'leaves'),),
-                   ('review it (review protocol)', 'agents board handover {id} "<verdict>"')),
+    'review': Step('agents board claim {id}', (), ('review it (review protocol)', 'agents board handover {id} "<verdict>"'), (('agents board return {id} "<findings>"', 'leaves'),)),
     'refresh': Step('agents board claim {id}', (), ('agents board cr refresh {id}', 'agents board unclaim {id}')),
     'accept': Step('agents board claim {id}',
                    (('agents board review open {id}', 'stays'), ('agents board cr request-review {id}', 'leaves'),
                     ('agents board return {id} "<findings>"', 'leaves'), ('agents board cr reject {id} "<reason>"', 'one-way')),
-                   ('walk the user through it (accept protocol)', "on the user's go", 'agents board cr land {id} --tip <tip> --base <base>')),
+                   ('walk the user through it (accept protocol)', "on the user's go", 'agents board cr land {id} --tip <tip> --base <base>'),
+                   person=('agents board review open {id}', ("on the user's go", 'agents board cr land {id} --tip <tip> --base <base>'))),
     'question': Step('agents board claim {id}', (), ('ask the user (decide protocol)', 'agents board ruling record {id} <file>')),
-    'decided': Step('agents board ruling release {id}'),
-    'milestone': Step('agents board claim {id}', (('agents board unclaim {id}', 'hands back'),),
-                      ('accept it with the user', 'agents board close {id} --reason "<what was accepted>"')),
-    'gate': Step("bring it to the user (decide protocol)", (), ("on the user's word", 'agents board gate resolve {id}')),
-    'due': Step('agents board undefer {id}'),
-    'stale': Step('assess the hold: cause, worktree state, last comment (plan protocol Position)', (('agents board unclaim {id} --agreed "<what they said>"', 'leaves'),),
+    'decided': Step("confirm the user's go on it (decide protocol)", (), ('agents board ruling release {id}',)),
+    'milestone': Step('agents board claim {id}', (),
+                      ('accept it with the user', 'agents board close {id} --reason "<what was accepted>"'), (('agents board unclaim {id}', 'hands back'),),
+                      person=('agents board close {id} --reason "<what was accepted>"', ())),
+    'gate': Step("bring it to the user (decide protocol)", (), ("on the user's word", 'agents board gate resolve {id}'),
+                 person=('agents board gate resolve {id}', ())),
+    'due': Step('agents board undefer {id}', person=('agents board undefer {id}', ())),
+    'stale': Step(ASSESS, (('agents board unclaim {id} --agreed "<what they said>"', 'frees'),),
                   ('agents board take {id} --agreed "<what they said>"',)),  # an idle hold, or a gone one a shared board's registry does not know
-    'gone': Step('assess the hold: cause, worktree state, last comment (plan protocol Position)', (('agents board unclaim {id}', 'leaves'),),
-                 ('agents board take {id}',)),  # the holder's session ended: a deciding session takes it
+    'gone': Step(ASSESS, (('agents board unclaim {id}', 'frees'),), ('agents board take {id}',)),  # the holder's session ended: a deciding session takes it
     'held': Step('continue it under its protocol', (('agents board unclaim {id} --resume "<next action>"', 'hands back'),),
-                 ('hand it over or close it when it is done',)),
+                 ('hand it over or close it when it is done',)),  # an open change request or task in work
+    'holding': Step('continue it under its protocol', (('agents board unclaim {id}', 'hands back'),), ('finish it, or hand it back',)),  # any other hold
+    'child': Step('agents board claim {id}', (), ('return it with its findings', 'agents board return {id} "<findings>"')),  # a passed look-after CR waiting for its parent: only returned
     'dispatch': Step('brief a worker per suitable id (plan protocol Dispatch)'),
     'wait': Step('it waits', (('agents board comment {on} -m "<the change>"', 'free'),)),
+    'handed': Step('it waits for agent review by a fresh worker, not you'),  # what a hand-over, a pass and a return print
+    'passed': Step("it waits for the user's Accept", (), ('agents board cr land {id} --tip <tip> --base <base>',)),
+    'returned': Step('agents board claim {id}'),
 }
 STEP_WORDS_ORDER = tuple(STEPS)
-# The MOVES command of each printed verb (a verb whose row is not its own name); a verb in neither is no move (comment).
-PRINTED_MOVES = {'cr land': 'landing', 'cr request-review': 'send to review', 'gate resolve': 'close'}
-MOVE_VERBS = {'claim', 'take', 'unclaim', 'handover', 'return', 'review open', 'cr reject', 'cr refresh', 'cr edits', 'cr prune', 'ruling release',
-              'ruling record', 'undefer', 'wait', 'close', *PRINTED_MOVES}
+
+
+def written_step(word: str, record: str) -> str:
+    """The continuation a write prints for `record`: its step's usual move, then what follows (`next: ...`)."""
+    step = STEPS[word]
+    return ' → '.join(text.format(id=record, on=record) for text in (step.usual, *step.then))
 
 
 def printed_verb(command: str) -> str:
@@ -2646,18 +2666,12 @@ def printed_verb(command: str) -> str:
     return ' '.join(words[:2]) if words and words[0] in ('cr', 'ruling', 'review', 'gate', 'field') else words[0]
 
 
-def printed_move(command: str, issue: dict) -> str | None:
-    """The MOVES command a printed command runs on `issue` (None: no row governs it)."""
+def printed_move(command: str, issue: dict) -> str:
+    """The MOVES command a printed command runs on `issue`: its verb's rows (`VERB_MOVES`), else the rows named like it."""
     verb = printed_verb(command)
     if verb == 'handover' and issue['status'] == 'in_review':
         return 'handover (reviewer passes)'
-    return PRINTED_MOVES.get(verb, verb if verb in MOVE_VERBS else None)
-
-
-def step_admits(board: Board, issue: dict, command: str, actor: str | None) -> bool:
-    """Whether the caller's printed command is admitted by its MOVES row (the one owner of who-may, under `move`'s check-only path)."""
-    name = printed_move(command, issue)
-    return name is None or row_refusal(board, issue, name, actor) is None
+    return VERB_MOVES.get(verb, ((verb,), None))[0][0]
 
 
 def step_json(text: str) -> dict:
@@ -2678,8 +2692,8 @@ class Caller(NamedTuple):
 
 def next_caller(board: Board) -> Caller:
     actor = derived_actor()
-    if actor is None:
-        return Caller(None, None, None, False, True, (), ROLE_HANDLES['lead'])
+    if actor is None:  # a person's terminal takes the steps it can run itself (`Step.person`)
+        return Caller(None, None, None, False, True, (), ('accept', 'milestone'))
     entry = own_entry(board, actor)
     if entry is None:
         raise fault(f'no registered role for session {session_actor(actor)}; run /role first')
@@ -2690,19 +2704,32 @@ def next_caller(board: Board) -> Caller:
 
 def ready_work(board: Board, issues: list[dict]) -> list[tuple[dict, str]]:
     """The claimable records in claim order with their kind: the one list `next` ranks and `position` counts."""
-    return [(issue, board.claimable(issue)) for issue in sorted((i for i in issues if board.claimable(i)), key=lambda i: claim_order(board, i))]
+    ready = [(issue, kind) for issue in issues if (kind := board.claimable(issue))]
+    return sorted(ready, key=lambda pair: claim_order(board, pair[0]))
 
 
 def ready_rows(board: Board, caller: Caller, unheld: list[dict]) -> list[tuple[dict, str]]:
-    """The claimable records the caller's kinds take and whose claim by id would admit it, in claim order: `next`'s ready rows and the dispatch row's pool."""
+    """The claimable records the caller's kinds take and whose claim by id would admit it, in claim order: `next`'s ready rows. A person's terminal
+    takes only the steps that have a move of its own."""
     rows = []
     for issue, kind in ready_work(board, unheld):
         if kind in caller.pulls or kind in caller.handles:
+            if caller.actor is None and STEPS[kind].person is None:
+                continue
             if kind == 'review' and self_review_refusal(issue, caller.actor or ''):
                 continue  # your own hand-over needs another reviewer
             if not claim_refusal(board, issue, caller.actor):
                 rows.append((issue, kind))
     return rows
+
+
+def dispatch_pool(board: Board, caller: Caller, unheld: list[dict]) -> list[tuple[dict, str]]:
+    """What the session's workers can take: ready implement and review work within its pulls, as a fresh worker of the session claims it (the session's
+    own hand-over is theirs to review)."""
+    if caller.actor is None or caller.worker:
+        return []
+    fresh = caller._replace(actor=f'{session_actor(caller.actor)}/fresh', worker=True)
+    return [(issue, kind) for issue, kind in ready_rows(board, fresh, unheld) if kind in WORKER_KINDS and kind in caller.pulls]
 
 
 def claim_refusal(board: Board, issue: dict, actor: str | None) -> str | None:
@@ -2711,7 +2738,14 @@ def claim_refusal(board: Board, issue: dict, actor: str | None) -> str | None:
     for refusal in (foreign_claim(board, issue['id']), work_item_refusal(board, issue, actor or ''), ready_refusal(board, issue)):
         if refusal:
             return str(refusal)
-    return row_refusal(board, issue, 'claim', actor) if actor else None  # a person's terminal claims nothing: it takes the step itself
+    return row_refusal(board, issue, 'claim', actor) if actor else None  # a person's terminal claims nothing: its step has a move of its own
+
+
+def row_waits(board: Board, issue: dict) -> list[str]:
+    """What holds a record from its step, as readiness and display read it: a change request waiting for its Accept waits on its unlanded parent too."""
+    if board.is_cr(issue['id']) and board.kind(issue) == 'accept':
+        return list(dict.fromkeys([*accept_waits(board, issue), *board.cr_stuck(issue)]))
+    return board.waits_of(issue)
 
 
 def row_reason(board: Board, issue: dict) -> str:
@@ -2731,24 +2765,25 @@ def row_reason(board: Board, issue: dict) -> str:
 
 
 def dispatch_row(caller: Caller, suitable: list[tuple[dict, str]]) -> dict | None:
-    """The workers' share of the caller's ready work: with idle workers under the target, the suitable ids; at or above it, a fact line. The
-    target (`worker_cap`) steers, nothing refuses; unknown while the session's hooks are not live. None without suitable work."""
+    """The workers' share of the caller's ready work: with idle workers under the target, the suitable ids; at or above it (a target of 0 included, whatever
+    the count), a fact line. The target (`worker_cap`) steers, nothing refuses; the count is unknown while the session's hooks are not live. None without
+    suitable work."""
     if caller.actor is None or caller.worker or not suitable:
         return None
     running = len(active_workers(caller.entry)) if hooks_live(caller.entry) else None
     target = worker_cap(caller.entry)
     shown = f"workers {'unknown' if running is None else running} of {target} running"
-    if running is not None and running >= target:
+    if target <= 0 or running is not None and running >= target:
         return {'text': f'{shown}: at the target, {len(suitable)} suitable', 'ids': []}
     take = suitable if running is None else suitable[:target - running]
     return {'text': f"{shown}; suitable: {', '.join(f'{kind} {issue['id']}' for issue, kind in take)}", 'ids': [issue['id'] for issue, _ in take]}
 
 
-def next_data(board: Board, args, changed: frozenset = frozenset()) -> dict:
+def next_data(board: Board, args) -> dict:
     """What `agents board next` shows: rows in claim order (P0, then the caller's own held work, then ready work and the user's steps), the
-    dispatch row, the waits, and the guidance of each step kind that appears. `changed`: records a write command just touched (left out)."""
+    dispatch row, the waits, and the guidance of each step kind that appears."""
     caller = next_caller(board)
-    issues = [i for i in board.listed(args.root) if i['status'] != 'closed' and i['id'] not in changed]
+    issues = [i for i in board.listed(args.root) if i['status'] != 'closed']
     me = caller.actor
     rows: list[tuple[tuple, dict]] = []
     waits: list[dict] = []
@@ -2763,42 +2798,46 @@ def next_data(board: Board, args, changed: frozenset = frozenset()) -> dict:
         waits.append({'id': issue['id'], 'step': 'wait', 'reason': reason, 'priority': issue.get('priority'), 'holder': issue.get('assignee') or None,
                       'title': issue.get('title', ''), **extra})
 
-    mine = [i for i in issues if (i.get('assignee') == me if caller.worker else me is not None and held_by_session_of(i, me))]
+    def release_ready(issue: dict) -> bool:
+        """A decided record, recorded and held by its recorder or not, waiting for the user's go."""
+        return issue.get('issue_type') == 'decision' and issue['status'] == 'decided' and not board.unsettled_blockers(issue['id'])
+
+    mine = [i for i in issues if (i.get('assignee') == me if caller.worker else me is not None and holds_cr(i, me))]
     if mine:
         board.hydrate([i['id'] for i in mine])
-    open_holds = [i for i in mine if i['status'] != 'closed']
-    for n, issue in enumerate(sorted(open_holds, key=lambda i: claim_order(board, i))):
+    holds = [i for i in sorted(mine, key=lambda i: claim_order(board, i)) if not release_ready(i)]
+    for n, issue in enumerate(holds):
         if blockers := board.waits_of(issue):
             wait(issue, f"you hold it; waits on {', '.join(blockers)}", held=True)
         else:
-            lead = f'you hold {len(open_holds)}; finish before starting; ' if n == 0 and len(open_holds) > 1 else ''
-            add(issue, 'held', f"{lead}{board.step_kind(issue) or issue.get('issue_type')}; {row_reason(board, issue)}", held=True)
+            lead = f'you hold {len(holds)}; finish before starting; ' if n == 0 and len(holds) > 1 else ''
+            in_work = issue['status'] == 'open' and issue.get('issue_type') in (CR_TYPE, WORK_TYPE)  # `unclaim --resume` hands back work in progress
+            add(issue, 'held' if in_work else 'holding', f"{lead}{board.step_kind(issue) or issue.get('issue_type')}; {row_reason(board, issue)}", held=True)
     if caller.worker:
         return {'caller': caller, 'rows': [row for _, row in sorted(rows, key=lambda pair: pair[0])], 'waits': waits, 'dispatch': None}
 
     unheld = [i for i in issues if not i.get('assignee')]
-    suitable: list[tuple[dict, str]] = []
     for issue, kind in ready_rows(board, caller, unheld):
         add(issue, kind, row_reason(board, issue) + ('; no-commit task' if is_no_commit(issue) else ''))
-        if kind in WORKER_KINDS and kind in caller.pulls:
-            suitable.append((issue, kind))
-    if caller.role == 'autopilot':
-        for issue, kind in ready_work(board, unheld):
-            if kind in ('accept', 'milestone'):
+    if caller.role == 'autopilot':  # the user's moves: its Accept and milestones wait for them, whatever else they wait on
+        for issue in unheld:
+            kind = board.kind(issue)
+            if kind == 'accept' and not row_waits(board, issue) or kind == 'milestone' and board.claimable(issue):
                 wait(issue, f"the user's step ({kind})", user=True)
-    for issue in unheld:  # the records the user's side takes (a release, a gate, a deferral due for the user), and the caller's own due deferrals
-        if issue.get('issue_type') == 'decision' and issue['status'] == 'decided' and not board.unsettled_blockers(issue['id']):
+    for issue in [*unheld, *(i for i in mine if release_ready(i))]:  # the user's side: a release, a gate, a deferral due for the user, and the caller's own due deferrals
+        if release_ready(issue):
             step, command = 'decided', 'ruling release'
         elif is_human_gate(issue) and not board.open_blockers(issue['id']):
             step, command = 'gate', 'close'
         elif due_deferral(issue, 'user'):
             step, command = 'due', 'undefer'
         elif due_deferral(issue, 'plan') and 'plan' in caller.pulls and not row_refusal(board, issue, 'undefer', me):
-            add(issue, 'due', f"P{issue.get('priority', '?')}; your deferral's day has come")
+            own = meta(issue).get(DEFERRED_BY) == session_actor(me)
+            add(issue, 'due', f"P{issue.get('priority', '?')}; {'your' if own else 'its'} deferral's day has come")
             continue
         else:
             continue
-        if caller.attended and not row_refusal(board, issue, command, me):
+        if caller.attended and (me is not None or STEPS[step].person is not None) and not row_refusal(board, issue, command, me):
             add(issue, step, f"P{issue.get('priority', '?')}" + (f" for {','.join(filed_for(issue))}" if filed_for(issue) else ''))
         elif caller.role == 'autopilot':
             wait(issue, f"the user's step ({step})", user=True)
@@ -2811,18 +2850,15 @@ def next_data(board: Board, args, changed: frozenset = frozenset()) -> dict:
                 if mark in ('idle', 'gone'):
                     add(issue, 'gone' if mark == 'gone' and not elsewhere_hold(board, issue['assignee']) else 'stale',
                         f"{mark} {age(recorded or updated)}: {holder_label(issue['assignee'], known)}")
-    for issue in unheld:  # what the caller's kinds would take, waiting
-        if board.kind(issue) in (*caller.pulls, *caller.handles) and not board.claimable(issue) and (blockers := board.waits_of(issue)):
-            held_crs = board.held_waiting_crs(issue)
-            why = [one['text'] for one in cr_problems(board, issue, cr_info(board, issue), refresh_target(board)) if one['kind'] == 'waits'] if board.is_cr(issue['id']) else []
-            wait(issue, f"{board.kind(issue)} " + ('; '.join(why) or f"waits on {', '.join(blockers)}"), **({'on': held_crs[0]} if held_crs else {}))
-    dispatch = dispatch_row(caller, suitable)
+    if me is not None:
+        for issue in unheld:  # what the caller's kinds would take, waiting
+            blockers = row_waits(board, issue)
+            if board.kind(issue) in (*caller.pulls, *caller.handles) and not board.claimable(issue) and blockers:
+                held_crs = board.held_waiting_crs(issue)
+                why = [one['text'] for one in cr_problems(board, issue, cr_info(board, issue), refresh_target(board)) if one['kind'] == 'waits'] if board.is_cr(issue['id']) else []
+                wait(issue, f"{board.kind(issue)} " + ('; '.join(why) or f"waits on {', '.join(blockers)}"), **({'on': held_crs[0]} if held_crs else {}))
+    dispatch = dispatch_row(caller, dispatch_pool(board, caller, unheld))
     return {'caller': caller, 'rows': [row for _, row in sorted(rows, key=lambda pair: pair[0])], 'waits': waits, 'dispatch': dispatch}
-
-
-def held_by_session_of(issue: dict, actor: str) -> bool:
-    holder_id = holder(issue)
-    return bool(holder_id) and session_actor(holder_id) == session_actor(actor)
 
 
 def step_options(step: Step, rows: list[dict]) -> list[tuple[str, str]]:
@@ -2830,49 +2866,56 @@ def step_options(step: Step, rows: list[dict]) -> list[tuple[str, str]]:
     return [(command, cost) for command, cost in step.options if '{on}' not in command or any(row.get('on') for row in rows)]
 
 
-def step_lines(rows: list[dict]) -> list[str]:
-    """Each appearing step's guidance once, under the list: the usual move, its alternatives with their cost word, then what follows."""
+def step_lines(rows: list[dict], person: bool) -> list[str]:
+    """Each appearing step's guidance once, under the list: the usual move, its alternatives with their cost word, then what follows (and what else
+    is open once the caller holds it)."""
     lines = []
     for word in sorted({row['step'] for row in rows}, key=STEP_WORDS_ORDER.index):
-        step = STEPS[word]
+        step = STEPS[word].seen_by(person)
         lines.append(f"  {word}: {step.usual.format(id='<id>', on='<on>')}")
         lines += [f"    or {command.format(id='<id>', on='<on>')} ({COST_WORDS[cost]})" for command, cost in step_options(step, [r for r in rows if r['step'] == word])]
         if step.then:
             lines.append('    then ' + ' → '.join(text.format(id='<id>', on='<on>') for text in step.then))
+        lines += [f"    once you hold it, or {command.format(id='<id>', on='<on>')} ({COST_WORDS[cost]})" for command, cost in step.after]
     return lines
 
 
-def next_command(board: Board, args) -> None:
+def next_page(board: Board, args) -> tuple[Caller, list[dict]]:
+    """The caller and the rows in print order, each ranked."""
     data = next_data(board, args)
-    caller = data['caller']
-    rows = [*data['rows'], *([{'id': 'dispatch', 'step': 'dispatch', 'reason': data['dispatch']['text'], 'title': ''}] if data['dispatch'] else []), *data['waits']]
+    rows = [*data['rows'], *([{'id': None, 'step': 'dispatch', 'reason': data['dispatch']['text'], 'ids': data['dispatch']['ids']}] if data['dispatch'] else []), *data['waits']]
+    return data['caller'], [{'rank': n, **row} for n, row in enumerate(rows, 1)]
+
+
+def next_command(board: Board, args) -> None:
+    caller, rows = next_page(board, args)
     who = f"{session_actor(caller.actor)} ({caller.role}{', ' + '+'.join(caller.pulls) if caller.pulls else ''})" if caller.actor else 'the user'
-    section(f'next for {who}', [f"  {n}. {row['id']}  {row['step']}  {row['reason']}" + (f"  {row['title']}" if row['title'] else '') for n, row in enumerate(rows, 1)], args.limit)
+    section(f'next for {who}', [f"  {row['rank']}. {row['id'] or 'dispatch'}  {row['step']}  {row['reason']}" + (f"  {row['title']}" if row.get('title') else '') for row in rows], args.limit)
     if rows:
-        section('steps', step_lines(rows))
+        section('steps', step_lines(rows, caller.actor is None))
 
 
 def next_json(board: Board, args) -> dict:
-    data = next_data(board, args)
-    caller = data['caller']
-    rows = [*data['rows'], *([{'id': None, 'step': 'dispatch', 'reason': data['dispatch']['text'], 'ids': data['dispatch']['ids']}] if data['dispatch'] else []), *data['waits']]
-    words = list(dict.fromkeys(row['step'] for row in rows))
-    return {'actor': caller.actor, 'role': caller.role, 'pulls': list(caller.pulls),
-            'rows': [{'rank': n, **row} for n, row in enumerate(rows, 1)],
-            'steps': {word: {'usual': step_json(STEPS[word].usual), 'options': [{**step_json(command), 'cost': COST_WORDS[cost]} for command, cost in step_options(STEPS[word], [r for r in rows if r['step'] == word])],
-                             'then': [step_json(text) for text in STEPS[word].then]} for word in words}}
+    caller, rows = next_page(board, args)
+    person = caller.actor is None
+    steps = {word: STEPS[word].seen_by(person) for word in dict.fromkeys(row['step'] for row in rows)}
+    return {'actor': caller.actor, 'role': caller.role, 'pulls': list(caller.pulls), 'rows': rows,
+            'steps': {word: {'usual': step_json(step.usual), 'options': [{**step_json(command), 'cost': COST_WORDS[cost]} for command, cost in step_options(step, [r for r in rows if r['step'] == word])],
+                             'then': [step_json(text) for text in step.then], 'after': [{**step_json(command), 'cost': COST_WORDS[cost]} for command, cost in step.after]}
+                      for word, step in steps.items()}}
 
 
 def dispatch_line(board: Board, args) -> None:
-    """The dispatch row after a write (the one line a write adds besides its own): printed for a session with idle workers and suitable work, never failing the
-    command it follows; the records the command named or claimed are left out (the snapshot predates the write). It reads nothing `next` would hydrate."""
+    """The dispatch row after a write (the one line a write adds besides its own continuation): printed for a session with idle workers and suitable work,
+    never failing the command it follows; the records the command named or claimed are left out (the snapshot predates the write). It reads nothing
+    `next` would hydrate."""
     try:
         if derived_actor() is None:
             return
         caller = next_caller(board)
         changed = {*(getattr(args, 'ids', None) or ()), getattr(args, 'id', None), *getattr(args, 'claimed', ())}
         pool = [i for i in board.listed(args.root) if i['status'] != 'closed' and not i.get('assignee') and i['id'] not in changed]
-        row = dispatch_row(caller, [(issue, kind) for issue, kind in ready_rows(board, caller, pool) if kind in WORKER_KINDS and kind in caller.pulls])
+        row = dispatch_row(caller, dispatch_pool(board, caller, pool))
     except BoardError:
         return
     if row and row['ids']:
@@ -3269,6 +3312,7 @@ def position(board: Board, args) -> None:
     stale: dict[str, list[str]] = {'gone': [], 'idle': [], 'elsewhere': []}
     rows = []
     marks = {issue['id']: mark for issue, _, _, _, mark in data['held']}
+    ages = {issue['id']: f'updated {age(updated)} ago' + (f', active {age(recorded)} ago' if recorded else '') for issue, _, updated, recorded, _ in data['held']}
     for issue, _, updated, recorded, mark in data['held']:
         if mark in ('gone', 'idle'):
             stale['idle' if mark == 'idle' else 'elsewhere' if elsewhere_hold(board, issue['assignee']) else 'gone'].append(issue['id'])
@@ -3279,7 +3323,8 @@ def position(board: Board, args) -> None:
     section('held items', rows, limit)
     if any(stale_since(board, issue) for issue, *_ in data['held']):
         print(STALE_OTHERS_LEGEND)
-    legends = {'gone': 'GONE = the holding session ended or its registration was pruned', 'idle': f'idle = no activity for {IDLE_HOURS} h',
+    legends = {'gone': 'GONE = the holding session ended or its registration was pruned; a deciding session takes it, the user or a deciding session frees it',
+               'idle': f'idle = no activity for {IDLE_HOURS} h; leave it, ask its holder, or take or free it only with the user\'s agreement',
                'elsewhere': 'GONE on a shared board, its holder unknown to this machine: only its person frees it'}
     for kind, ids in stale.items():
         if ids:
@@ -3294,7 +3339,7 @@ def position(board: Board, args) -> None:
     target = refresh_target(board, accepting)
     section('change requests (holder, stage, check state, stack base, exceptions)',
             [line(i, i.get('assignee') and holder_label(i['assignee'], known) or 'unheld', cr_stage(i) or i['status'], f"check {check_label(i, cr_info(board, i)['state'])}",
-                  f"base {meta(i).get('base') or '-'}", *hold_marks(board, i), {'gone': 'GONE', 'idle': 'IDLE', 'elsewhere': 'held elsewhere'}.get(marks.get(i['id']) or '', ''),
+                  f"base {meta(i).get('base') or '-'}", *hold_marks(board, i), ages.get(i['id'], '') + {'gone': ' GONE', 'idle': ' IDLE', 'elsewhere': ' held elsewhere'}.get(marks.get(i['id']) or '', ''),
                   *[problem_line(one) for one in cr_problems(board, i, cr_info(board, i), target)],
                   *([f"after {after_base(board, i)}"] if after_base(board, i) else [])) for i in live], limit)
 
@@ -3862,7 +3907,9 @@ def show(board: Board, args) -> int:
         problems = cr_problems(board, issue, cr_info(board, issue), refresh_target(board)) \
             if board.is_cr(item_id) and issue['status'] != 'closed' else []
         info = cr_info(board, issue) if board.is_cr(item_id) and issue['status'] != 'closed' else None
-        check = f"\ncheck {check_label(issue, info['state'])} on {info['tip'][:12]}, base {info['baseTip'][:12]}" if info and info['tip'] and info['baseTip'] else ''
+        pair = check_pair(issue) if info else None
+        check = (f"\ncheck {check_label(issue, info['state'])} on {pair['tip'][:12]}, base {(pair['baseTip'] or '-')[:12]}"
+                 + ('' if (pair['tip'], pair['baseTip']) == (info['tip'], info['baseTip']) else f" (not the current pair: tip {(info['tip'] or '-')[:12]}, base {(info['baseTip'] or '-')[:12]})")) if pair else ''
         budget.out('  '.join(header) + '\n' + issue.get('title', '') + (f'\ndeep-review: {harm}' if harm else '') + hold_line(board, issue) + check
                    + (f'\nopen for your review: {review_line(held)}' if held else '') + ''.join(f'\n{problem_line(one)}' for one in problems))
         selected = bool(args.sections or args.fields or args.comments)
@@ -4201,7 +4248,7 @@ def in_hand(issue: dict, actor: str) -> bool:
 
 
 def own_entry(board: Board, actor: str) -> dict | None:
-    """The calling session's registration: None for an unregistered session (no cap, r3-q16). A registration that exists
+    """The calling session's registration: None for an unregistered session. A registration that exists
     but cannot be read is no such session: claims and takeovers are refused until it registers again."""
     entry = board.registry().get(session_actor(actor))
     if entry is None and session_actor(actor) in board.unreadable():
@@ -4389,10 +4436,13 @@ def foreign_claim(board: Board, item_id: str) -> BoardError | None:
 WATCH_SECONDS = 60  # poll gap of `board watch`: a read of the board takes about a second
 
 
+WAKING_STEPS = ('plan', 'implement', 'review', 'refresh', 'accept', 'question', 'milestone', 'decided', 'gate', 'due')  # ready work and the user's steps
+
+
 def watch_keys(data: dict) -> set[tuple[str, str]]:
-    """The rows of `next` that can wake a watch: ready work and the user's steps (not the caller's own holds, stale holds or waits), and the dispatch row
-    while it names suitable ids."""
-    keys = {(row['id'], row['step']) for row in data['rows'] if row['step'] not in ('held', 'stale')}
+    """What can wake a watch: the rows of ready work and of the user's steps, and the dispatch row while it names suitable ids. The caller's own holds,
+    stale and gone holds and waits never do."""
+    keys = {(row['id'], row['step']) for row in data['rows'] if row['step'] in WAKING_STEPS}
     return keys | ({('dispatch', '')} if data['dispatch'] and data['dispatch']['ids'] else set())
 
 
@@ -4407,8 +4457,9 @@ def watch_command(board: Board, args) -> int:
         if started is None:
             started = watch_keys(data)
         else:
-            fresh = [row for row in data['rows'] if (row['id'], row['step']) in watch_keys(data) - started]
-            new_dispatch = ('dispatch', '') in watch_keys(data) - started
+            new = watch_keys(data) - started
+            fresh = [row for row in data['rows'] if (row['id'], row['step']) in new]
+            new_dispatch = ('dispatch', '') in new
             if fresh or new_dispatch:
                 for row in fresh:
                     print(f"new: {row['id']} {row['step']} {row['title']}")
@@ -4492,6 +4543,7 @@ def claim(board: Board, args) -> int:
                 else:
                     claimed.append(issue)
                     issue['claim_kind'] = 'review'
+                    issue['next_step'] = 'child'  # only a return clears it: the pass is the parent's landing
                 continue
             if claim_cr_checked(board, issue, actor, kind or 'accept', claimed, failed, bool(args.agreed)):  # ready_refusal admits no other unclaimable CR
                 issue['claim_kind'] = kind or 'accept'
@@ -4510,9 +4562,8 @@ def claim(board: Board, args) -> int:
         print(f"claimed {issue['id']} ({kind}{by}{counts_as}): {issue.get('title', '')}")
         if args.agreed and kind == 'review' and self_review_refusal(issue, actor):
             comment(issue['id'], agreed_review_text(actor, args.agreed))
-        if step := STEPS.get(kind):
-            if step.then:
-                print('  next: ' + ' → '.join(text.format(id=issue['id'], on=issue['id']) for text in step.then))
+        if (word := issue.get('next_step') or kind) in STEPS and STEPS[word].then:
+            print('  next: ' + ' → '.join(text.format(id=issue['id'], on=issue['id']) for text in STEPS[word].then))
         if resume := issue.get('resume_note'):  # printed once: the claim row cleared it
             print(f'  resume: {resume}')
         for blocker in board.foreign_waits(issue):  # an in-force ruling waits for planning only (r21-q139): the plan session removes it
@@ -6349,7 +6400,7 @@ def handover(board: Board, args) -> None:
             comment(args.id, HANDOVER + args.evidence)
             comment(args.id, f'no agent review: {no_agent_reason}')
             print(f'handed over {args.id} to your Accept without agent review: {no_agent_reason}')
-            print("next: waits on the user's Accept")
+            print(f"next: {written_step('passed', args.id)}")
             return
         move(cr, 'handover', board=board, fields={'no_agent_review_reason': None, 'reviewing_tip': None, HOLD: None, AUTHOR: actor})
         comment(args.id, HANDOVER + args.evidence)
@@ -6361,7 +6412,7 @@ def handover(board: Board, args) -> None:
             after = 'it lands on its pass'
         else:
             after = "then the user's Accept"
-        print(f'next: waits on agent review by a fresh worker, not you (agents board claim {args.id}); {after}')
+        print(f"next: {written_step('handed', args.id)}; {after}")
         return
     comment(args.id, f'board pass: {args.evidence}')
     put_meta(cr, review_tip=result['tip'], review_base_tip=result['baseTip'], no_agent_review_reason=None,
@@ -6387,6 +6438,7 @@ def handover(board: Board, args) -> None:
         return
     pass_to_user(board, cr, 'handover (reviewer passes)')
     print(f'passed {args.id}: waiting for your Accept')
+    print(f"next: {written_step('passed', args.id)}")
 
 
 def send_to_review(board: Board, cr: dict) -> None:
@@ -6499,6 +6551,7 @@ def return_item(board: Board, args) -> None:
         raise
     comment(args.id, f"board return: findings as items: {', '.join(made)}", session_text=False)
     print(f"returned {args.id} to the queue (worktree and branch kept); open items: {', '.join(made)}")
+    print(f"next: {written_step('returned', args.id)}")
 
 
 def land(board: Board, args) -> int:
@@ -8346,7 +8399,10 @@ def wait_command(board: Board, args) -> int:
         raise bad_input(f'unknown target {args.target}')
     if args.for_:
         refuse_long_comment(args.for_)  # the reason alone, as the graph's waits count it
-    return 1 if wait_items(board, args.ids, args.target, args.for_, actor) else 0
+    failed = wait_items(board, args.ids, args.target, args.for_, actor)
+    if len(failed) < len(args.ids):
+        print(f"next: {written_step('wait', args.target)}")
+    return 1 if failed else 0
 
 
 def known_items(board: Board, ids: list[str]) -> None:
@@ -10284,14 +10340,14 @@ def run_command(argv: list[str]) -> int:
                 raise fault('--queue: this board is not shared, so no queues (agents board share shares it)')
             set_view(board, chosen)
             if getattr(args, 'json', False) and args.run in JSON_VIEWS:
-                # Unbudgeted, every row (related keeps --limit per list); no capacity line after it.
+                # Unbudgeted, every row (related keeps --limit per list); no dispatch line after it.
                 print(json.dumps(JSON_VIEWS[args.run](board, args), indent=2, ensure_ascii=False))
                 return 0
             if args.run in (health, position, holders, check, related, next_command, mine):
                 code = budgeted(args.run, board, args, argv)
             else:
                 code = args.run(board, args) or 0
-            if args.run in (claim, handover, return_item, wait_command, mine):
+            if code == 0 and args.run in (claim, handover, return_item, wait_command, mine):
                 dispatch_line(board, args)
             return code
         except BoardError as error:
