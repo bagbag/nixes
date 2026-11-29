@@ -8741,6 +8741,30 @@ def test_board(root: Path, board_env, part: str) -> None:
                         if not code or "cherry-pick is in progress" not in errors or fake.writes() or git("rev-parse", "HEAD", cwd=lr_wt) != tip \
                                 or attached(lr_wt) != "refs/heads/review/lr1" or Path(lr_wt, "lr.txt").read_text(encoding="utf-8") != "edited\n":
                             raise ValueError(f"cr edits --commit must refuse a review mid cherry-pick, filing and committing nothing: {code} {errors} {fake.writes()}")
+                        # unmerged paths with no operation marker (a conflicted apply --3way, as merge --squash or stash pop leave them): refused by the paths themselves
+                        side_index = Path(tempfile.mkdtemp()) / "index"
+                        plumb = lambda *args, stdin=None: subprocess.run(["git", *args], cwd=lr_wt, input=stdin, capture_output=True, text=True, check=True,
+                                                                         env={**os.environ, "GIT_INDEX_FILE": str(side_index)}).stdout.strip()
+                        plumb("read-tree", tip)
+                        plumb("update-index", "--cacheinfo", f"100644,{plumb('hash-object', '-w', '--stdin', stdin='side\n')},lr.txt")
+                        side = plumb("commit-tree", plumb("write-tree"), "-p", tip, "-m", "side")
+                        side_index.unlink()
+                        side_index.parent.rmdir()
+                        git("add", "lr.txt", cwd=lr_wt)
+                        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "edit", cwd=lr_wt)
+                        edited_head = git("rev-parse", "HEAD", cwd=lr_wt)
+                        patch_ = subprocess.run(["git", "diff", tip, side], cwd=lr_wt, capture_output=True, text=True, check=True).stdout
+                        applied = subprocess.run(["git", "apply", "--3way"], cwd=lr_wt, input=patch_, capture_output=True, text=True)
+                        if applied.returncode == 0 or not git("ls-files", "-u", cwd=lr_wt):
+                            raise ValueError(f"the three-way apply must conflict: {applied.stdout} {applied.stderr}")
+                        index_before = git("ls-files", "-s", "-u", cwd=lr_wt)
+                        fake = Fake(landed)
+                        code, _, errors = invoke(["cr", "edits", "lr1", "--tip", tip, "--commit", "-m", "tweak"], fake, "lead0001")
+                        if not code or "unmerged paths" not in errors or "lr.txt" not in errors or fake.writes() or git("rev-parse", "HEAD", cwd=lr_wt) != edited_head \
+                                or git("ls-files", "-s", "-u", cwd=lr_wt) != index_before or not index_before:
+                            raise ValueError(f"cr edits --commit must refuse unmerged paths, filing and committing nothing, the index untouched: {code} {errors} {fake.writes()}")
+                        git("reset", "-q", "--hard", tip, cwd=lr_wt)  # back to the review as the steps below expect it: the edit uncommitted
+                        Path(lr_wt, "lr.txt").write_text("edited\n", encoding="utf-8")
                         follow = {**cr_issue("lr1f", "open", base="main"), "external_ref": f"follow-up:lr1:{tip[:12]}", "metadata": {}}
                         fake = Fake([*landed, follow])
                         code, output, errors = invoke(["cr", "edits", "lr1", "--tip", tip, "--commit", "-m", "tweak"], fake, "lead0001")

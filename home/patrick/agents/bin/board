@@ -7217,7 +7217,9 @@ def landed_edits(board: Board, cr: dict, args, main: Path) -> int:
     if not renamed:
         if not linked_worktree(wt) or git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.strip() != f'refs/heads/{branch}':
             raise refuse('meta.edits', f'{args.id}: your review is not open (or its worktree is off {branch}): agents board review open {args.id} first')
-        if args.commit and (state := in_progress_state(wt)):  # its conflict markers would be committed into the follow-up
+        if args.commit and (unmerged := sorted(set(git_text(wt, 'diff', '--name-only', '--diff-filter=U').split()))):  # left by any operation, a marker or none
+            raise refuse('meta.edits', f"{args.id}: unmerged paths in {wt} ({', '.join(unmerged)}): resolve them (git add) first; nothing was filed")
+        if args.commit and (state := in_progress_state(wt)):  # an operation without conflicts: its result is not yet the user's edit
             raise refuse('meta.edits', f'{args.id}: a {state} is in progress in {wt}: finish or abort it first; nothing was filed')
         head = rev(main, f'refs/heads/{branch}')
         if not is_ancestor(main, tip, head):
@@ -8553,8 +8555,8 @@ def ratify(board: Board, args) -> int:
     """`ratify <id>... yes|no` (model.md Choice records): the user's verdict on choice records. Every id still to judge is checked before the first
     write, and every id (done ones too) for the verdict's authority; one already at the verdict is left as it is, so a list stopped midway is finished by the same call. yes sets the choice ratified; no
     files its recorded reversal as a change request (found again by its tag) and closes the choice rejected, citing it (a choice closed planned
-    keeps its close and takes outcome rejected, the reason a comment); a stop between the status write and the reason is finished by the rerun,
-    which comments the reason."""
+    keeps its close and takes outcome rejected, the reason a comment). A rerun finishes a stop: an in-force choice still in force gets the forced
+    close again, its reason included; one closed planned, or closed without its reason, gets the comment it lacks."""
     ids = list(dict.fromkeys(args.ids))
     if unknown := [one for one in ids if one not in board.by_id]:
         raise bad_input(f"unknown {', '.join(unknown)}")
