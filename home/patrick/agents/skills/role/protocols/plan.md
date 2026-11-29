@@ -141,7 +141,7 @@ Establish the outcome's contribution to its milestone:
   group them into [change requests](../../shared/change-requests.md#change-requests)
   (CRs): one CR per topic of a request, split only where the user would
   plausibly accept one part and reject another; five small cleanups are one
-  CR. Every item gets `--parent <cr>`; a CR carries its topic label. Split,
+  CR. Every item is added to its CR (`agents board add <cr>`, a graph node's `parent`); a CR carries its topic label. Split,
   merge or reorder items for a cleaner end state.
 - Designed work: its design items (`kind:design`) commit the design to its
   topic doc under `docs/` in the same CR as the implementation. A separate

@@ -2263,7 +2263,7 @@ def test_shared_board(root: Path) -> None:
         expect(board.plan_queue_refusal({"nodes": [{"key": "a", "title": "A", "labels": ["queue:ben"]}]}) is None, "a lead files into another queue")
     expect(board.bd_env().get("BD_NO_REMOTE_ADOPT") == "1", "board stops bd adopting git origin on every call")
     for argv, writes in ((["health"], False), (["show", "x"], False), (["bd", "list"], False), (["bd", "--json", "ready"], False), (["claim", "x"], True),
-                         (["bd", "--raw", "--yes", "create", "t"], True), (["route", "ben", "x"], True), (["send", "ben", "x"], True), (["create", "--for", "ben", "t"], True),
+                         (["bd", "--raw", "--yes", "create", "t"], True), (["route", "ben", "x"], True), (["send", "ben", "x"], True), (["task", "t", "--for", "ben"], True),
                          (["join"], True), (["share"], False), (["relocate"], False), (["bd", "dolt", "status"], False), (["field", "export", "x"], False), (["field", "discard", "x"], False),
                          (["field", "apply", "x"], True)):
         expect(board.writes(argv) == writes, "which commands write", argv)
@@ -4927,6 +4927,8 @@ def test_board(root: Path, board_env, part: str) -> None:
                 code, output, errors, fake = bd_create("--holds", "none", "--dry-run")
                 if code or output != "valid\n" or fake.writes() or any(args[0] == "create" for args, _ in fake.calls):
                     raise ValueError(f"board create dry-run validates without writes: {code} {output} {errors} {fake.calls}")
+                if board.writes(["task", "T", "--dry-run"]) or not board.writes(["task", "--", "--dry-run"]):
+                    raise ValueError("a dry-run filing is read-only, but a title after -- is text and the call writes")
                 if board.writes(["create", "--graph", "plan.json", "--dry-run"]) \
                         or board.writes(["ruling", "revise", "fx-old", "--dry-run"]):
                     raise ValueError("dry-run create and revise must skip shared-board write/sync hooks")
@@ -9384,7 +9386,8 @@ else:
             raise ValueError(f"board create --graph must create the plan and print key and id: {result.returncode} {result.stdout!r} {result.stderr!r}")
         for args, needle in ((("create", "--graph", str(files["plan.json"]), "--title", "x"), "unrecognized arguments"), (("create", "T"), "--graph"),
                              (("create", "--graph", "/nonexistent/plan.json"), "cannot read the plan"), (("task",), "TITLE"), (("file", "T"), "--kind"),
-                             (("task", "T", "--title", "U"), "unrecognized arguments"), (("task", "T", "-t", "decision"), "unrecognized arguments"),
+                             (("task", "T", "--title", "U"), "unrecognized arguments"), (("file", "T", "--kind", "bug", "--label", "kind:feature"), "is --kind"),
+                             (("add", "fx-cr", "T", "--kind", "bug", "-l", "kind:feature"), "is --kind"), (("task", "T", "-t", "decision"), "unrecognized arguments"),
                              (("task", "T", "-l", "kind:nonsense"), "a kind is one of"), (("file", "T", "--kind", "nonsense"), "invalid choice"),
                              (("task", "T", "--metadata", "k=v"), "unrecognized arguments"), (("task", "T", "--look", "after"), "unrecognized arguments"),
                              (("file", "T", "--kind", "bug", "--look", "before"), "project default"), (("task", "T", "--assignee", "user"), "unrecognized arguments"),

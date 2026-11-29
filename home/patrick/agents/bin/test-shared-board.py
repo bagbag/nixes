@@ -400,7 +400,7 @@ def t_child_ids() -> None:
     _, out2, _, _ = run('a', 'bd', 'sql', '--json', f'select count(*) c from child_counters where parent_id = "{epic}"')
     check(json.loads(out2)[0]['c'] == 0, 'child ids: child_counters untouched', out2)
     rc, out, err, _ = run('a', 'bd', 'q', 'quick child', '--parent', epic)
-    check(rc != 0 and 'board ask' in err and not out.strip(), 'q is refused read-only, naming board ask', out + err)
+    check(rc != 0 and 'board file, add or task' in err and not out.strip(), 'q is refused read-only, naming the filing verbs', out + err)
     tracked = create('a', 'tracked')
     both = create('a', 'two link kinds', '--deps', f'relates-to:{tracked}', '--parent', epic, kind='task')
     kinds = {(dep['type'], dep['depends_on_id']) for dep in items('a')[both].get('dependencies', [])}

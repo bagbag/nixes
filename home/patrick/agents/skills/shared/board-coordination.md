@@ -18,7 +18,8 @@ milestones, recorded rulings and deferrals. The board model is
 
 ### Milestones
 
-- Track each release checkpoint as one `milestone` item (`1.0-beta`). Its
+- Track each release checkpoint as one `milestone` item (`1.0-beta`; made by a one-node
+  `agents board create --graph` plan of type milestone). Its
   acceptance names the checkpoint's evidence and the user; the goal owner
   states which work belongs to it.
 - Add members with `agents board move <change request> --to <milestone>`: a

@@ -218,7 +218,7 @@ acceptance, never in a wait; when only part of B uses A, split B
 | Relation | Use |
 |---|---|
 | B uses A's output (an artifact, contract, decision or environment) or changes code A changes, or released ruling A changes B | `agents board wait B --on A --for "<the input B uses>"`. Waiter: an item, a whole CR (every item, present and future), a task or a question; a milestone waits on nothing. An outside wait goes on B's CR ([Waiting and stacks](change-requests.md#change-requests)). |
-| B is part of outcome A | `--parent A` (an item of a CR; `agents board move <cr> --to <milestone>` for a milestone's CR) |
+| B is part of outcome A | `agents board add A` (an item of a CR; a graph node's `parent`; `agents board move <cr> --to <milestone>` for a milestone's CR) |
 | B found while working on A | `--found-in A` at creation |
 | Shared context, alternatives, a ruling's context-only item | `agents board link A B --type relates-to` |
 | B revises ruling A | `agents board ruling revise A` links B at creation; release supersedes A ([Rulings](../shared/board-coordination.md#rulings)) |

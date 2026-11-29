@@ -7241,7 +7241,7 @@ def type_refusal(types: list[str]) -> str | None:
         return 'a gate is a step only a person takes: agents board gate create --blocks <id> --reason "<why>" makes the human gate that holds an item up'
     bad = sorted({kind for kind in types if kind not in ITEM_TYPES})
     return (f"type {', '.join(bad)} is not a board type ({', '.join(ITEM_TYPES)}; board-core.md Kinds); "
-            'a bug, feature, design or cleanup is a task labelled kind:<kind> (agents board file or add --kind), a question is agents board ask') if bad else None
+            'a bug, feature, design or cleanup is a task labelled kind:<kind> (a task node of a plan with that label; agents board file or add --kind for one item), a question is a decision node (agents board ask for one)') if bad else None
 
 
 def setting_reason(issue: dict, name: str, value: str) -> str | None:
@@ -7410,7 +7410,7 @@ READ_GUARD = 'items are read through agents board show <ids> [--section …] [--
 # The one map from a bd write word to the board command that does it; None: no board command does it (raw only). The refusal warning,
 # pointer_for and every printed fix text use it (board_form, raw_form).
 BOARD_FOR = {
-    'create': 'agents board file, add, task or ask', 'new': 'agents board file, add, task or ask', 'q': 'agents board ask',
+    'create': 'agents board file, add, task or ask', 'new': 'agents board file, add, task or ask', 'q': 'agents board file, add or task',
     'todo': 'agents board add or task (new), agents board close (done)', 'close': 'agents board close',
     'done': 'agents board close', 'comment': 'agents board comment', 'comments': 'agents board comment', 'note': 'agents board field (notes), agents board comment', 'claim': 'agents board claim',
     'unclaim': 'agents board unclaim', 'assign': 'agents board claim, agents board send, agents board route', 'priority': 'agents board update --priority', 'tag': 'agents board update --label',
@@ -7731,8 +7731,8 @@ def parent_refusal(item_id: str) -> str:
 
 def filing_refusal(child: str, refusal: str, cr_id: str) -> str:
     """parent-child.refusal-text: the item-create refusal names the routes that work (nixes-psxz8)."""
-    return (f'{child}: filing into {refusal}; file it as a no-commit task (agents board task "<title>" --found-in {cr_id}), as a new change request '
-            f'(agents board file "<title>" --kind <kind> --found-in {cr_id}; several items in one agents board create --graph), or as a comment on {cr_id}')
+    return (f'{child}: filing into {refusal}; file it as a no-commit task (agents board task "<title>" --description-file <file> --found-in {cr_id}), as a new change request '
+            f'(agents board file "<title>" --kind <kind> --description-file <file> --found-in {cr_id}; several items in one agents board create --graph <plan.json>), or as a comment on {cr_id}')
 
 
 def supersede_who_refusal(board: Board, old: str, actor: str | None) -> BoardError | None:
@@ -7955,8 +7955,7 @@ def require_holds_declared(waits: Waits, new: dict[str, str], value: str | None)
         if kind != 'decision':
             continue
         if value is None and not (ids or keys):
-            raise bad_input(f'the decision {key} names what it holds up: --holds <id>[,<id>], or a node of the plan that waits on it (waits_on), '
-                             f'or --holds none ({HOLDS_USAGE})')
+            raise bad_input(f'the decision {key} names what it holds up: {HOLDS_USAGE}; in a plan, a node that waits on it (waits_on) does too')
         if value is not None and not parse_holds(value) and (ids or keys):
             raise bad_input(f'--holds none stands alone, not beside the links that make {(ids + keys)[0]} wait on decision {key}')
 
@@ -9865,7 +9864,7 @@ def for_person(plan: dict, target: str, verb: str) -> None:
 
 def loose_work_refusal(name: str) -> str:
     """Work that commits here belongs to a change request (model.md Types); only a no-commit task stands outside one."""
-    return (f'{name}: this would leave work outside a change request: file it in one (agents board add <change request> or agents board file, a graph node\'s parent; '
+    return (f'{name}: this would leave work outside a change request: file it in one (agents board add <change request> "<title>" --kind <kind> --description-file <file>, or agents board file; a graph node\'s parent: agents board create --graph <plan.json>; '
             f'a milestone or task is no change request; agents board move <id> --to <change request> for an existing task), or agents board task for work that commits '
             f'nothing to this repository')
 
@@ -9900,8 +9899,15 @@ def create_command(args) -> int:
     return write_plan(plan, 'create', args, holds_value)
 
 
+def kind_flag_refusal(args) -> None:
+    """`file` and `add` take the kind as --kind: a kind: label beside it would give the item two kinds."""
+    if kinds := [label for label in args.label if label.startswith(KIND_LABEL)]:
+        raise bad_input(f"{', '.join(kinds)}: the kind of {args.command} is --kind <{'|'.join(KIND_LABELS)}>, not a label")
+
+
 def file_command(args) -> int:
     """`board file "<title>" --kind <kind>`: new work as an item in its own new change request, made in one transaction (a failure leaves no empty request)."""
+    kind_flag_refusal(args)
     labels = [*args.label, KIND_LABEL + args.kind]
     item = item_node(args, 'item', WORK_TYPE, labels)
     request = {'key': 'change-request', 'title': args.title, 'type': CR_TYPE, 'description': item.get('description', ''),
@@ -9913,6 +9919,7 @@ def file_command(args) -> int:
 
 def add_command(args) -> int:
     """`board add <change request> "<title>" --kind <kind>`: an item in an existing change request (its labels are copied; item-create and open-parent decide the rest)."""
+    kind_flag_refusal(args)
     node = item_node(args, 'item', WORK_TYPE, [])
     node['labels'] = with_parent(node, [*args.label, KIND_LABEL + args.kind], args.parent)
     return write_plan(validate_plan({'nodes': [node]}, 'agents board add', GIVEN_NODE_KEYS), 'add', args)
@@ -10030,7 +10037,7 @@ def bd_word(argv: list[str]) -> str:
 
 def is_dry_run(argv: list[str]) -> bool:
     """A verb's check-only form: no write, no sync."""
-    return '--dry-run' in argv and (argv[:1] in (['create'], *([word] for word in FILING_VERBS)) or argv[:2] in (['ruling', 'revise'], ['ruling', 'release']))
+    return '--dry-run' in argv[:argv.index('--') if '--' in argv else len(argv)] and (argv[:1] in (['create'], *([word] for word in FILING_VERBS)) or argv[:2] in (['ruling', 'revise'], ['ruling', 'release']))
 
 
 def writes(argv: list[str]) -> bool:

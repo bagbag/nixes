@@ -2,7 +2,7 @@
 
 A change request (CR) is the one claimed, reviewed and landed unit
 ([Cut work](../role/protocols/plan.md#cut-work) sizes it). Its items are
-children (`--parent <cr>`); a topic is a label. The board is the local
+children (`agents board add <cr>`, a graph node's `parent`); a topic is a label. The board is the local
 queue: no GitHub PRs, no agent pushes. Holds, routing and hand-over:
 [Board core](board-core.md) (`$HOME/.agents/skills/shared/board-core.md`);
 queue order and refresh work: [Board coordination](board-coordination.md).
