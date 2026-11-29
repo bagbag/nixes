@@ -2,7 +2,7 @@
 
 Entry: [decide.md](decide.md#accept) Accept, or the cr-review skill's Decide for a `passed` CR. Read `$HOME/.agents/skills/shared/change-requests.md` for Git authorization and the CR model.
 
-1. **Claim** a CR or milestone: `agents board claim <id>`.
+1. **Claim** a CR or milestone: `agents board claim <id>` (an `accept` or `milestone` row of `agents board next`).
    Output: `claimed <cr> (look <look>, view <view>); author
    <actor>` or `claimed <id> (milestone)`.
 2. **Evidence.** Read `$HOME/.agents/skills/shared/acceptance.md`; check the
