@@ -7241,10 +7241,11 @@ def type_refusal(types: list[str]) -> str | None:
             'a bug, feature, design or cleanup is a task labelled kind:<kind>, a question is --type decision') if bad else None
 
 
-def setting_reason(issue: dict, name: str) -> str | None:
-    """The line of an item's text that names the reason for its own `name` setting: the first sentence or line of its description,
-    design or notes that mentions the setting with one of its values ("look before", "the look is after"; plan.md Cut work)."""
-    word = re.compile(rf"\b{name}\b[\s:=]*(?:is\s+|to\s+)?\b(?:{'|'.join(CR_SETTINGS[name])})\b", re.IGNORECASE)
+def setting_reason(issue: dict, name: str, value: str) -> str | None:
+    """The line of an item's text that names the reason for its own `name` setting `value`: the first sentence or line of its
+    description, design or notes that names the setting with that value ("look before", "the look is `after`"; plan.md Cut work).
+    A heuristic: it finds a missing reason line, a reviewer judges the reason."""
+    word = re.compile(rf"\b{name}`?[\s:=]*(?:is\s+|to\s+)?`?{re.escape(value)}\b", re.IGNORECASE)
     text = '\n'.join(str(issue.get(field) or '') for field in ('description', 'design', 'notes'))
     return next((line.strip() for line in re.split(r'(?<=[.!?])\s+|\n', text) if word.search(line)), None)
 
@@ -7261,9 +7262,9 @@ def default_look_refusal(given: list[tuple[str, str]], issue: dict) -> str | Non
         if value == default:
             return (f'{key} {value} is the project default: set a change request\'s {key} only to override it '
                     f'(agents board setup --{key} changes the default; plan.md and change-requests.md)')
-        if key == 'look' and value == 'before' and default == LOOK_DEFAULT and not setting_reason(issue, key):
+        if key == 'look' and value == 'before' and default == LOOK_DEFAULT and not setting_reason(issue, key, value):
             return ('look before needs its reason: the project looks after, and a change request looks before only for a one-way door or its scope; '
-                    'write a line mentioning the look in its description, design or notes first')
+                    'write a line such as "look before: <the one-way door or scope>" in its description, design or notes first')
     return None
 
 
@@ -9452,7 +9453,7 @@ def own_value_lines(name: str, default: str) -> list[str]:
         return []
 
     def reason(issue: dict) -> str:
-        found = setting_reason(issue, name)
+        found = setting_reason(issue, name, str(meta(issue)[name]))
         return found[:160] if found else 'no reason in its text'
 
     return [f'  {len(crs)} open change request(s) keep their own {name}; clear one you disagree with: {raw_form("update <id> --unset-metadata " + name)}',
