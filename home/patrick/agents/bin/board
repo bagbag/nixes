@@ -638,7 +638,7 @@ MOVES = (
     Move('ruling record', 'decision', ('open', 'decided'), 'decided', 'you', '=', ('holder',)),
     Move('ruling record --unratified', 'decision', ('open', 'decided', 'in_force'), 'in_force', 'you', '=', ('holder',), ('settled-premises',)),
     Move('ruling release', 'decision', ('decided',), 'in_force', '*', '-', ('attended', 'user'), ('settled-premises',)),
-    Move('ratify yes', 'decision', ('in_force', 'closed'), '=', '*', '=', ('attended', 'user'), ('unratified', 'no-pending-rejection', 'release-done')),  # a choice record awaiting the user's verdict; closed: planned already
+    Move('ratify yes', 'decision', ('in_force', 'closed'), '=', '*', '=', ('attended', 'user'), ('unratified', 'no-begun', 'release-done')),  # a choice record awaiting the user's verdict; closed: planned already
     Move('ratify no', 'decision', ('in_force', 'closed'), 'closed', '*', '-', ('attended', 'user'), ('unratified', 'reversal', 'release-done', 'reason'), ('rejected',)),
     Move('ruling supersede', 'decision', ('in_force',), '=', 'you', '=', ('holder',)),  # the replacement names what it replaces now (its sets)
     Move('supersede', 'decision', ('open', 'decided', 'in_force', 'closed'), 'closed', '*', '-', ('deciding', 'user'), (), ('superseded',)),
@@ -952,8 +952,8 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
                      f"its release is not done ({', '.join(write['id'] for write in left)} left): finish it first: agents board ruling release {issue['id']}"),
     'unratified': ('status.row', lambda issue, board, reason, outcome, together, who: None if choice_awaiting(issue) else
                    f"it is {'a ruling, not a choice record' if not meta(issue).get(CHOICE) else 'rejected' if meta(issue).get('outcome') == 'rejected' else meta(issue)[CHOICE] + ' already'}: only a choice record awaiting ratification takes a verdict (agents board ruling record --unratified writes one)"),
-    'no-pending-rejection': ('status.row', lambda issue, board, reason, outcome, together, who: issue['status'] == 'in_force' and meta(issue).get('outcome') == 'rejected' and (
-        f"a no on it stopped before its close (outcome rejected, its reversal filed): finish it with agents board ratify {issue['id']} no")),
+    'no-begun': ('status.row', lambda issue, board, reason, outcome, together, who: (filed := filed_reversal(board, issue['id'])) and (  # ratify files it first
+        f"a no on it began (its reversal is filed as {filed}): finish it with agents board ratify {issue['id']} no")),
     'reversal': ('status.row', lambda issue, board, reason, outcome, together, who: None if reversal_body(issue) else 'no recorded Reversal to file as a change request'),
     'settled-premises': ('status.release-holds', lambda issue, board, reason, outcome, together, who: board and issue['status'] != 'in_force' and release_holds_refusal(board, issue['id'], together)),
     'no-deferred-target': ('blocks.target', lambda issue, board, reason, outcome, together, who: board and (undefer_refusal(board, issue, together) or guard_problems(
@@ -970,6 +970,16 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
         f'it is an item of {cr}, which is closed (landed or dropped): an open item under it would be reached by no queue; file the work again in an open '
         f'change request ({filing_form("add")}). move re-parents only open items')),
 }
+
+
+def filed_reversal(board: 'Board | None', choice: str) -> str | None:
+    """The change request a `no` on the choice filed (tagged `reverses:<id>`), from the snapshot (`ratify` reads the whole board; a live one is in
+    every snapshot), else by its tag."""
+    tag = reversal_tag(choice)
+    if board is None:
+        return tagged(tag)
+    found = [i for i in board.issues if i.get('external_ref') == tag]
+    return min(found, key=lambda i: (i.get('created_at') or '', i['id']))['id'] if found else None  # tagged's pick
 
 
 def closed_choices(board: 'Board', root: str | None) -> list[dict]:

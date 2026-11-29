@@ -17656,6 +17656,18 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         if not {"r-choice", "r-chp"} <= shown or shown & {"r-chd", "r-chj", "r-choiced"}:
             raise ValueError(f"next must offer ratify for a choice in force or closed planned, and none judged: {code} {shown} {err}")
 
+    def no_begun():
+        """A `no` files the reversal before its outcome write: a stop there (in force or closed planned) or the outcome put back leaves the filed CR
+        as the only trace, so `ratify yes` refuses while it exists, and `ratify no` finishes from it."""
+        made = record("r-rev", "change-request", external_ref="reverses:r-pend")
+        for status, outcome in (("in_force", None), ("closed", "planned"), ("in_force", "rejected")):
+            pending = record("r-pend", "decision", status=status, metadata={"choice": "unratified", **({"outcome": outcome} if outcome else {})}, description=choice_text)
+            refused(["ratify", "r-pend", "yes"], "agents board ratify r-pend no", cell="status.row", actor=solo, issues=[*world(), pending, made])()
+        pending = record("r-pend", "decision", status="in_force", metadata={"choice": "unratified"}, description=choice_text)
+        code, out, err, fake = run(["ratify", "r-pend", "no"], [*world(), pending, made], actor=solo)
+        if code or fake.graphs or not any(w[:2] == ["close", "r-pend"] and "--force" in w for w in fake.writes()) or "filed as r-rev" not in out:
+            raise ValueError(f"ratify no must finish a begun no with the filed reversal, closing it forced and filing no second CR: {code} {out} {err} {fake.writes()}")
+
     def plain_record_clears_choice(case_cell=None):
         """nixes-rafx7: a ratified choice reopened and claimed, then recorded plainly, is an ordinary decided ruling: its choice key goes in the same write."""
         reopened = record("r-chr", "decision", status="closed", metadata={"choice": "ratified", "outcome": "planned"}, description=choice_text)
@@ -18537,11 +18549,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                     ["ratify", "r-cw", "no"], lambda w, f: update_has("r-cw", "outcome=rejected")(w, f) and bool(f.graphs), actor=solo, issues=[*world(), record(
                         "r-cw", "decision", status="in_force", metadata={"choice": "unratified"}, description=choice_text, waits=("r-rule",))]),
                 "next offers ratify for a choice in force or closed planned, never one judged": lambda case_cell=None: next_closed_choices(),
-                "ratify yes refuses a choice whose no stopped before its close, and ratify no finishes it": every(
-                    refused(["ratify", "r-pend", "yes"], "agents board ratify r-pend no", cell="status.row", actor=solo, issues=[*world(), record(
-                        "r-pend", "decision", status="in_force", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)]),
-                    wrote(["ratify", "r-pend", "no"], lambda w, f: any(x[:2] == ["close", "r-pend"] and "--force" in x for x in w), actor=solo, issues=[*world(), record(
-                        "r-pend", "decision", status="in_force", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)])),
+                "ratify yes refuses a choice whose no began (its reversal filed), wherever it stopped; ratify no finishes it": lambda case_cell=None: no_begun(),
                 "ratify is the user's, not a worker's": refused(["ratify", "r-choice", "yes"], "lead or solo", cell="status.row", actor=agent),
                 "R1 record stops before superseding when a replaced record's waiter cannot be moved": lambda case_cell=None: record_stops_on_failed_transfer(),
                 "malformed --inputs are bad input before any write": lambda case_cell=None: malformed_inputs(),
