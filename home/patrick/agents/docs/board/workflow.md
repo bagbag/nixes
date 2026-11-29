@@ -4,9 +4,20 @@ Owner of the rule: `agents board next` answers "what can I do now" from the boar
 
 ## Sources
 
-- **Who may:** `MOVES` holds every verb's authority, status-less verbs included (same-state rows `review open`, `cr edits`, `cr refresh`, `cr prune`, `wait`; creation rows `create`, from none). A verb enforces its row through `move(write=False)` (`row_refusal`) and keeps its own refusal text; `next` and the printed-command test read the same rows.
+- **Who may:** `MOVES` holds every verb's authority, status-less verbs included (same-state rows `review open`, `cr edits`, `cr refresh`, `cr prune`, `wait`; creation rows `create`, `file`, `add`, `task` and `ask`, from none). A verb enforces its row through `move(write=False)` (`row_refusal`) and keeps its own refusal text; `next` and the printed-command test read the same rows.
 - **Which kind:** `Board.kind` owns the kind of a record (plan, implement, review, refresh, accept, question, milestone).
 - **What follows:** `STEPS`, one entry per step kind: the usual move, its alternatives with a cost word (`COST_WORDS`: stays queued, leaves the queue, one-way, hands the hold back, changes no state) and what follows. An element starting `agents board` is a command; any other is a protocol step. `role/SKILL.md`'s claimed-item table stays the owner of step word to protocol file; the board prints no skill paths.
+
+## Filing
+
+One verb per shape, so the right shape is the only path (nixes-fe4am, nixes-2xczf); each is a plan that `create_plan` checks whole before one transaction writes it, under its own `MOVES` creation rows.
+
+- `file "<title>" --kind <bug|feature|design|cleanup>`: an item in its own new CR, both in one plan (a failure leaves no empty CR). The CR takes the title, description, priority, `--look`, `--view` and the labels (not the kind); the item takes the rest, with `kind:<kind>` as a label. Prints `change-request <id>` and `item <id>`.
+- `add <cr> "<title>" --kind <kind>`: an item in an existing CR, which must be open and which the caller may file into (`ITEM_CREATE`); the item copies the CR's labels, not its queue. Handover then refuses until the item is closed or moved.
+- `task "<title>"`: standalone work that commits nothing to this repository (a probe, research, an outside step).
+- `ask "<title>" --holds <ids>|none`: a question; `--holds` is required and names the items it holds up.
+- All four take the title, `--priority`, `--label`, the description, design and acceptance files, `--deps`, `--found-in` and `--dry-run`; `file`, `task` and `ask` take `--for <person>` (a find for another person; `add` joins a CR and takes its queue).
+- `create --graph <plan.json>` files a planned set, and is the one way to make a milestone.
 
 ## Ranking
 

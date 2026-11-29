@@ -3,8 +3,8 @@
 1. The delivering upstream record carries `export:<capability>`. With user
    approval, the waiting session files a missing task or labels/comments an
    existing one:
-   `cd <upstream path> && agents board create <title> -t task --no-commit --description-file <file> --label export:<capability>`
-   (`agents board create` acts on the board of the folder it runs in);
+   `cd <upstream path> && agents board task <title> --description-file <file> --label export:<capability>`
+   (`agents board task` acts on the board of the folder it runs in);
    description names the waiting item. Another person's step there is a human
    gate on their board.
    Output: the upstream record id.

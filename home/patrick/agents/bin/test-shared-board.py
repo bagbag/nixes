@@ -147,19 +147,39 @@ def items(side: str) -> dict[str, dict]:
 
 
 def create(side: str, title: str, *flags: str, role: str | None = 'lead', kind: str = 'change-request', window: float | None = None) -> str:
-    """The fixture creator: a valid board create with the defaults the scenarios do not state (description 'x', a work task filed without a
-    commit unless it has a parent, a question holding nothing). A scenario about the arguments themselves calls `run(side, 'create', ...)`."""
-    if kind in ('bug', 'design', 'spike', 'feature', 'cleanup'):  # a kind is a label on a task: no rule reads it
-        flags, kind = (*flags, '--label', f'kind:{kind}'), 'task'
+    """The fixture creator: a valid filing with the defaults the scenarios do not state (description 'x'; a task under --parent is added to it, a
+    top-level one stands alone, a question holds nothing; a change request or milestone is a one-node plan). A scenario about the arguments themselves
+    calls `run(side, 'add', ...)`."""
     if '--status' in flags or kind == 'epic':  # a state no verb writes (create sets no status), and the epic scope root autopilot's --root reads
         queue = [] if '--parent' in flags else ['--labels', 'queue:' + git('config', 'agents.person', cwd=ROOT / side).strip()]  # what board create gives a top-level item
         rc, out, err, _ = raw(side, 'create', title, '--type', kind, '--description', 'x', '--silent', *queue, *flags)
         if rc:
             raise RuntimeError(f'create {title}: {err}{out}')
         return out.strip().splitlines()[-1]
-    holds = ['--holds', 'none'] if kind == 'decision' else []
-    filed = ['--no-commit'] if kind == 'task' and not {'--parent', '--no-commit'} & {arg.split('=')[0] for arg in flags} else []
-    rc, out, err, _ = run(side, 'create', title, '-t', kind, *flags, *holds, '--description-file', '-', *filed, stdin='x', role=role, window=window)
+    parent, rest, args = None, [], list(flags)
+    while args:
+        name, equals, value = args.pop(0).partition('=')
+        value = value if equals else args.pop(0) if name in ('--parent', '--label', '--deps') else None
+        if name == '--parent':
+            parent = value
+        else:
+            rest += [name, value] if value is not None else [name]
+    if kind in ('bug', 'design', 'feature', 'cleanup') or kind == 'task':  # a kind is a label on a task: no rule reads it
+        label = kind if kind != 'task' else 'cleanup'
+        command = ['add', parent, title, '--kind', label] if parent else ['task', title]
+    elif kind == 'decision':
+        command = ['ask', title, '--holds', 'none']
+    else:
+        labels = [rest[i + 1] for i, word in enumerate(rest) if word == '--label']
+        deps = [dict(zip(('type', 'target'), rest[i + 1].split(':', 1))) for i, word in enumerate(rest) if word == '--deps']
+        plan = ROOT / f'create-{side}-{abs(hash((title, time.monotonic())))}.json'
+        plan.write_text(json.dumps({'nodes': [{'key': 'n', 'title': title, 'type': kind, 'description': 'x', **({'labels': labels} if labels else {}),
+                                                **({'parent_id': parent} if parent else {}), **({'deps': deps} if deps else {})}]}))
+        rc, out, err, _ = run(side, 'create', '--graph', str(plan), role=role, window=window)
+        if rc:
+            raise RuntimeError(f'create {title}: {err}{out}')
+        return out.strip().splitlines()[-1].split()[-1]
+    rc, out, err, _ = run(side, *command, *rest, '--description-file', '-', stdin='x', role=role, window=window)
     if rc:
         raise RuntimeError(f'create {title}: {err}{out}')
     return out.strip().splitlines()[-1]
@@ -273,14 +293,14 @@ def t_unshared() -> None:
     raw('a', 'dolt', 'remote', 'remove', 'origin')
     # Field size guard (r13-q74) through real bd: stdin is judged and still reaches bd.
     long = 'x' * 2501
-    rc, _, err, _ = run('a', 'create', 'long', '-t', 'task', '--description-file', '-', '--no-commit', stdin=long)
+    rc, _, err, _ = run('a', 'task', 'long', '--description-file', '-', stdin=long)
     check(rc == 2 and 'description is 2501 characters' in err, 'a work item over 2500 characters is refused', err)
-    rc, out, err, _ = run('a', 'create', 'long stdin', '-t', 'task', '--description-file', '-', '--no-commit', stdin=long)
+    rc, out, err, _ = run('a', 'task', 'long stdin', '--description-file', '-', stdin=long)
     check(rc == 2 and 'description is 2501 characters' in err and not out.strip(), 'the same through stdin', err)
-    rc, out, err, _ = run('a', 'create', 'short stdin', '-t', 'task', '--parent', parent, '--description-file', '-', stdin='short text')
+    rc, out, err, _ = run('a', 'add', parent, 'short stdin', '--kind', 'bug', '--description-file', '-', stdin='short text')
     made = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ''
     check(made != '' and items('a').get(made, {}).get('description') == 'short text', 'a short description through stdin reaches bd', err or out)
-    rc, out, err, _ = run('a', 'create', 'record', '-t', 'decision', '--holds', 'none', '--description-file', '-', stdin=long)  # a decision has no parent (nixes-7oqkc)
+    rc, out, err, _ = run('a', 'ask', 'record', '--holds', 'none', '--description-file', '-', stdin=long)  # a decision has no parent (nixes-7oqkc)
     check(rc == 0, 'a decision is not limited', err)
     run('a', 'bd', '--raw', '--yes', 'dolt', 'commit', '-m', 'unshared items')
 
@@ -380,12 +400,12 @@ def t_child_ids() -> None:
     _, out2, _, _ = run('a', 'bd', 'sql', '--json', f'select count(*) c from child_counters where parent_id = "{epic}"')
     check(json.loads(out2)[0]['c'] == 0, 'child ids: child_counters untouched', out2)
     rc, out, err, _ = run('a', 'bd', 'q', 'quick child', '--parent', epic)
-    check(rc != 0 and 'board create' in err and not out.strip(), 'q is refused read-only, naming board create', out + err)
+    check(rc != 0 and 'board ask' in err and not out.strip(), 'q is refused read-only, naming board ask', out + err)
     tracked = create('a', 'tracked')
     both = create('a', 'two link kinds', '--deps', f'relates-to:{tracked}', '--parent', epic, kind='task')
     kinds = {(dep['type'], dep['depends_on_id']) for dep in items('a')[both].get('dependencies', [])}
     check(kinds == {('relates-to', tracked), ('parent-child', epic)}, "child ids: a node's dep and its parent link both land (real bd; a revision's tracks link and its parent do alike)", kinds)
-    rc, out, err, _ = run('a', 'create', 'no such parent', '-t', 'task', '--parent', 'sb-nope', '--description-file', '-', stdin='x')
+    rc, out, err, _ = run('a', 'add', 'sb-nope', 'no such parent', '--kind', 'bug', '--description-file', '-', stdin='x')
     check(rc != 0, 'child ids: an unknown parent fails', out)
     # Links (real bd): a blocking edge between two new work items is bd's own write; a pair with another link kind refuses before record writes.
     plan = ROOT / 'links-plan.json'
@@ -958,7 +978,7 @@ def t_soak() -> None:
         n = 0
         while time.time() < end:
             n += 1
-            rc, out, err, _ = run(side, 'create', f'{side}{number}-{n}', '-t', 'task', '--description-file', '-', '--no-commit', stdin='v0')
+            rc, out, err, _ = run(side, 'task', f'{side}{number}-{n}', '--description-file', '-', stdin='v0')
             with lock:
                 count[0] += 1
                 if rc:
@@ -1023,7 +1043,7 @@ def t_stopped() -> None:
     rc, out, err, _ = run('b', 'console')
     check(rc == 0 and 'merge conflict' in (json.loads(out).get('sync') or ''), 'stopped sync: the console field names it', out[:200])
     check('other queues' in (json.loads(out).get('queueLine') or '') or json.loads(out).get('queueLine') is None, 'console: the queue line', out[:200])
-    rc, _, err, _ = run('b', 'create', 'refused', '-t', 'task', '--description-file', '-', '--no-commit', stdin='x')
+    rc, _, err, _ = run('b', 'task', 'refused', '--description-file', '-', stdin='x')
     check(rc != 0 and 'Merge conflict detected' in err and 'retry' not in err, 'stopped sync: beads refuses writes, no retry', err)
     rc, out, err, _ = run('b', 'bd', '--raw', '--yes', 'conflicts', 'resolve', victim, '--theirs')
     if rc:
@@ -1118,13 +1138,13 @@ def t_inbox() -> None:
     stray = create('a', 'stray, older', role=None)
     raw('a', 'update', stray, '--remove-label', 'queue:anna')
     time.sleep(1.1)
-    rc, out, err, _ = run('a', 'create', '--for', 'ben', 'found for ben', '-t', 'change-request', '--description-file', '-', stdin='x', role='agent')
-    found = out.strip().splitlines()[-1] if rc == 0 else ''
+    rc, out, err, _ = run('a', 'file', '--for', 'ben', 'found for ben', '--kind', 'bug', '--description-file', '-', stdin='x', role='agent')
+    found = out.strip().splitlines()[0].split()[-1] if rc == 0 else ''  # the change request's id: its line comes first
     row = items('a').get(found, {})
     check(rc == 0 and {'for:ben', 'queue:anna'} <= set(row.get('labels', [])) and not row.get('assignee'),
-          'create --for: in my queue, labelled for the other, held by nobody', err + out)
-    rc, _, err, _ = run('a', 'create', '--for', 'ben', 'child find', '-t', 'change-request', '--parent', found, '--description-file', '-', stdin='x', role='agent')
-    check(rc == 2 and '--parent' in err, 'create --for refuses --parent', err)
+          'file --for: in my queue, labelled for the other, held by nobody', err + out)
+    rc, _, err, _ = run('a', 'add', found, 'child find', '--kind', 'bug', '--for', 'ben', '--description-file', '-', stdin='x', role='agent')
+    check(rc == 2 and '--for' in err, 'add takes no --for: a child takes its parent\'s queue', err)
     rc, _, err, _ = run('a', 'claim', found, role='agent')
     check(rc == 1, 'a held find is not claimed', err)
     _, out, _, _ = run('a', 'health', '--json')
@@ -1166,8 +1186,8 @@ def t_inbox() -> None:
     check(rc == 0, 'then it claims', err)
     run('b', 'unclaim', found, '--resume', 'pass it on', role='agent')  # a held record is its holder's to send (nixes-7mt77)
     # route on a find drops for:.
-    rc, out, _, _ = run('a', 'create', '--for', 'ben', 'second find', '-t', 'change-request', '--description-file', '-', stdin='x', role='agent')
-    second = out.strip().splitlines()[-1]
+    rc, out, _, _ = run('a', 'file', '--for', 'ben', 'second find', '--kind', 'bug', '--description-file', '-', stdin='x', role='agent')
+    second = out.strip().splitlines()[0].split()[-1]
     rc, _, err, _ = run('a', 'route', 'ben', second)
     rows = items('a')
     check(rc == 0 and not rows[second].get('assignee') and 'for:ben' not in rows[second]['labels'] and 'queue:ben' in rows[second]['labels'],
@@ -1198,7 +1218,7 @@ def t_cr() -> None:
 
     cr = create('a', 'change request A')
     CLOSED.append(cr)  # landed below
-    item = run('a', 'create', 'A item', '-t', 'task', '--parent', cr, '--description-file', '-', stdin='x')[1].strip().splitlines()[-1]
+    item = run('a', 'add', cr, 'A item', '--kind', 'bug', '--description-file', '-', stdin='x')[1].strip().splitlines()[-1]
     main_tip = git('rev-parse', target, cwd=side).strip()
     rc, out, err, _ = run('a', 'claim', cr, role='agent')
     check(rc == 0 and (worktree / cr).is_dir() and git('branch', '--list', f'cr/{cr}', cwd=side).strip()
@@ -1251,7 +1271,7 @@ def t_move() -> None:
     (ROOT / 'b/.beads/board-sync/pulled').touch()
     stale = create('b', 'written before b knows')
     check(wait_until(lambda: sync_state('b').get('moved') == fresh), 'a stale clone learns of the move at its next sync', sync_state('b'))
-    rc, _, err, _ = run('b', 'create', 'refused after the move', '-t', 'task', '--description-file', '-', '--no-commit', stdin='x')
+    rc, _, err, _ = run('b', 'task', 'refused after the move', '--description-file', '-', stdin='x')
     check(rc != 0 and f'board join {fresh}' in err, 'a moved board refuses writes, naming the join', err)
     rc, _, err, _ = run('b', 'claim', item, role='agent')
     check(rc != 0 and 'board join' in err, 'a moved board refuses claims', err)
@@ -1337,7 +1357,7 @@ def t_setup() -> None:
     check(rc == 1 and 'not one of' in err and setting('setupproj', 'custom.board.look') == 'after', 'setup: an invalid setting is refused and changes nothing', err + out)
     rc, out, err, _ = run('setupproj', 'share', role=None)
     check(rc == 1 and 'board setup --server' in err, 'share on an embedded board: refused, naming the conversion', err + out)
-    made = [run('setupproj', 'create', title, '--description-file', '-', '--no-commit', stdin=f'{title}, an item the conversion keeps', role=None)[1].strip()
+    made = [run('setupproj', 'task', title, '--description-file', '-', stdin=f'{title}, an item the conversion keeps', role=None)[1].strip()
             for title in ('first kept', 'second kept')]
     rc, out, err, _ = run('setupproj', 'setup', '--server', role=None)
     meta = json.loads((ROOT / 'setupproj/.beads/metadata.json').read_text()) if (ROOT / 'setupproj/.beads/metadata.json').is_file() else {}
@@ -1771,7 +1791,7 @@ def t_guards() -> None:
         return items('a')[item]
 
     def task(cr: str, title: str) -> str:
-        return run('a', 'create', title, '-t', 'task', '--parent', cr, '--description-file', '-', stdin='x')[1].strip().splitlines()[-1]
+        return run('a', 'add', cr, title, '--kind', 'bug', '--description-file', '-', stdin='x')[1].strip().splitlines()[-1]
 
     def together(call, roles: tuple[str, str]) -> dict:
         results: dict = {}

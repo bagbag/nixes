@@ -61,8 +61,8 @@ DEEP_REVIEW = 'deep_review'  # item metadata a review sets to the failure path i
 FIELD_LIMIT = 2500  # characters a work item's description, design, acceptance or notes, and a return's finding, may hold (refused above)
 COMMENT_LIMIT = 1000  # characters a comment a session writes may hold (refused above; the board's packets are exempt) and plain show prints of one
 FIELD_RULE = ('Fields hold the current state; cite rulings and items by id; history stays in agents board bd history; long material goes in a linked doc; '
-              'open decisions (options, paths, trade-offs, planning) are questions (agents board create --type decision ... --holds), not prose; '
-              'a go to continue ("start it now?") is no decision and stays a plain ask.')  # the one text field export, create --help and the limit refusal print
+              'open decisions (options, paths, trade-offs, planning) are questions (agents board ask ... --holds), not prose; '
+              'a go to continue ("start it now?") is no decision and stays a plain ask.')  # the one text field export, the filing verbs' --help and the limit refusal print
 FIELD_LIMIT_TEXT = f"a work item's field holds up to {FIELD_LIMIT} characters (a decision's record is exempt)"
 WORKER_KINDS = ('implement', 'review')  # kinds workers take; an agent's pulls narrow them
 ROWS = 50  # rows per view section unless --limit (0: all)
@@ -564,6 +564,7 @@ class Move(NamedTuple):
 
 _ANY_CR = ('open', 'in_review', 'passed')
 NONE = 'none'  # the state of a record a creation row makes: it does not exist yet
+FILING_VERBS = ('file', 'add', 'task', 'ask')  # the intent verbs: each creates one shape and has its own creation rows
 FREE_HOLD = ('holder', 'user', 'deciding+gone')  # freeing a hold: its own session, the user, or a deciding session once the holder is gone
 DEFER = ('planner+holder', 'deciding', 'user')  # setting aside: a session pulling plan (its own deferrals), a deciding session, the user
 # An item has no hold of its own: its change request's holder decides who writes it (record_write_refusal). A change request nobody holds is
@@ -630,8 +631,10 @@ MOVES = (
     Move('cr prune', CR_GROUP, STATES[CR_GROUP], '=', '*', '=', ('attended', 'user')),
     *(Move('wait', group, STATES[group], '=', '*', '=', ITEM_WAIT if group == ITEM_GROUP else ('anyone',) if group == 'gate' else ('holder', 'user', 'deciding'))
       for group in STATES),  # the waiter's side; an unheld record is anyone's, an item's is its change request's
-    Move('create', CR_GROUP, (*_ANY_CR, 'deferred'), '=', '*', '=', ITEM_CREATE),  # filing an item into it (nixes-308o2, nixes-0an9j)
-    *(Move('create', group, (NONE,), '=', '-', '-', ('anyone',)) for group in (CR_GROUP, WORK_GROUP, 'decision', 'milestone')),
+    *(Move(verb, CR_GROUP, (*_ANY_CR, 'deferred'), '=', '*', '=', ITEM_CREATE) for verb in ('create', 'add')),  # filing an item into it (nixes-308o2, nixes-0an9j)
+    *(Move('create', group, (NONE,), '=', '-', '-', ('anyone',)) for group in (CR_GROUP, WORK_GROUP, 'decision', 'milestone')),  # the plan's nodes: any type
+    *(Move(verb, group, (NONE,), '=', '-', '-', ('anyone',)) for verb, group in (('file', CR_GROUP), ('file', WORK_GROUP), ('add', WORK_GROUP),
+                                                                              ('task', WORK_GROUP), ('ask', 'decision'))),  # the intent verbs make one shape (nixes-5smx7)
 )
 
 
@@ -926,7 +929,7 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
                     f"{issue['id']}: {issue['status']}, held by {issue.get('assignee') or 'nobody'}; its reviewer returns it: claim it first"),
     'open-parent': ('status.open-parent', lambda issue, board, reason, outcome, together, who: board and (cr := board.cr_of(issue['id'])) and cr != issue['id'] and board.by_id.get(cr, {}).get('status') == 'closed' and (
         f'it is an item of {cr}, which is closed (landed or dropped): an open item under it would be reached by no queue; file the work again in an open '
-        'change request (agents board create --parent <change request>). move re-parents only open items')),
+        'change request (agents board add <change request> "<title>" --kind <kind>). move re-parents only open items')),
 }
 
 
@@ -7233,12 +7236,12 @@ def record_merged(board: Board, args, main: Path) -> int:
 
 
 def type_refusal(types: list[str]) -> str | None:
-    """A creation with a type outside ITEM_TYPES (r9-q42): `board create` and the nodes of `create --graph`."""
+    """A creation with a type outside ITEM_TYPES (r9-q42): the nodes of `create --graph`."""
     if 'gate' in types:
         return 'a gate is a step only a person takes: agents board gate create --blocks <id> --reason "<why>" makes the human gate that holds an item up'
     bad = sorted({kind for kind in types if kind not in ITEM_TYPES})
     return (f"type {', '.join(bad)} is not a board type ({', '.join(ITEM_TYPES)}; board-core.md Kinds); "
-            'a bug, feature, design or cleanup is a task labelled kind:<kind>, a question is --type decision') if bad else None
+            'a bug, feature, design or cleanup is a task labelled kind:<kind> (agents board file or add --kind), a question is agents board ask') if bad else None
 
 
 def setting_reason(issue: dict, name: str, value: str) -> str | None:
@@ -7400,14 +7403,15 @@ def dead_wait_text(waiter: str, blocker: str) -> str:
 
 GLOBAL_VALUES = ('-C', '--directory', '--db', '--database', '--actor', '--dolt-auto-commit', '--mem-profile')
 PASS_LINKS = ('relates-to', 'parent-child', 'supersedes')  # the stored link types that hold nothing up: the only ones the board writes besides a wait
-BOARD_LABEL_PREFIXES = (QUEUE_PREFIX, FOR_PREFIX)  # labels the board routes on: they change through send, route and create --for
+BOARD_LABEL_PREFIXES = (QUEUE_PREFIX, FOR_PREFIX)  # labels the board routes on: they change through send, route and --for
 LABEL_PREFIXES = ('topic:', 'export:', 'provides:', KIND_LABEL, *BOARD_LABEL_PREFIXES)  # every label's form (board-core.md Statuses and labels)
 RAW_RULE = 'raw bd writes only when no board command does it, or the user authorized it: agents board bd --raw --yes <args>'
 READ_GUARD = 'items are read through agents board show <ids> [--section …] [--field …] [--comments] [--full] [--json]: one read path, whole items'
 # The one map from a bd write word to the board command that does it; None: no board command does it (raw only). The refusal warning,
 # pointer_for and every printed fix text use it (board_form, raw_form).
 BOARD_FOR = {
-    'create': 'agents board create', 'new': 'agents board create', 'q': 'agents board create', 'todo': 'agents board create (add), agents board close (done)', 'close': 'agents board close',
+    'create': 'agents board file, add, task or ask', 'new': 'agents board file, add, task or ask', 'q': 'agents board ask',
+    'todo': 'agents board add or task (new), agents board close (done)', 'close': 'agents board close',
     'done': 'agents board close', 'comment': 'agents board comment', 'comments': 'agents board comment', 'note': 'agents board field (notes), agents board comment', 'claim': 'agents board claim',
     'unclaim': 'agents board unclaim', 'assign': 'agents board claim, agents board send, agents board route', 'priority': 'agents board update --priority', 'tag': 'agents board update --label',
     'label': 'agents board update --label / --unlabel', 'link': 'agents board link / agents board wait', 'reopen': 'agents board reopen', 'defer': 'agents board defer',
@@ -7515,7 +7519,7 @@ def kind_refusal(labels: list[str]) -> str | None:
 def label_refusal(labels: list[str]) -> str | None:
     bad = [label for label in labels if label.startswith(BOARD_LABEL_PREFIXES)]
     return (f"{', '.join(bad)}: the board routes on {' and '.join(BOARD_LABEL_PREFIXES)} labels; a queue changes by agents board send <person> <id> or "
-            'agents board route <person> <id> (lead), a find for another person is filed with agents board create --for <person>') if bad else None
+            'agents board route <person> <id> (lead), a find for another person is filed with agents board file, task or ask --for <person>') if bad else None
 
 
 def label_shape(label: str) -> str | None:
@@ -7555,7 +7559,7 @@ def parent_move_refusal(board: Board, ids: list[str], target: str | None) -> Boa
         for item_id in ids:
             if item_id in board.by_id and not queue_labels(board.routing(item_id)[0]) and board.queues(item_id) != (board.queues(target) if target else []):
                 return refuse('parent-child.queue', "only lead and solo sessions move an item's parent, which moves it to the parent's queue; file a find for another "
-                              'person with agents board create --for <person>, and ask your lead to route the rest (agents board route)')
+                              'person with agents board file, task or ask --for <person>, and ask your lead to route the rest (agents board route)')
     return None
 
 
@@ -7565,7 +7569,7 @@ def plan_queue_refusal(plan: dict) -> BoardError | None:
     named = queue_labels([label for node in plan['nodes'] for label in node.get('labels') or []])
     if any(label != mine for label in named) and not may_attend():
         return refuse('queue.attended', "only lead and solo sessions change an item into someone else's queue; file a find for another person with "
-                      'agents board create --for <person>, and ask your lead to route the rest (agents board route)')
+                      'agents board file, task or ask --for <person>, and ask your lead to route the rest (agents board route)')
     return None
 
 
@@ -7612,7 +7616,7 @@ OLD_LINK_WORDS = {  # input words the board refuses -> the form that replaces th
     'waits-for': 'agents board wait <item> --on <target> --for "<input>" (a plan node: waits_on [{on, for}])',
     'conditional-blocks': 'agents board wait <item> --on <target> --for "<input>" (a plan node: waits_on [{on, for}])',
     'related': 'the link type relates-to',
-    'discovered-from': 'the found-in field: agents board create --found-in <id> (a plan node: found_in)',
+    'discovered-from': 'the found-in field: --found-in <id> on agents board file, add, task or ask (a plan node: found_in)',
 }
 PAIR_VERBS = ('link', 'record')  # writers that add to a pair as it is; wait replaces the pair's relates-to link itself, a supersede's edge batch drops it
 RULING_LINKS = ('supersedes',)  # the edge rulings carry: ruling record, release and supersede own it, no other verb writes it
@@ -7727,8 +7731,8 @@ def parent_refusal(item_id: str) -> str:
 
 def filing_refusal(child: str, refusal: str, cr_id: str) -> str:
     """parent-child.refusal-text: the item-create refusal names the routes that work (nixes-psxz8)."""
-    return (f'{child}: filing into {refusal}; file it as a no-commit task (agents board create --no-commit --found-in {cr_id}), as a new change request '
-            f'with its items in one agents board create --graph (nodes with --found-in {cr_id}), or as a comment on {cr_id}')
+    return (f'{child}: filing into {refusal}; file it as a no-commit task (agents board task --found-in {cr_id}), as a new change request '
+            f'(agents board file --found-in {cr_id}; several items in one agents board create --graph), or as a comment on {cr_id}')
 
 
 def supersede_who_refusal(board: Board, old: str, actor: str | None) -> BoardError | None:
@@ -7808,7 +7812,7 @@ def check_parents(rules: EdgeRules) -> None:
             raise refuse('parent-child.enter', f"{child} is {task['status']}{', held by ' + task['assignee'] if task.get('assignee') else ''}: an item of a change "
                          f'request is neither deferred nor held (its request is); {fix} first, then move it')
         if child in loose:
-            raise refuse('parent-child.work-needs-cr', f'{child}: work that commits nothing stands outside any change request: drop --parent, or drop --no-commit to file it in one')
+            raise refuse('parent-child.work-needs-cr', f'{child}: work that commits nothing stands outside any change request: drop the parent, or drop no_commit to file it in one')
         if (child_kind, parent_kind) not in ((WORK_TYPE, CR_TYPE), (CR_TYPE, 'milestone')):  # kind-fit (nixes-s378b, nixes-7oqkc)
             if child_kind == WORK_TYPE and child in new:
                 raise refuse('parent-child.work-needs-cr', loose_work_refusal(child))  # work-needs-cr
@@ -7823,7 +7827,7 @@ def check_parents(rules: EdgeRules) -> None:
                              f"reached by no queue; file it under an open {parent_kind.replace('-', ' ')}")
         if parent_kind == CR_TYPE and parent not in new:  # item-create: entering a change request is a write to its items (nixes-0an9j)
             cr = board.by_id[parent]
-            if refusal := row_refusal(board, cr, 'create', who):
+            if refusal := row_refusal(board, cr, verb if verb == 'add' else 'create', who):
                 raise refuse('parent-child.item-create', filing_refusal(child, refusal, parent))
 
 
@@ -8045,9 +8049,9 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
                 for_: str | None = None, declared: str | None = None, public: bool = False) -> tuple[dict[str, str], Waits, list[tuple[str, str, str]]]:
     """`bd create --graph` of a validated plan, the one creation of records with their links. Every rule of a new record runs here, for every
     creation path (create, create --graph, and create_item's follow-ups, revisions and confirmations), before anything is written: the type
-    (issue_type.types), labels (labels.form, queue.route; `for_` is `create --for`), the long fields' size (content.size), the settings
+    (issue_type.types), labels (labels.form, queue.route; `for_` is `--for`), the long fields' size (content.size), the settings
     (setting.values), found_in (meta.found-in), the waits' for comments (comments.size), then edge_rules on the plan's links, parents and
-    `holds` (`board` holds the existing ends; `verb` writes them); `public`: a `board create` call, whose decisions say what they hold up
+    `holds` (`board` holds the existing ends; `verb` writes them); `public`: a call of a filing verb or `create`, whose decisions say what they hold up
     (require_holds_declared, `declared` its --holds as given), where the board's own creations settled that themselves. Atomic: bd rolls the whole plan back. Works on a copy, so a dry run and the
     real run of one plan judge the same input. Returns ({key: id}, the waits apply_waits writes, the plan's waits_on as (waiter key, target,
     for)); `dry_run`: the checks only, no ids."""
@@ -8057,7 +8061,7 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
     if refusal := type_refusal([str(node.get('type') or WORK_TYPE) for node in nodes]):
         raise refuse('issue_type.types', refusal)
     for node in nodes:  # the creation rows: who may make a record of this type
-        move({'id': node['key'], 'status': NONE, 'issue_type': node.get('type') or WORK_TYPE}, 'create', write=False)
+        move({'id': node['key'], 'status': NONE, 'issue_type': node.get('type') or WORK_TYPE}, verb if verb in FILING_VERBS else 'create', write=False)
     added = [label for node in nodes for label in node.get('labels') or []]
     if refusal := kind_refusal(added) or label_shape_refusal(added):
         raise refuse('labels.form', refusal)
@@ -8065,7 +8069,7 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
     for node in nodes:  # queue.route: only --for writes for:, and a node's queue is its creator's call on a parentless node (another person's: queue.attended)
         labels = node.get('labels') or []
         if filed := [label for label in labels if label.startswith(FOR_PREFIX)]:
-            raise refuse('queue.route', f"{node['key']}: {', '.join(filed)}: a find for another person is filed with agents board create --for <person>")
+            raise refuse('queue.route', f"{node['key']}: {', '.join(filed)}: a find for another person is filed with agents board file, task or ask --for <person>")
         if queue_labels(labels) and (node.get('parent') or node.get('parent_key') or node.get('parent_id') or node['key'] in children):
             raise refuse('queue.route', f"{node['key']}: {', '.join(queue_labels(labels))}: a part takes its parent's queue")
     for node in nodes:  # the limit a plain create had: a work item's long fields, not a decision's record
@@ -8097,7 +8101,7 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', holds: li
     if shared is not None and acting() and (refusal := plan_queue_refusal(plan)):
         raise refusal
     if for_:
-        for_person(plan, for_)
+        for_person(plan, for_, verb)
     plan_with_queue(plan)
     if public:
         require_holds_declared(waits, types, declared)
@@ -8606,7 +8610,7 @@ def reopen_command(board: Board, args) -> int:
     known_items(board, args.ids)
     crs = [item_id for item_id in args.ids if board.by_id[item_id].get('issue_type') == CR_TYPE]
     if crs:
-        raise bad_input(f"{', '.join(crs)} is a change request: closed means landed or rejected; a change that still has to land is a new change request (agents board create)")
+        raise bad_input(f"{', '.join(crs)} is a change request: closed means landed or rejected; a change that still has to land is a new change request (agents board file)")
     named: dict[str, list[str]] = {}
     for item_id in dict.fromkeys(args.ids):
         for old in ruling_ids(board.by_id[item_id], REPLACES) if board.by_id[item_id].get('issue_type') == 'decision' else ():
@@ -9790,24 +9794,18 @@ def read_text_arg(path: str) -> str:
         raise bad_input(f'cannot read {path}: {error}') from None
 
 
-def flag_node(args) -> dict:
-    """The one plan node `board create`'s flags describe. bd's graph node fields
+def item_node(args, key: str, type_: str, labels: list[str]) -> dict:
+    """The plan node the flags of a filing verb describe (title, priority, the three long fields, `labels` as given, deps, found-in). bd's graph node fields
     were verified against a board: acceptance_criteria, labels, metadata, priority, parent_id (an existing parent: bd copies
-    none of its labels, so they are copied here as `create --parent` did), deps ({target, type}: this item depends on target)."""
-    title = args.title or args.positional_title
-    if not title or (args.title and args.positional_title):
-        raise bad_input('name the item once: agents board create "<title>" or --title <title>')
-    node: dict = {'key': 'item', 'title': title, 'type': args.type or 'task'}
+    none of its labels, so the caller copies them as `create --parent` did), deps ({target, type}: this item depends on target)."""
+    node: dict = {'key': key, 'title': args.title, 'type': type_}
     if args.priority is not None:
         node['priority'] = args.priority
-    for flag, key in (('description_file', 'description'), ('design_file', 'design'), ('acceptance_file', 'acceptance_criteria')):
+    for flag, field in (('description_file', 'description'), ('design_file', 'design'), ('acceptance_file', 'acceptance_criteria')):
         if getattr(args, flag) is not None:
-            node[key] = read_text_arg(getattr(args, flag))
-    if labels := with_parent(node, list(args.label), args.parent):
+            node[field] = read_text_arg(getattr(args, flag))
+    if labels:
         node['labels'] = labels
-    if args.no_commit:
-        node[NO_COMMIT] = True
-    node.update({name: getattr(args, name) for name in CR_SETTINGS if getattr(args, name)})
     deps, waits_on = [], []
     for dep in args.deps:
         kind, sep, target = dep.partition(':')
@@ -9815,7 +9813,7 @@ def flag_node(args) -> dict:
         if not target:
             raise bad_input(f'--deps takes type:ID, got {dep}')
         if kind == 'parent-child':
-            raise bad_input('a parent is --parent <id>')
+            raise bad_input('a parent is agents board add <change request> (a graph node: parent)')
         if kind == 'waits-on':
             waits_on.append({'on': target})
         else:
@@ -9849,10 +9847,10 @@ def require_person_on_shared_board(target: str, verb: str) -> None:
         raise bad_input(f'name one person: agents board {verb} <person>')
 
 
-def for_person(plan: dict, target: str) -> None:
+def for_person(plan: dict, target: str, verb: str) -> None:
     """`--for`: a find for another person, top-level, in the creator's queue, labelled `for:<person>`, and not claimable until the lead sends or routes it;
     the lead checks it with them before `board send`. Child nodes of the plan take their parent's queue."""
-    require_person_on_shared_board(target, 'create --for')
+    require_person_on_shared_board(target, f'{verb} --for')
     me = person()
     if not me:
         raise bad_input(PERSON_HELP)
@@ -9867,44 +9865,70 @@ def for_person(plan: dict, target: str) -> None:
 
 def loose_work_refusal(name: str) -> str:
     """Work that commits here belongs to a change request (model.md Types); only a no-commit task stands outside one."""
-    return (f'{name}: create would leave work outside a change request: file it in one (--parent <change request>, a graph node\'s parent; a milestone or task '
-            f'is no change request; agents board move <id> --to <change request> for an existing task), or --no-commit for work that commits nothing to this repository')
+    return (f'{name}: this would leave work outside a change request: file it in one (agents board add <change request> or agents board file, a graph node\'s parent; '
+            f'a milestone or task is no change request; agents board move <id> --to <change request> for an existing task), or agents board task for work that commits '
+            f'nothing to this repository')
 
 
-def create_command(args) -> int:
-    """`board create`: the board-owned flags describe one node of a graph plan, or `--graph <plan.json>` is the whole plan; either way
-    create_plan runs every rule of a new record before `bd create --graph` writes it. Prints the ids created."""
-    flags_used = any(value not in (None, [], False) for value in (args.type, args.title, args.positional_title, args.parent, args.label,
-                                                                    args.priority, args.description_file, args.design_file,
-                                                                    args.acceptance_file, args.deps, args.found_in, args.no_commit, args.look, args.view))
-    if args.for_ and args.parent:
-        raise bad_input('agents board create --for files a top-level item: drop --parent (a child takes its parent\'s queue)')
-    if args.graph and flags_used:
-        raise bad_input('--graph takes the whole plan: put the node fields in it (only --for and --holds go beside it)')
-    if args.graph:
-        plan = load_plan(args.graph)
-    else:
-        plan = validate_plan({'nodes': [flag_node(args)]}, 'board create', GIVEN_NODE_KEYS)
+def write_plan(plan: dict, verb: str, args, holds_value: str | None = None) -> int:
+    """The write every creating verb ends in: create_plan runs every rule of a new record before `bd create --graph` writes it, then the waits it
+    names are applied. Prints the ids created (`key id` lines for a plan of several nodes or a --graph plan, the bare id of a single node)."""
     types = {node['key']: node.get('type') or WORK_TYPE for node in plan['nodes']}
-    holds_value = ','.join(args.holds) if args.holds else None
-    decides = 'decision' in types.values()
-    if holds_value is not None and not decides:
-        raise bad_input('--holds goes with --type decision: only a question or ruling holds items up')
     named = parse_holds(holds_value) if holds_value is not None else []
-    made, waits, given = create_plan(plan, None, 'create', named, dry_run=args.dry_run, for_=args.for_, declared=holds_value, public=True)  # every rule, then the write
+    made, waits, given = create_plan(plan, None, verb, named, dry_run=args.dry_run, for_=getattr(args, 'for_', None), declared=holds_value, public=True)  # every rule, then the write
     if args.dry_run:
         print('valid')
         for waiter, target, why in given:
             print(wait_sentence(waiter, target, why or None))
         return 0
     for key, item_id in made.items():
-        print(item_id if not args.graph else f'{key} {item_id}')
+        print(item_id if len(made) == 1 and verb != 'create' else f'{key} {item_id}')
     for waiter, target, why in given:  # the for is kept on the waiter, as board wait keeps it
         waiter_id, target_id = made.get(waiter, waiter), made.get(target, target)
         print(wait_sentence(waiter_id, target_id, why or None))
         if why:
             comment(waiter_id, wait_comment(target_id, why), session_text=False)
     return apply_waits(made, waits, types)
+
+
+def create_command(args) -> int:
+    """`board create --graph <plan.json>`: a planned set, the whole plan in one transaction (nodes, edges). A single item is a filing verb's."""
+    plan = load_plan(args.graph)
+    holds_value = ','.join(args.holds) if args.holds else None
+    if holds_value is not None and not any((node.get('type') or WORK_TYPE) == 'decision' for node in plan['nodes']):
+        raise bad_input('--holds goes with a decision node: only a question or ruling holds items up')
+    return write_plan(plan, 'create', args, holds_value)
+
+
+def file_command(args) -> int:
+    """`board file "<title>" --kind <kind>`: new work as an item in its own new change request, made in one transaction (a failure leaves no empty request)."""
+    labels = [*args.label, KIND_LABEL + args.kind]
+    item = item_node(args, 'item', WORK_TYPE, labels)
+    request = {'key': 'change-request', 'title': args.title, 'type': CR_TYPE, 'description': item.get('description', ''),
+               **({'priority': args.priority} if args.priority is not None else {}), **({'labels': args.label} if args.label else {}),
+               **{name: getattr(args, name) for name in CR_SETTINGS if getattr(args, name)}}
+    item['parent'] = 'change-request'
+    return write_plan(validate_plan({'nodes': [request, item]}, 'agents board file', GIVEN_NODE_KEYS), 'file', args)
+
+
+def add_command(args) -> int:
+    """`board add <change request> "<title>" --kind <kind>`: an item in an existing change request (its labels are copied; item-create and open-parent decide the rest)."""
+    node = item_node(args, 'item', WORK_TYPE, [])
+    node['labels'] = with_parent(node, [*args.label, KIND_LABEL + args.kind], args.parent)
+    return write_plan(validate_plan({'nodes': [node]}, 'agents board add', GIVEN_NODE_KEYS), 'add', args)
+
+
+def task_command(args) -> int:
+    """`board task "<title>"`: standalone work that commits nothing to this repository (ruling nixes-2xczf)."""
+    node = item_node(args, 'item', WORK_TYPE, args.label)
+    node[NO_COMMIT] = True
+    return write_plan(validate_plan({'nodes': [node]}, 'agents board task', GIVEN_NODE_KEYS), 'task', args)
+
+
+def ask_command(args) -> int:
+    """`board ask "<title>" --holds <ids>|none`: a question, a decision record that holds the named items up."""
+    node = item_node(args, 'item', 'decision', args.label)
+    return write_plan(validate_plan({'nodes': [node]}, 'agents board ask', GIVEN_NODE_KEYS), 'ask', args, ','.join(args.holds) if args.holds else None)
 
 
 class Verb(NamedTuple):
@@ -9928,7 +9952,11 @@ VERBS = {
     'move': Verb('agents board move <item> <item> --to <change request>  |  agents board move <change request> --to <milestone>', refusal_exit=2),
     'route': Verb('agents board route ben <id> <id>'),
     'send': Verb('agents board send ben <id>'),
-    'create': Verb('agents board create "Login fails on Safari" --parent <change request> --label kind:bug --description-file report.md [--label a,b] [--dry-run]  |  agents board create --no-commit "Run the migration probe"  |  agents board create --graph plan.json [--dry-run]', refusal_exit=2),
+    'create': Verb('agents board create --graph plan.json [--dry-run]', refusal_exit=2),
+    'file': Verb('agents board file "Login fails on Safari" --kind bug --description-file report.md [--label topic:x] [--for ben] [--dry-run]', refusal_exit=2),
+    'add': Verb('agents board add <change request> "Login fails on Safari" --kind bug --description-file report.md [--label a,b] [--dry-run]', refusal_exit=2),
+    'task': Verb('agents board task "Run the migration probe" --description-file brief.md [--found-in <id>] [--dry-run]', refusal_exit=2),
+    'ask': Verb('agents board ask "Which cache?" --description-file packet.md --holds <id>,<id>|none [--dry-run]', refusal_exit=2),
     'health': Verb('agents board health --items ready,blocked', reads=True, git_reader=True, json_view=health_json),
     'position': Verb('agents board position --limit 20  (--limit 0: every row)', reads=True, git_reader=True, json_view=position_json),
     'holders': Verb('agents board holders --root <milestone or change request>', reads=True),
@@ -10002,7 +10030,7 @@ def bd_word(argv: list[str]) -> str:
 
 def is_dry_run(argv: list[str]) -> bool:
     """A verb's check-only form: no write, no sync."""
-    return '--dry-run' in argv and (argv[:1] == ['create'] or argv[:2] in (['ruling', 'revise'], ['ruling', 'release']))
+    return '--dry-run' in argv and (argv[:1] in (['create'], *([word] for word in FILING_VERBS)) or argv[:2] in (['ruling', 'revise'], ['ruling', 'release']))
 
 
 def writes(argv: list[str]) -> bool:
@@ -10334,31 +10362,52 @@ def build_parser():
     sub = add('send', "move top-level items into a person's inbox, unrouted until their lead routes them (lead, solo or a person's terminal)", send)
     sub.add_argument('person')
     sub.add_argument('ids', nargs='+', type=board_id)
-    sub = add('create', 'create items: the flags describe one item, or --graph <plan.json> a whole plan (nodes, edges); prints the ids', create_command)
+    sub = add('create', 'create a planned set: --graph <plan.json> (nodes, edges) in one transaction; prints the ids. One item is agents board file, add, task or ask', create_command)
     sub.epilog = f'{FIELD_RULE} ({FIELD_LIMIT_TEXT})\n{sub.epilog}'
-    sub.add_argument('positional_title', nargs='?', metavar='TITLE', help='the title (or --title)')
-    sub.add_argument('--graph', metavar='PLAN', help="a bd graph plan: {nodes: [{key, title, type, description, design, acceptance_criteria, priority, labels, "
-                      "no_commit, look, view, parent_key|parent_id, deps: [{target, type}], …}], edges: [{from_key|from_id, to_key, type}]}; prints 'key id' lines")
-    sub.add_argument('--title')
-    sub.add_argument('-t', '--type', help=f"one of {', '.join(kind for kind in ITEM_TYPES if kind != 'gate')} (default task; a gate is agents board gate create)")
-    sub.add_argument('--parent', type=board_id, help='an existing parent; its labels (not its queue) are copied')
-    sub.add_argument('-l', '--label', action=Values, default=[], metavar='LABEL[,LABEL...]', help='repeatable')
-    sub.add_argument('-p', '--priority', type=priority, help='0-4 or P0-P4 (0 highest)')
-    sub.add_argument('--description-file', metavar='FILE', help='the description (- reads stdin)')
-    sub.add_argument('--design-file', metavar='FILE')
-    sub.add_argument('--acceptance-file', metavar='FILE')
-    sub.add_argument('--deps', action=Values, default=[], metavar='TYPE:ID[,TYPE:ID...]',
-                     help='links; waits-on:ID (or a bare ID) makes the new item wait on ID, other types '
-                          '(relates-to …) as bd; repeatable. The reverse (ID waits on the new item): agents board wait ID --on <new id> --for "<input>"')
-    sub.add_argument('--found-in', type=board_id, metavar='ID', help='the item this one was found in (a field on the new item)')
+    sub.add_argument('--graph', metavar='PLAN', required=True,
+                     help="a bd graph plan: {nodes: [{key, title, type, description, design, acceptance_criteria, priority, labels, "
+                     "no_commit, look, view, parent_key|parent_id, deps: [{target, type}], …}], edges: [{from_key|from_id, to_key, type}]}; prints 'key id' lines")
     sub.add_argument('--holds', action=Values, default=[], metavar='ID[,ID...]|none',
                      help='a question or ruling names the items it holds up (they wait on it), or none; repeatable')
-    sub.add_argument('--no-commit', action='store_true', help='a task that by design commits nothing to this repository: it needs no change request')
-    sub.add_argument('--look', choices=CR_SETTINGS['look'], help="a change request's look, overriding the project default")
-    sub.add_argument('--view', choices=CR_SETTINGS['view'], help="a change request's view, overriding the project default")
     sub.add_argument('--for', dest='for_', metavar='PERSON',
-                     help='a find for another person on a shared board: top-level, in your queue, labelled for:<person>, not claimable until sent or routed')
+                     help="a find for another person on a shared board: the plan's top-level nodes in your queue, labelled for:<person>, not claimable until sent or routed")
     sub.add_argument('--dry-run', action='store_true', help='validate the plan and its links without writing')
+
+    def filing(name: str, text: str, run, parent: bool = False, kind: bool = False, holds: bool = False, person: bool = True, settings: bool = False):
+        """A filing verb: one new shape, the flags every one shares (title, priority, labels, the three long fields, deps, found-in) and the few it adds."""
+        sub = add(name, text, run)
+        sub.epilog = f'{FIELD_RULE} ({FIELD_LIMIT_TEXT})\n{sub.epilog}'
+        if parent:
+            sub.add_argument('parent', type=board_id, metavar='CHANGE_REQUEST', help='the open change request the item joins; its labels (not its queue) are copied')
+        sub.add_argument('title', metavar='TITLE')
+        if kind:
+            sub.add_argument('--kind', required=True, choices=KIND_LABELS, help='what sort of work: stored as the label kind:<kind>')
+        sub.add_argument('-l', '--label', action=Values, default=[], metavar='LABEL[,LABEL...]', help='repeatable')
+        sub.add_argument('-p', '--priority', type=priority, help='0-4 or P0-P4 (0 highest)')
+        sub.add_argument('--description-file', metavar='FILE', help='the description (- reads stdin)')
+        sub.add_argument('--design-file', metavar='FILE')
+        sub.add_argument('--acceptance-file', metavar='FILE')
+        sub.add_argument('--deps', action=Values, default=[], metavar='TYPE:ID[,TYPE:ID...]',
+                         help='links; waits-on:ID (or a bare ID) makes the new item wait on ID, other types '
+                              '(relates-to …) as bd; repeatable. The reverse (ID waits on the new item): agents board wait ID --on <new id> --for "<input>"')
+        sub.add_argument('--found-in', type=board_id, metavar='ID', help='the item this one was found in (a field on the new item)')
+        if holds:
+            sub.add_argument('--holds', action=Values, default=[], metavar='ID[,ID...]|none',
+                             help='the items the question holds up (they wait on it), or none; repeatable; required')
+        if settings:
+            for setting, values in CR_SETTINGS.items():
+                sub.add_argument(f'--{setting}', choices=values, help=f"the new change request's {setting}, overriding the project default")
+        if person:
+            sub.add_argument('--for', dest='for_', metavar='PERSON',
+                             help='a find for another person on a shared board: top-level, in your queue, labelled for:<person>, not claimable until sent or routed')
+        sub.add_argument('--dry-run', action='store_true', help='validate the plan and its links without writing')
+        return sub
+
+    filing('file', 'file new work: an item in its own new change request (kind bug, feature, design or cleanup is a label); prints both ids', file_command,
+           kind=True, settings=True)
+    filing('add', 'add an item to an existing open change request; prints the id', add_command, parent=True, kind=True, person=False)
+    filing('task', 'file standalone work that commits nothing to this repository (a probe, research, an outside step); prints the id', task_command)
+    filing('ask', 'ask a question: a decision record that holds the items named by --holds up; prints the id', ask_command, holds=True)
     sub = add('setup', 'create this project\'s board, or bring an existing one to the current settings (safe to rerun)', setup)
     modes = sub.add_mutually_exclusive_group()
     modes.add_argument('--server', action='store_true', help='convert an existing embedded board to server mode (a new board is one already)')
@@ -10438,7 +10487,7 @@ def run_command(argv: list[str]) -> int:
     # pool write no records, and their prompts and network steps must not hold it.
     locked = writes(argv) and args.run not in (setup, share, join, slot_command, move_board)
     with board_write_lock() if locked else contextlib.nullcontext():
-        if args.run in (setup, share, join, slot_command, move_board, create_command, comment_command, close_command, field_discard, defer_command, undefer_command, gate_create, gate_resolve):
+        if args.run in (setup, share, join, slot_command, move_board, create_command, file_command, add_command, task_command, ask_command, comment_command, close_command, field_discard, defer_command, undefer_command, gate_create, gate_resolve):
             try:
                 return args.run(args)
             except BoardError as error:

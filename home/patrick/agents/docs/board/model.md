@@ -15,7 +15,7 @@ Parts not yet built are marked **planned** with their change request.
 
 ## Types
 
-No epic (topic labels and milestones group), no standalone review type or status, no work assigned to the user. A plan graph (`create --graph`) files a planned set; `create` takes no status or holder. The verbs `file`, `add`, `task` and `ask` replace single-item `create`: **planned** (nixes-5smx7).
+No epic (topic labels and milestones group), no standalone review type or status, no work assigned to the user. One verb per shape files new records (nixes-fe4am; the shapes: [workflow.md Filing](workflow.md#filing)): `file` an item in its own new CR, `add` one in an existing CR, `task` standalone no-commit work, `ask` a question. A plan graph (`create --graph`) files a planned set (and a milestone); none takes a status or holder.
 
 ## Lifecycles
 
@@ -111,7 +111,7 @@ An owner column names where the rule must run: a function, not a verb; a functio
 | | `parent-child.queue` | On a shared board, only a lead, solo or person moves an item into another queue by its parent. | `edge_rules` (`parent_move_refusal`) | n/a | runs |
 | | `parent-child.no-commit` | Entering a CR clears `no_commit` in the same write (nixes-x62oy). | `write_edges` | n/a | runs |
 | | `parent-child.owner` | No other writer: `write_fields` refuses `--parent`. | `write_fields` | n/a | runs |
-| | `parent-child.refusal-text` | A refusal by `item-create` names routes that work: a no-commit task, a new CR with its items in one `create --graph`, or a comment (nixes-psxz8). | `edge_rules` | runs | runs |
+| | `parent-child.refusal-text` | A refusal by `item-create` names routes that work: a no-commit task (`task`), a new CR (`file`; several items in one `create --graph`), or a comment (nixes-psxz8). | `edge_rules` | runs | runs |
 | `blocks` (a wait) | `blocks.writers` | A wait is written only as a wait: `wait`, `waits_on` and `--deps`, `--holds`, `gate create`, and the ruling verbs (`ruling record --waits-on`, and the waits the release hands on for a record's `answers` and `replaces`). `link` refuses one, and bd's link words are refused, naming `wait`. | `edge_rules` (`check_adds`, `refuse_old_link`) | runs | runs |
 | | `blocks.target` | Nothing waits on a deferred record, on a record in a deferred CR, or on a record closed dropped, a question excepted (nixes-ze5lx). Held when a wait is written (`wait_target_refusal` names the target; the board the write leaves has no new `deferred-blocker` or `dropped-blocker`), when a waited-on record moves into a deferred CR (`move`), when a record is deferred (`move`'s guard `no-hung-waiters` on the defer rows, every id before the first write: `deferred_waiters`, a question is refused only when an in-work unit would hang on it, any other record when a live record waits on it), and when a record is undeferred (guard `no-deferred-target` on the undefer rows: it, or an open item of a CR, would hang on a deferred record or an item of a deferred CR, done ones included, that the same call does not undefer). A plan's new record sits in the CR the plan gives it. | `edge_rules` (`check_adds`, `wait_target_refusal`), `move` (`guard_problems`, `deferred_targets`) | runs | runs |
 | | `blocks.external` | An `external:` wait target is refused at every writer: it never blocks (Operation notes, Beads features the board avoids), and upstream waits use a human gate (nixes-7oqkc). | `edge_rules` (`wait_target_refusal`) | runs | runs |
@@ -163,7 +163,7 @@ An owner column names where the rule must run: a function, not a verb; a functio
 | | `content.export` | `field apply` refuses a field that moved since its export, or an empty file. | `field_apply_one` | n/a | runs |
 | `labels` | `labels.hold` | A label write to an item needs `ITEM_WRITE` on its CR. | `write_fields` | n/a | runs |
 | | `labels.form` | A label has a known prefix, a `kind:` from `KIND_LABELS`, and no status word. | `create_plan` (new), `write_fields` (`field_values`, existing) | runs | runs |
-| `queue:`, `for:` labels | `queue.route` | Only `route`, `send`, `create --for`, `gate create --for` and the creator's own queue on a parentless node change these; `update` refuses them. | `write_fields` (`field_values`), `create_plan` | runs | runs |
+| `queue:`, `for:` labels | `queue.route` | Only `route`, `send`, `--for` (of `file`, `task`, `ask` and `create`), `gate create --for` and the creator's own queue on a parentless node change these; `update` refuses them. | `write_fields` (`field_values`), `create_plan` | runs | runs |
 | | `queue.attended` | `route`, `send`, and a plan putting work in another person's queue: a lead, solo or person only. | `attended_issues`, `plan_queue_refusal` | runs | runs |
 | | `queue.top-level` | `send` takes only a top-level item: one with a parent takes its parent's queue. | `send` | n/a | runs |
 | | `queue.claim` | On a shared board a session takes or reserves only what is in its person's queue; an unrouted item waits for a lead's route. | `foreign_claim` | n/a | runs |
@@ -208,13 +208,17 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 
 | Verb | Input form | Kinds | Cells |
 |---|---|---|---|
-| `create` | any | any | issue_type.types, content.size, labels.form, setting.values, meta.found-in, assignee.row, actor.none |
-| `create` | parent | any | parent-child.{kind-fit, work-needs-cr, open-parent, item-create, refusal-text} |
-| `create` | deps-id | any | blocks.{writers, target, external, waiter, cycle, for}, comments.size |
-| `create` | holds | decision | blocks.{target, waiter, cycle, hold}, held-record.wait |
-| `create` | deps-type | any | relates-to.types, supersedes.ruling-only |
-| `create` | label | any | queue.route |
-| `create` | for | any | queue.{route, attended} |
+| `file` | any | any | setting.values, content.size, labels.form, meta.found-in, assignee.row, actor.none |
+| `add` | parent | task | parent-child.{work-needs-cr, open-parent, item-create, refusal-text} |
+| `add` | deps-id | task | blocks.cycle |
+| `task` | any | no-commit | content.size, labels.form, meta.found-in, assignee.row, actor.none |
+| `task` | deps-id | no-commit | blocks.{writers, target, external, for} |
+| `task` | deps-type | no-commit | relates-to.types |
+| `task` | label | no-commit | queue.route |
+| `task` | for | no-commit | queue.{route, attended} |
+| `ask` | holds | decision | blocks.{target, waiter, cycle, hold}, held-record.wait |
+| `ask` | deps-type | decision | supersedes.ruling-only |
+| `create` | deps-id | any | comments.size |
 | `create` | graph | any | parent-child.{kind-fit, work-needs-cr, open-parent, item-create, refusal-text, one-parent, only-move}, blocks.{writers, target, external, waiter, cycle, for}, queue.{route, attended}, issue_type.types, content.size, labels.form, setting.values, meta.found-in, comments.size |
 | `move` | any | task | parent-child.{kind-fit, item-create, leave, open-parent, cr-stays, queue, no-commit}, blocks.{target, cycle}, held-record.write, actor.none |
 | `move` | any | no-commit | parent-child.{kind-fit, item-create, enter, leave, open-parent, cr-stays, queue, no-commit}, blocks.{target, cycle}, held-record.write, actor.none |

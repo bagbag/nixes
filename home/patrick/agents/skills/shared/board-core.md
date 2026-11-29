@@ -109,7 +109,7 @@ On a shared board (`.beads/board-shared.json` exists):
 - **Moves:** only lead and solo sessions and a person's terminal move items
   (`agents board route <person> <ids…>`, `agents board send <person> <ids…>` into their
   inbox); others ask a deciding session. File a find for another person with
-  `agents board create --for <person>`; decide.md Inbox routes it.
+  `agents board file`, `task` or `ask` with `--for <person>`; decide.md Inbox routes it.
 - **Sync:** run the fix a `board: sync …` line names; other work continues
   unless beads refuses the write.
 - Raw bd never creates with `--id` or dotted child ids: parent.N ids stop sync.
@@ -122,7 +122,7 @@ On a shared board (`.beads/board-shared.json` exists):
   CR (`agents board move <item> --to <cr>`; planning decides); items do not
   split inside a CR. Cut a check others wait on (whole typecheck, fresh
   build), or other work that by design commits nothing to this repository, as
-  a task marked no-commit (`create --no-commit` or a graph node's
+  a task marked no-commit (`agents board task` or a graph node's
   `"no_commit": true`). It sits outside any CR, runs against the target, and
   its acceptance is the recorded passing run; a defect it finds becomes a code
   item in a CR.
@@ -135,12 +135,12 @@ On a shared board (`.beads/board-shared.json` exists):
   [--field F]…`, edit the files in place, `agents board field apply <id>…` (one update
   per item; `discard` drops an export); never rewrite a field from memory. A work item's field holds up to 2500 characters (decisions are exempt; a return's finding
   too); a comment you write, 1000: one-line events (a failed attempt is one line). Open decisions (options, paths, trade-offs,
-  planning) are questions (`agents board create --type decision ... --holds`), not prose in a field; a go to continue ("start it now?") is no decision and stays
+  planning) are questions (`agents board ask ... --holds`), not prose in a field; a go to continue ("start it now?") is no decision and stays
   a plain ask. Cite rulings and items by id; history lives in `agents board bd history`.
 - Before creating an item or question, search with
   `agents board related --like <draft>` (or `agents board related <terms>`); extend an open
   item on the same decision, files or migration instead.
-- Create items with one `agents board create --graph <plan.json>` per wave (a single item: `agents board create <title> --parent <cr> --description-file …`). Let Beads
+- Create items with one `agents board create --graph <plan.json>` per wave (one item: `agents board file "<title>" --kind <kind>` in its own new CR, `agents board add <cr> "<title>" --kind <kind>` in an existing one, `agents board task "<title>"` standalone no-commit work, `agents board ask "<title>" --holds <ids>|none` a question; each takes `--description-file …`). Let Beads
   generate every id; confirm creation before creating dependents. A found
   record carries `--found-in <id>`.
 - When an open item becomes redundant or turns out an exact duplicate, move its leftover work into the owning
@@ -168,7 +168,7 @@ On a shared board (`.beads/board-shared.json` exists):
   [Decision packet](#decision-packet).
 - Name the affected items (a whole CR only when all of it waits), when creating a question or
   ruling; create missing items first. Pass the affected ids with
-  `--holds <ids>` (shorthand for blocking links, on `agents board create --type decision` and `agents board ruling
+  `--holds <ids>` (shorthand for blocking links, on `agents board ask` and `agents board ruling
   revise`; a plan's links from its decision node; in a round, the question's
   `holds`, which Record passes) or `--holds none`. Make a question wait on each
   open question its options assume (`agents board wait <id> --on <other>`; `--for` is optional there).

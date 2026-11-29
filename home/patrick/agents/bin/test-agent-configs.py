@@ -2206,24 +2206,24 @@ def test_shared_board(root: Path) -> None:
         plan = {"nodes": [{"key": "a", "title": "A"}, {"key": "b", "title": "B", "parent": "a"}, {"key": "c", "title": "C", "parent_key": "a"},
                           {"key": "d", "title": "D", "parent_id": "fx-p"}, {"key": "e", "title": "E"}],
                 "edges": [{"from_key": "e", "to_key": "a", "type": "parent-child"}]}
-        board.for_person(plan, "ben")
+        board.for_person(plan, "ben", "task")
         by_key = {node["key"]: node for node in plan["nodes"]}
         expect(by_key["a"]["labels"] == ["for:ben", "queue:anna"] and "assignee" not in by_key["a"], "--for labels a top-level node, no holder", by_key["a"])
         expect(all("labels" not in by_key[key] and "assignee" not in by_key[key] for key in "bcde"), "--for leaves child nodes alone", by_key)
         for bad in ({"labels": ["queue:ben"]},):
             try:
-                board.for_person({"nodes": [{"key": "a", "title": "A", **bad}]}, "ben")
+                board.for_person({"nodes": [{"key": "a", "title": "A", **bad}]}, "ben", "task")
                 raise ValueError("--for must refuse a node that sets queue or for: itself")
             except board.BoardError:
                 pass
         try:
-            board.for_person({"nodes": [{"key": "a", "title": "A"}]}, "bad name")
+            board.for_person({"nodes": [{"key": "a", "title": "A"}]}, "bad name", "task")
             raise ValueError("--for must name one valid person")
         except board.BoardError:
             pass
     with patch.object(board, "shared", None):
         try:
-            board.for_person({"nodes": [{"key": "a", "title": "A"}]}, "ben")
+            board.for_person({"nodes": [{"key": "a", "title": "A"}]}, "ben", "task")
             raise ValueError("--for needs a shared board")
         except board.BoardError:
             pass
@@ -3711,7 +3711,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 long = "x" * 2501
                 refusal, _ = guarded(["create", "T", "--description", long])
                 if not refusal or "description is 2501 characters" not in refusal or "over the 2500 limit" not in refusal \
-                        or board.FIELD_RULE not in refusal or "agents board create --type decision" not in refusal or "linked doc" not in refusal or "old text" in refusal:
+                        or board.FIELD_RULE not in refusal or "agents board ask" not in refusal or "linked doc" not in refusal or "old text" in refusal:
                     raise ValueError(f"board create took a 2501-character description: {refusal}")
                 for argv in (["create", "T", f"--design={long}"], ["create", "T", "--acceptance", long]):
                     if not guarded(argv)[0]:
@@ -4916,7 +4916,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     with patch.object(board.subprocess, "run", fake_bd), patch.object(board, "has_board", lambda: True), patch.object(board, "ensure_server", lambda *a: None), \
                             patch.dict(os.environ, {"BEADS_ACTOR": "lead0001", "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), \
                             contextlib.redirect_stdout(out_bd), contextlib.redirect_stderr(err_bd):
-                        code_bd = board.main(["create", "--type", "decision", "--title", "t", "--description-file", str(description_file), *extra])
+                        code_bd = board.main(["ask", "t", "--description-file", str(description_file), *extra])
                     return code_bd, out_bd.getvalue(), err_bd.getvalue(), fake_bd
                 code, output, errors, fake = bd_create("--holds", ready)
                 created_bd = [a for a, _ in fake.calls if a[0] == "create"]
@@ -5030,13 +5030,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                     with patch.object(board.subprocess, "run", fake_bd), patch.object(board, "has_board", lambda: True), patch.object(board, "ensure_server", lambda *a: None), \
                             patch.dict(os.environ, {"BEADS_ACTOR": "lead0001", "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), \
                             contextlib.redirect_stdout(out_bd), contextlib.redirect_stderr(err_bd):
-                        code_bd = board.main(["create", "T", "--description-file", str(description_file), *argv, *([] if "--parent" in argv or {"decision", "change-request"} & set(argv) else ["--no-commit"])])
+                        code_bd = board.main(["task", "T", "--description-file", str(description_file), *argv])
                     return code_bd, out_bd.getvalue(), err_bd.getvalue(), fake_bd
                 def without_request():
                     return Creating([{**row, "dependencies": [d for d in row.get("dependencies") or [] if d["type"] != "parent-child"]}
                                      if row["id"] == ready else row for row in mine_rows])
 
-                code, _, errors, fake = bd_make("-t", "task", "--deps", f"waits-on:{ready}")  # blocks.for (G24): --deps names no for
+                code, _, errors, fake = bd_make("--deps", f"waits-on:{ready}")  # blocks.for (G24): --deps names no for
                 if code != 2 or "without saying for what" not in errors or fake.writes():
                     raise ValueError(f"create --deps on work makes a wait with no for: refused, naming the forms that give one: {code} {errors} {fake.writes()}")
 
@@ -5133,7 +5133,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     if code != 2 or word not in errors or any(a[0] == "create" for a, _ in fake.calls):
                         raise ValueError(f"a plan link that breaks a link rule is refused before anything is created ({word}): {code} {errors} {fake.calls}")
                 for kind, word in (("supersedes", "belong to rulings"), ("tracks", "not a link the board writes")):
-                    code, _, errors, fake = bd_make("-t", "task", "--deps", f"{kind}:{ready}")
+                    code, _, errors, fake = bd_make("--deps", f"{kind}:{ready}")
                     if code != 2 or word not in errors or any(a[0] == "create" for a, _ in fake.calls):
                         raise ValueError(f"board create --deps {kind}: is a ruling link: {code} {errors} {fake.calls}")
                 for refused in (question, ready):
@@ -5351,6 +5351,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                         pass
                 if board.FIELD_RULE not in " ".join(create_help.getvalue().split()):
                     raise ValueError(f"board create --help must print the field rule:\n{create_help.getvalue()}")
+                for verb in board.FILING_VERBS:
+                    with contextlib.redirect_stdout(io.StringIO()) as filing_help:
+                        try:
+                            board.main([verb, "--help"])
+                        except SystemExit:
+                            pass
+                    if board.FIELD_RULE not in " ".join(filing_help.getvalue().split()) or f"example: {board.VERBS[verb].example}" not in filing_help.getvalue():
+                        raise ValueError(f"board {verb} --help must print the field rule and its example:\n{filing_help.getvalue()}")
                 if not sub_help.getvalue().rstrip().endswith(f"example: {board.VERBS['wait'].example}"):
                     raise ValueError(f"board wait --help must end with its example:\n{sub_help.getvalue()}")
 
@@ -7336,13 +7344,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, _, errors = invoke(["gate", "resolve", "t-gate", "--reason", "shipped"], fake)
                         if not code or fake.writes()[-1] != ["update", "t-gate", "--assignee", "other0001", "--if-assignee", terminal, "--if-status", "open", "--unset-metadata", "outcome", "--json"]:
                             raise ValueError(f"a close bd refuses must put the previous holder and the outcome back: {code} {errors} {fake.writes()}")
-                        # Gates are human only: no create of a gate type, no resolve of a gate that is not a human one.
-                        with tempfile.NamedTemporaryFile("w", suffix=".md") as described:
-                            described.write("a step only a person takes")
-                            described.flush()
-                            code, _, errors, writes = verb(["create", "a gate", "-t", "gate", "--description-file", described.name], world)
-                        if code != 2 or "agents board gate create" not in errors or writes:
-                            raise ValueError(f"board create -t gate must point to the human gate verb: {code} {errors!r} {writes}")
+                        # Gates are human only (a plan node of type gate is refused: the rules test's issue_type.types case): no resolve of a gate that is not a human one.
                         code, _, errors, writes = verb(["gate", "resolve", "t-timer"], [{**plain("t-timer"), "issue_type": "gate", "await_type": "timer"}])
                         if code != 2 or "not a human gate" not in errors or writes:
                             raise ValueError(f"board gate resolve must refuse a gate that is not human: {code} {errors!r} {writes}")
@@ -9259,7 +9261,8 @@ if args[:2] == ["create", "--graph"]:
 with open({str(log)!r}, "a") as handle:
     handle.write(json.dumps({{"args": args, "stdin": stdin, "plan": plan}}) + "\\n")
 items = [{{"id": "fx-" + name, "title": name, "status": "open", "issue_type": "task", "priority": 2, "labels": ["topic:t", "queue:ann"]}}
-         for name in ("a", "b", "p", "x", "y")] + [{{"id": "fx-cr", "title": "cr", "status": "open", "issue_type": "change-request", "priority": 2}}] \\
+         for name in ("a", "b", "p", "x", "y")] + [{{"id": "fx-cr", "title": "cr", "status": "open", "issue_type": "change-request", "priority": 2}},
+           {{"id": "fx-done", "title": "landed", "status": "closed", "issue_type": "change-request", "priority": 2}}] \\
         + [{{"id": "fx-" + name, "title": name, "status": "open", "issue_type": "decision", "priority": 2}} for name in ("d", "e")]
 if args[:2] == ["config", "get"]:
     print(json.dumps({{"value": os.environ.get("FAKE_LOOK", "before") if args[-1].endswith("look") else "code"}}))
@@ -9293,10 +9296,8 @@ else:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE_CODE_SESSION")) and k != "BEADS_ACTOR"}
         env.update(PATH=f"{fake_bin}:{env['PATH']}", CLAUDE_CODE_SESSION_ID="c-9999aaaa")
 
-        def run_fake(*args, stdin="", described=True, filed=True):
-            if filed and args[:1] == ("create",) and not {"--graph", "--parent", "--no-commit", "-h", "--help", "decision", "change-request"} & set(args):
-                args = (*args, "--no-commit")  # work files in a change request or commits nothing; the tests that are not about that file the second
-            if described and args[:1] == ("create",) and not {"--description-file", "--body-file", "--graph", "-h", "--help"} & set(args):
+        def run_fake(*args, stdin="", described=True):
+            if described and args[:1] in (("file",), ("add",), ("task",), ("ask",)) and not {"--description-file", "-h", "--help"} & set(args):
                 args = (*args, "--description-file", str(Path(repo, "desc.md")))  # a node needs a description; the tests that are not about it give one
             log.unlink(missing_ok=True)
             result = subprocess.run([sys.executable, str(root / "bin" / "board"), *args], cwd=repo, text=True, input=stdin,
@@ -9309,8 +9310,8 @@ else:
         files = {name: Path(repo, name) for name in ("desc.md", "design.md", "accept.md", "long.md", "plan.json", "dec.json", "bad.json", "look.json")}
         for name, text in (("desc.md", "What and where.\n"), ("design.md", "The design.\n"), ("accept.md", "Done when it works.\n"), ("long.md", "x" * (board.FIELD_LIMIT + 1))):
             files[name].write_text(text, encoding="utf-8")
-        # the flags describe one node of a graph plan; --deps waits-on: (or a bare id) makes the new item wait on that one
-        result, calls = run_fake("create", "Login fails", "-t", "decision", "-p", "1", "--label", "topic:a,topic:b", "-l", "topic:c", "--description-file", str(files["desc.md"]),
+        # ask: the flags describe one decision node; --deps waits-on: (or a bare id) makes the new item wait on that one
+        result, calls = run_fake("ask", "Login fails", "-p", "1", "--label", "topic:a,topic:b", "-l", "topic:c", "--description-file", str(files["desc.md"]),
                                  "--design-file", str(files["design.md"]), "--acceptance-file", str(files["accept.md"]), "--deps", "relates-to:fx-x",
                                  "--deps", "waits-on:fx-d,waits-on:fx-e", "--holds", "none")
         made = writes_of(calls, "create")
@@ -9321,77 +9322,82 @@ else:
                 "deps": [{"target": "fx-x", "type": "relates-to"}, {"target": "fx-d", "type": "blocks"}, {"target": "fx-e", "type": "blocks"}]}
         if result.returncode != 0 or len(made) != 1 or made[0]["args"][:2] != ["create", "--graph"] or "--json" not in made[0]["args"] or node != want \
                 or plan.get("edges") or result.stdout != "fx-item-new\nfx-item-new waits on fx-d\nfx-item-new waits on fx-e\n":
-            raise ValueError(f"board create must build one graph node from the flags and print its id: {result.returncode} {result.stdout!r} {result.stderr!r} {plan}")
-        # item settings are typed: stored as the board's metadata, refused on an item they do not fit
-        for args, metadata in ((("T", "--no-commit"), {"no_commit": True}), (("T", "-t", "change-request", "--look", "after", "--view", "result"),
-                                                                            {"look": "after", "view": "result"})):
-            result, calls = run_fake("create", *args)
-            if result.returncode != 0 or writes_of(calls, "create")[0]["plan"]["nodes"][0].get("metadata") != metadata:
-                raise ValueError(f"board create {args} must store {metadata}: {result.returncode} {result.stderr!r} {calls}")
-        result, calls = run_fake("create", "T", "-t", "change-request", "--checkpoint", "user")
-        if result.returncode != 2 or "unrecognized arguments" not in result.stderr or writes_of(calls, "create"):
-            raise ValueError(f"board create --checkpoint must be an unknown option: {result.returncode} {result.stderr!r} {calls}")
-        # a node without a description (none, empty, blank) is refused before bd is called, flags and plans alike
-        for args in (("T",), ("T", "-t", "decision", "--holds", "none")):
-            result, calls = run_fake("create", *args, described=False)
+            raise ValueError(f"board ask must build one decision node from the flags and print its id: {result.returncode} {result.stdout!r} {result.stderr!r} {plan}")
+        # file: one plan makes the change request and its item, the kind a label of the item, the other labels and the look on the request
+        result, calls = run_fake("file", "Login fails", "--kind", "bug", "-l", "topic:a", "--look", "after", "--view", "result", "-p", "1")
+        made = writes_of(calls, "create")
+        nodes = made[0]["plan"]["nodes"] if made else []
+        want = [{"key": "change-request", "title": "Login fails", "type": "change-request", "description": "What and where.\n", "priority": 1, "labels": ["topic:a"],
+                 "metadata": {"look": "after", "view": "result"}},
+                {"key": "item", "title": "Login fails", "type": "task", "description": "What and where.\n", "priority": 1, "labels": ["topic:a", "kind:bug"],
+                 "parent": "change-request"}]
+        if result.returncode != 0 or len(made) != 1 or nodes != want or result.stdout != "change-request fx-change-request-new\nitem fx-item-new\n":
+            raise ValueError(f"board file must make the change request and its item with the kind label in one plan: {result.returncode} {result.stdout!r} {result.stderr!r} {nodes}")
+        # task: standalone work that commits nothing
+        result, calls = run_fake("task", "T")
+        if result.returncode != 0 or writes_of(calls, "create")[0]["plan"]["nodes"][0].get("metadata") != {"no_commit": True} or "parent" in writes_of(calls, "create")[0]["plan"]["nodes"][0]:
+            raise ValueError(f"board task must make a standalone task that commits nothing: {result.returncode} {result.stderr!r} {calls}")
+        # add: an item in an open change request (this session registers no role: not the holder, a planner or deciding, nixes-0an9j), never a closed one
+        result, calls = run_fake("add", "fx-cr", "T", "--kind", "bug")
+        if result.returncode == 0 or "agents board task" not in result.stderr or "create --graph" not in result.stderr or writes_of(calls, "create"):
+            raise ValueError(f"board add to a change request the session may not file into must be refused, naming the routes that work: {result.returncode} {result.stderr!r} {calls}")
+        result, calls = run_fake("add", "fx-done", "T", "--kind", "bug")
+        if result.returncode == 0 or "not an open change request" not in result.stderr or writes_of(calls, "create"):
+            raise ValueError(f"board add to a closed change request must be refused: {result.returncode} {result.stderr!r} {calls}")
+        # a title and a description: a node without one (none, empty, blank) is refused before bd is called, flags and plans alike
+        for args in (("task", "T"), ("ask", "T", "--holds", "none"), ("file", "T", "--kind", "bug")):
+            result, calls = run_fake(*args, described=False)
             if result.returncode != 2 or "needs a description" not in result.stderr or writes_of(calls, "create"):
-                raise ValueError(f"board create {args} without a description must be refused: {result.returncode} {result.stderr!r} {calls}")
-        # work outside a change request is refused at the write, flags and plan nodes alike: --parent, or --no-commit for work that commits nothing here
+                raise ValueError(f"board {args} without a description must be refused: {result.returncode} {result.stderr!r} {calls}")
+        # work outside a change request is refused at the write, plan nodes alike; a work task's parent is a change request
         files["bad.json"].write_text(json.dumps({"nodes": [{"key": "a", "title": "A", "description": "d"}]}), encoding="utf-8")
-        for args in (("T",), ("--graph", str(files["bad.json"]))):
-            result, calls = run_fake("create", *args, filed=False)
-            if result.returncode != 2 or "outside a change request" not in result.stderr or writes_of(calls, "create"):
-                raise ValueError(f"board create {args} of loose work must be refused before bd is called: {result.returncode} {result.stderr!r} {calls}")
-        # a work task's parent is a change request: a task or milestone parent leaves it loose, and a no-commit task has no parent
+        result, calls = run_fake("create", "--graph", str(files["bad.json"]))
+        if result.returncode != 2 or "outside a change request" not in result.stderr or writes_of(calls, "create"):
+            raise ValueError(f"board create of loose work must be refused before bd is called: {result.returncode} {result.stderr!r} {calls}")
         files["bad.json"].write_text(json.dumps({"nodes": [{"key": "a", "title": "A", "description": "d", "parent_id": "fx-p"}]}), encoding="utf-8")
-        for args in (("T", "--parent", "fx-p"), ("T", "--parent", "fx-cr", "--no-commit"), ("--graph", str(files["bad.json"]))):
-            result, calls = run_fake("create", *args)
+        for args in (("add", "fx-p", "T", "--kind", "bug"), ("create", "--graph", str(files["bad.json"]))):
+            result, calls = run_fake(*args)
             if result.returncode != 2 or "change request" not in result.stderr or writes_of(calls, "create"):
-                raise ValueError(f"board create {args} must be refused for its parent: {result.returncode} {result.stderr!r} {calls}")
-        result, calls = run_fake("create", "T", "--parent", "fx-cr")  # this session registers no role: not the holder, a planner or deciding (nixes-0an9j)
-        if result.returncode == 0 or "--no-commit" not in result.stderr or "create --graph" not in result.stderr or writes_of(calls, "create"):
-            raise ValueError(f"board create --parent <change request> by a session that may not file there must be refused: {result.returncode} {result.stderr!r} {calls}")
-        result, calls = run_fake("create", "T", "--no-commit")
-        if result.returncode != 0 or not writes_of(calls, "create"):
-            raise ValueError(f"board create --no-commit files work that commits nothing, outside a change request: {result.returncode} {result.stderr!r} {calls}")
+                raise ValueError(f"board {args} must be refused for its parent: {result.returncode} {result.stderr!r} {calls}")
         files["bad.json"].write_text(json.dumps({"nodes": [{"key": "a", "title": "A", "description": "  "}]}), encoding="utf-8")
         result, calls = run_fake("create", "--graph", str(files["bad.json"]))
         if result.returncode != 2 or "needs a description" not in result.stderr or writes_of(calls, "create"):
             raise ValueError(f"a plan node with a blank description must be refused: {result.returncode} {result.stderr!r} {calls}")
-        # a bare dependency or waits-on: makes the new item wait on the other; parent-child is --parent
-        result, calls = run_fake("create", "T", "--deps", "fx-d", "--deps", "waits-on:fx-e")
+        # a bare dependency or waits-on: makes the new item wait on the other; a parent is add's
+        result, calls = run_fake("task", "T", "--deps", "fx-d", "--deps", "waits-on:fx-e")
         if not writes_of(calls, "create") or writes_of(calls, "create")[0]["plan"]["nodes"][0].get("deps") != [{"target": "fx-d", "type": "blocks"}, {"target": "fx-e", "type": "blocks"}]:
             raise ValueError(f"a bare --deps id and waits-on: make the new item wait: {result.stderr!r} {calls}")
-        result, calls = run_fake("create", "T", "--deps", "fx-x")  # blocks.for: a wait on work says for what, and --deps cannot
+        result, calls = run_fake("task", "T", "--deps", "fx-x")  # blocks.for: a wait on work says for what, and --deps cannot
         if result.returncode != 2 or "without saying for what" not in result.stderr or writes_of(calls, "create"):
-            raise ValueError(f"create --deps on a work item must be refused: {result.returncode} {result.stderr!r}")
-        result, calls = run_fake("create", "T", "--found-in", "fx-p")  # found-in is a field on the found item, no link
+            raise ValueError(f"task --deps on a work item must be refused: {result.returncode} {result.stderr!r}")
+        result, calls = run_fake("task", "T", "--found-in", "fx-p")  # found-in is a field on the found item, no link
         node = (writes_of(calls, "create")[0]["plan"]["nodes"] or [{}])[0] if writes_of(calls, "create") else {}
         if result.returncode != 0 or node.get("metadata") != {"found_in": "fx-p", "no_commit": True} or node.get("deps"):
-            raise ValueError(f"board create --found-in sets the found_in field and no link: {result.returncode} {result.stderr!r} {calls}")
-        result, calls = run_fake("create", "T", "--deps", "parent-child:fx-p")
-        if result.returncode != 2 or "--parent" not in result.stderr or writes_of(calls, "create"):
-            raise ValueError(f"--deps parent-child: must name --parent: {result.returncode} {result.stderr!r}")
+            raise ValueError(f"board task --found-in sets the found_in field and no link: {result.returncode} {result.stderr!r} {calls}")
+        result, calls = run_fake("task", "T", "--deps", "parent-child:fx-p")
+        if result.returncode != 2 or "agents board add" not in result.stderr or writes_of(calls, "create"):
+            raise ValueError(f"--deps parent-child: must name add: {result.returncode} {result.stderr!r}")
         # a whole plan: its ids print as `key id`; node flags beside it are refused; an unreadable or empty plan too
         files["plan.json"].write_text(json.dumps({"nodes": [{"key": "a", "title": "A", "description": "d", "type": "change-request"}, {"key": "b", "title": "B", "description": "d", "type": "task", "parent": "a"}]}), encoding="utf-8")
         result, calls = run_fake("create", "--graph", str(files["plan.json"]))
         if result.returncode != 0 or result.stdout != "a fx-a-new\nb fx-b-new\n" or writes_of(calls, "create")[0]["plan"]["nodes"][1]["parent"] != "a":
             raise ValueError(f"board create --graph must create the plan and print key and id: {result.returncode} {result.stdout!r} {result.stderr!r}")
-        for args, needle in ((("--graph", str(files["plan.json"]), "--title", "x"), "whole plan"), (("--graph", str(files["plan.json"]), "-t", "bug"), "whole plan"),
-                             (("--graph", "/nonexistent/plan.json"), "cannot read the plan"), ((), "name the item once"),
-                             (("T", "--title", "U"), "name the item once"), (("T", "-t", "question"), "--type decision"),
-                             (("T", "-t", "feature"), "is not a board type"), (("T", "-t", "bug"), "labelled kind:<kind>"), (("T", "-t", "spike"), "is not a board type"),
-                             (("T", "-t", "design"), "is not a board type"), (("T", "-l", "kind:nonsense"), "a kind is one of"), (("T", "--metadata", "k=v"), "unrecognized arguments"),
-                             (("T", "-t", "decision", "--no-commit"), "marks a task"), (("T", "--look", "after"), "change request setting"),
-                             (("T", "--assignee", "user"), "unrecognized arguments"),
-                             (("T", "--description-file", "/nonexistent/d.md"), "cannot read"), (("T", "--parent", "fx-nope"), "unknown parent"),
-                             (("T", "--for", "ben"), "not shared"),
-                             (("T", "--for", "ben", "--parent", "fx-p"), "drop --parent"), (("T", "--holds", "fx-a"), "goes with --type decision"),
-                             (("T", "--description-file", str(files["long.md"])), f"description is {board.FIELD_LIMIT + 1} characters"),
-                             (("T", "--priority", "9"), "invalid priority")):
-            result, calls = run_fake("create", *args)
+        for args, needle in ((("create", "--graph", str(files["plan.json"]), "--title", "x"), "unrecognized arguments"), (("create", "T"), "--graph"),
+                             (("create", "--graph", "/nonexistent/plan.json"), "cannot read the plan"), (("task",), "TITLE"), (("file", "T"), "--kind"),
+                             (("task", "T", "--title", "U"), "unrecognized arguments"), (("task", "T", "-t", "decision"), "unrecognized arguments"),
+                             (("task", "T", "-l", "kind:nonsense"), "a kind is one of"), (("file", "T", "--kind", "nonsense"), "invalid choice"),
+                             (("task", "T", "--metadata", "k=v"), "unrecognized arguments"), (("task", "T", "--look", "after"), "unrecognized arguments"),
+                             (("file", "T", "--kind", "bug", "--look", "before"), "project default"), (("task", "T", "--assignee", "user"), "unrecognized arguments"),
+                             (("task", "T", "--description-file", "/nonexistent/d.md"), "cannot read"), (("add", "fx-nope", "T", "--kind", "bug"), "unknown parent"),
+                             (("task", "T", "--for", "ben"), "not shared"), (("add", "fx-p", "T", "--kind", "bug", "--for", "ben"), "unrecognized arguments"),
+                             (("task", "T", "--holds", "fx-a"), "unrecognized arguments"), (("task", "T", "--parent", "fx-cr"), "unrecognized arguments"),
+                             (("task", "T", "--no-commit"), "unrecognized arguments"),
+                             (("ask", "T", "--holds", "none", "--description-file", str(files["long.md"]), "--no-commit"), "unrecognized arguments"),
+                             (("task", "T", "--description-file", str(files["long.md"])), f"description is {board.FIELD_LIMIT + 1} characters"),
+                             (("task", "T", "--priority", "9"), "invalid priority")):
+            result, calls = run_fake(*args)
             if result.returncode == 0 or needle not in result.stderr or writes_of(calls, "create"):
-                raise ValueError(f"board create {args} must be refused ({needle}) before bd creates anything: {result.returncode} {result.stderr!r} {calls}")
+                raise ValueError(f"board {args} must be refused ({needle}) before bd creates anything: {result.returncode} {result.stderr!r} {calls}")
         files["bad.json"].write_text(json.dumps({"nodes": [{"key": "a", "title": "A", "description": "d", "type": "task"}, {"key": "b", "title": "B", "description": "d", "type": "feature"}]}), encoding="utf-8")
         files["look.json"].write_text(json.dumps({"nodes": [{"key": "a", "title": "A", "description": "d", "type": "change-request", "look": "before"}]}), encoding="utf-8")
         files["dec.json"].write_text(json.dumps({"nodes": [{"key": "d", "title": "D", "description": "d", "type": "decision"}]}), encoding="utf-8")
@@ -9431,16 +9437,16 @@ else:
         finally:
             del env["FAKE_LOOK"]
         # a decision names what it holds up; a long description is a decision's record, not a work item's
-        result, calls = run_fake("create", "Q?", "-t", "decision", "--description-file", str(files["long.md"]), "--holds", "none")
+        result, calls = run_fake("ask", "Q?", "--description-file", str(files["long.md"]), "--holds", "none")
         if result.returncode != 0 or not writes_of(calls, "create") or writes_of(calls, "export"):
-            raise ValueError(f"board create --type decision --holds none: {result.returncode} {result.stderr!r} {calls}")
-        result, calls = run_fake("create", "Q?", "-t", "decision", "--holds", "fx-a", "--holds", "fx-b,fx-nope")
+            raise ValueError(f"board ask --holds none: {result.returncode} {result.stderr!r} {calls}")
+        result, calls = run_fake("ask", "Q?", "--holds", "fx-a", "--holds", "fx-b,fx-nope")
         if result.returncode == 0 or "unknown or closed: fx-nope" not in result.stderr or writes_of(calls, "create"):
-            raise ValueError(f"board create --holds must check the held items before creating, repeatable and comma-accepting: {result.returncode} {result.stderr!r}")
-        result, calls = run_fake("create", "Q?", "-t", "decision", "--holds", "fx-a", "--holds", "fx-b")
+            raise ValueError(f"board ask --holds must check the held items before creating, repeatable and comma-accepting: {result.returncode} {result.stderr!r}")
+        result, calls = run_fake("ask", "Q?", "--holds", "fx-a", "--holds", "fx-b")
         blocked = [call["args"] for call in calls if call["args"][:2] == ["update", "fx-a"] or call["args"][:3] == ["comments", "add", "fx-a"]]
         if not writes_of(calls, "create") or not blocked:
-            raise ValueError(f"board create --holds <ids> must block the held items on the new question: {result.returncode} {result.stderr!r} {calls}")
+            raise ValueError(f"board ask --holds <ids> must block the held items on the new question: {result.returncode} {result.stderr!r} {calls}")
         # close: a reason of at least 20 characters, never a change request
         for args, needle in ((("fx-a", "--reason", "too short"), "wants at least 20"), (("fx-cr", "--reason", "closing a change request by hand"), "agents board cr land")):
             result, calls = run_fake("close", *args)
@@ -9453,7 +9459,8 @@ else:
             raise ValueError(f"board close must close the items with the reason: {result.returncode} {result.stdout!r} {result.stderr!r} {calls}")
         # help <verb>: that verb's help with its example; a group verb by its two words; an unknown verb is an error
         for words, usage in ((("show",), "usage: agents board show"), (("cr", "land"), "usage: agents board cr land"), (("field", "apply"), "usage: agents board field apply"),
-                             (("create",), "usage: agents board create")):
+                             (("create",), "usage: agents board create"), (("file",), "usage: agents board file"), (("add",), "usage: agents board add"),
+                             (("task",), "usage: agents board task"), (("ask",), "usage: agents board ask")):
             result, _ = run_fake("help", *words)
             example = board.VERBS[" ".join(words)].example
             if result.returncode != 0 or usage not in result.stdout or not result.stdout.rstrip().endswith(f"example: {example}") or "usage: agents board [-h]" in result.stdout:
@@ -9511,7 +9518,7 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
             if result.returncode != 7 or not seen.endswith(" ".join(args) + "\n"):
                 raise ValueError(f"board bd {args} must pass: {result.returncode} {seen!r}")
         # bd refuses a write read-only; board adds the board command that does it (where one exists) and the raw rule, after bd's own error.
-        for args, verb in ((("create", "x"), "board create"), (("update", "x", "--title", "t"), "board update"), (("update", "x", "--notes", "n"), "board field"),
+        for args, verb in ((("create", "x"), "board file"), (("update", "x", "--title", "t"), "board update"), (("update", "x", "--notes", "n"), "board field"),
                            (("close", "x"), "board close"), (("comments", "add", "x", "y"), "board comment"), (("reopen", "x"), "board reopen"),
                            (("defer", "x"), "board defer"), (("dep", "add", "a", "b"), "board wait"), (("gate", "create"), "board gate"),
                            (("label", "add", "x", "y"), "board update --label"),
@@ -17345,7 +17352,10 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     desc.write_text("d\n", encoding="utf-8")
     long_file = Path(tempfile.mkdtemp(dir=tmp_path)) / "long.md"
     long_file.write_text(long_text, encoding="utf-8")
-    CREATE = ["create", "T", "--description-file", str(desc)]
+    FILE = ["file", "T", "--kind", "bug", "--description-file", str(desc)]
+    TASK = ["task", "T", "--description-file", str(desc)]
+    ASK = ["ask", "T", "--description-file", str(desc)]
+    ADD = lambda cr, *more: ["add", cr, "T", "--kind", "bug", "--description-file", str(desc), *more]
     stub = types.SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: None)
     graph_has = lambda test: lambda writes, fake: any(test(plan) for plan in fake.graphs.values())
     batch_has = lambda text: lambda writes, fake: any(args[:1] == ["batch"] and text in (stdin or "") for args, stdin in fake.calls)
@@ -17382,30 +17392,29 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
 
     agent, planner, solo, lead, roleless = "aaaa1111", "plan0001", "solo0001", "lead0001", "cccc3333"
     add("parent-child.kind-fit", {
-        ("create", "parent"): refused([*CREATE, "-t", "decision", "--holds", "none", "--parent", "r-cr"], "has no parent", actor=None),
         ("create", "graph"): refused(["create", "--graph", plan_file([node("d", "decision", parent_id="r-cr")]), "--holds", "none"], "has no parent", actor=None),
         ("return", "finding"): None, ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", str(body), "--unratified"],
                                                                            graph_has(lambda plan: all("parent_id" not in n for n in plan["nodes"])), actor=lead),
         **{("move", "any", kind): refused(["move", subject, "--to", target], "no parent" if kind not in ("task", "no-commit") else "not an open change request", actor=None)
            for kind, subject, target in (("task", "r-cr-item", "r-ms"), ("no-commit", "r-t", "r-ms"), ("decision", "r-q", "r-cr"), ("gate", "r-gate", "r-cr"), ("milestone", "r-ms", "r-ms"))},
     })
-    add("parent-child.work-needs-cr", {("create", "parent"): refused([*CREATE, "--parent", "r-t"], "outside a change request", actor=None),
+    add("parent-child.work-needs-cr", {("add", "parent"): refused(ADD("r-t"), "outside a change request", actor=None),
                                        ("create", "graph"): refused(["create", "--graph", plan_file([node()])], "outside a change request", actor=None),
                                        ("return", "finding"): None})
-    add("parent-child.open-parent", {("create", "parent"): refused([*CREATE, "--parent", "r-crx"], "not an open change request", actor=None),
+    add("parent-child.open-parent", {("add", "parent"): refused(ADD("r-crx"), "not an open change request", actor=None),
                                      ("create", "graph"): refused(["create", "--graph", plan_file([node(parent_id="r-crx")])], "not an open change request", actor=None),
                                      ("return", "finding"): None,
                                      **{("move", "any", kind): refused(["move", subject, "--to", target], "closed", actor=None)  # move reads closed records (nixes-46i8c)
                                         for kind, subject, target in (("task", "r-cr-item", "r-crx"), ("no-commit", "r-t", "r-crx"), ("cr", "r-cr", "r-msx"))}})
-    add("parent-child.item-create", {("create", "parent"): refused([*CREATE, "--parent", "r-held"], "filing into", actor=agent),
+    add("parent-child.item-create", {("add", "parent"): refused(ADD("r-held"), "filing into", actor=agent),
                                      ("create", "graph"): every(refused(["create", "--graph", plan_file([node(parent_id="r-held")])], "filing into", actor=agent),
                                                                refused(["create", "--graph", plan_file([node()], [{"from_key": "n", "to_id": "r-held", "type": "parent-child"}])], "filing into", actor=agent)),
                                      ("return", "finding"): None,
                                      ("move", "any", "task"): refused(["move", "r-cr-item", "--to", "r-held"], "filing into", issues=W(r_cr={"assignee": agent, "metadata": {"hold": "work"}}), actor=agent),
                                      ("move", "any", "no-commit"): refused(["move", "r-t", "--to", "r-held"], "filing into", actor=agent)})
     add("parent-child.refusal-text", {  # the text of item-create's refusal
-        ("create", "parent"): refused([*CREATE, "--parent", "r-held"], "create --graph", actor=roleless, cell="parent-child.item-create"),
-        ("create", "graph"): refused(["create", "--graph", plan_file([node(parent_id="r-held")])], "--no-commit", actor=roleless, cell="parent-child.item-create")})
+        ("add", "parent"): refused(ADD("r-held"), "create --graph", actor=roleless, cell="parent-child.item-create"),
+        ("create", "graph"): refused(["create", "--graph", plan_file([node(parent_id="r-held")])], "agents board task", actor=roleless, cell="parent-child.item-create")})
     add("parent-child.one-parent", {("create", "graph"): refused(["create", "--graph", plan_file([node(parent_id="r-cr"), node("c", "change-request")],
                                                                                                    [{"from_key": "n", "to_key": "c", "type": "parent-child"}])], "one parent", actor=None)})
     add("parent-child.only-move", {("create", "graph"): refused(["create", "--graph", plan_file([node("c", "change-request")], [{"from_id": "r-t", "to_key": "c", "type": "parent-child"}])], "agents board move", actor=None),
@@ -17452,8 +17461,8 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         return str(path)
     add("blocks.target", {
         **{("move", "any", kind): refused(["move", "r-t2", "--to", "r-crd"], "deferred", issues=W(("r-t", "r-t2", "blocks")), actor=None) for kind in ("no-commit", "task")},
-        ("create", "deps-id"): refused([*CREATE, "--no-commit", "--deps", "r-tdef"], "deferred", actor=None),
-        ("create", "holds"): wrote([*CREATE, "-t", "decision", "--holds", "r-t"], graph_has(lambda plan: True), actor=None),
+        ("task", "deps-id"): refused([*TASK, "--deps", "r-tdef"], "deferred", actor=None),
+        ("ask", "holds"): wrote([*ASK, "--holds", "r-t"], graph_has(lambda plan: True), actor=None),
         ("create", "graph"): every(refused(["create", "--graph", plan_file([node(no_commit=True, waits_on=[{"on": "r-tdef", "for": "x"}])])], "deferred", actor=None),
                                    refused(["create", "--graph", plan_file([node("c", parent_id="r-crd"), node("s", no_commit=True, waits_on=[{"on": "c", "for": "x"}])])],
                                            "r-crd is deferred", actor=None)),  # nixes-dl0ru F3: a new item of a deferred CR, as an existing one
@@ -17474,12 +17483,11 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         ("undefer", "any", "decision"): refused(["undefer", "r-qd"], "r-tdef", issues=W(("r-qd", "r-tdef", "blocks")), actor=None),
         ("gate create", "any"): None,
     })
-    add("blocks.external", {("create", "deps-id"): refused([*CREATE, "--no-commit", "--deps", "waits-on:external:proj:cap"], "external", actor=None),
+    add("blocks.external", {("task", "deps-id"): refused([*TASK, "--deps", "waits-on:external:proj:cap"], "external", actor=None),
                             ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, waits_on=[{"on": "external:proj:cap", "for": "x"}])])], "external", actor=None),
                             **{("wait", form): refused(["wait", waiter, "--on", "external:proj:cap", "--for", "x"], "external", actor=solo)
                                for form, waiter in (("same-cr", "r-cr-item"), ("other-cr", "r-cr-item"), ("cr", "r-cr"))}})
-    add("blocks.waiter", {("create", "deps-id"): refused([*CREATE, "-t", "milestone", "--deps", "r-q"], "milestone", actor=None),
-                          ("create", "holds"): refused([*CREATE, "-t", "decision", "--holds", "r-ms"], "milestone", actor=None),
+    add("blocks.waiter", {("ask", "holds"): refused([*ASK, "--holds", "r-ms"], "milestone", actor=None),
                           ("create", "graph"): every(refused(["create", "--graph", plan_file([node("m", "milestone", waits_on=[{"on": "r-q", "for": "x"}])])], "milestone", actor=None),
                                                     refused(["create", "--graph", plan_file([node("m", "milestone", waits_on=[{"on": "t", "for": "x"}]), node("t", no_commit=True)])], "milestone", actor=None)),
                           ("wait", "same-cr"): every(refused(["wait", "r-rule", "--on", "r-t", "--for", "x"], "planning", actor=solo),
@@ -17500,8 +17508,8 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         """A plan of two new CRs A and B with two items each: a1 waits on targets[0], b2 on targets[1]."""
         return [node("A", "change-request"), node("B", "change-request"), node("a1", parent_key="A", waits_on=[{"on": targets[0], "for": "x"}]),
                 node("a2", parent_key="A"), node("b1", parent_key="B"), node("b2", parent_key="B", waits_on=[{"on": targets[1], "for": "x"}])]
-    add("blocks.cycle", {("create", "deps-id"): refused([*CREATE, "--parent", "r-cr", "--deps", "r-item"], "cycle", issues=cycle_world, actor=None),
-                         ("create", "holds"): refused([*CREATE, "-t", "decision", "--deps", "r-q", "--holds", "r-q"], "cycle", actor=None),
+    add("blocks.cycle", {("add", "deps-id"): refused(ADD("r-cr", "--deps", "r-item"), "cycle", issues=cycle_world, actor=None),
+                         ("ask", "holds"): refused([*ASK, "--deps", "r-q", "--holds", "r-q"], "cycle", actor=None),
                          ("create", "graph"): every(refused(["create", "--graph", plan_file([node(parent_id="r-cr", waits_on=[{"on": "r-item", "for": "x"}])])], "cycle", issues=cycle_world, actor=None),
                                                     # nixes-dl0ru F2: two new CRs whose new items wait across them; the same plan without the loop is written
                                                     refused(["create", "--graph", plan_file(crossing(("b1", "a2")))], "cycle", actor=None),
@@ -17515,7 +17523,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                                             issues=revises(("r-dec", "r-rule"), edges=(("r-dec", "r-rule2", "blocks"), ("r-rule2", "r-t", "blocks"), ("r-t", "r-rule", "relates-to")))),
                          ("ruling supersede", "any"): refused(SUPERSEDE, "cycle", writes=by_design, actor=solo,
                                                               issues=W(("r-rule2", "r-t2", "blocks"), ("r-t2", "r-t", "blocks"), ("r-t", "r-rule", "relates-to"), **held_new))})
-    add("blocks.hold", {("create", "holds"): refused([*CREATE, "-t", "decision", "--holds", "r-item"], "r-held", actor=agent),
+    add("blocks.hold", {("ask", "holds"): refused([*ASK, "--holds", "r-item"], "r-held", actor=agent),
                         ("wait", "same-cr"): refused(["wait", "r-item", "--on", "r-item2", "--for", "x"], "r-held", actor=agent),
                         # a planner waits and unlinks an item of an unheld request; a deciding session writes a wait whoever holds the request
                         ("wait", "other-cr"): every(refused(["wait", "r-item", "--on", "r-cr-item", "--for", "x"], "r-held", actor=agent),
@@ -17526,7 +17534,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                         ("gate create", "any"): refused(["gate", "create", "--blocks", "r-item", "--reason", "a person signs"], "r-held", actor=agent),
                         ("ruling revise", "holds"): refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "r-item"], "r-held", actor=agent),
                         })
-    add("held-record.wait", {("create", "holds"): refused([*CREATE, "-t", "decision", "--holds", "r-qheld"], "aaaa1111", actor=planner),
+    add("held-record.wait", {("ask", "holds"): refused([*ASK, "--holds", "r-qheld"], "aaaa1111", actor=planner),
                              ("wait", "same-cr"): refused(["wait", "r-qheld", "--on", "r-q"], "aaaa1111", actor=planner),
                              ("wait", "other-cr"): refused(["wait", "r-theld", "--on", "r-t", "--for", "x"], "aaaa1111", actor=planner),
                              ("wait", "cr"): refused(["wait", "r-held", "--on", "r-cr2", "--for", "x"], "solo0001", actor=agent),
@@ -17534,13 +17542,13 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                              ("gate create", "any"): refused(["gate", "create", "--blocks", "r-theld", "--reason", "a person signs"], "aaaa1111", actor=planner),
                              ("ruling revise", "holds"): refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "r-qheld"], "aaaa1111", actor=planner),
                              })
-    add("blocks.for", {("create", "deps-id"): refused([*CREATE, "--no-commit", "--deps", "r-t"], "for what", actor=None),
+    add("blocks.for", {("task", "deps-id"): refused([*TASK, "--deps", "r-t"], "for what", actor=None),
                        ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, waits_on=[{"on": "r-t"}])])], "for what", actor=None),
                        ("wait", "same-cr"): refused(["wait", "r-item", "--on", "r-item2"], "--for"),
                        ("wait", "other-cr"): refused(["wait", "r-item", "--on", "r-cr-item"], "--for"),
                        ("wait", "cr"): refused(["wait", "r-cr", "--on", "r-cr2"], "--for", actor=solo),
                        })
-    add("blocks.writers", {("create", "deps-id"): wrote([*CREATE, "--no-commit", "--deps", "r-q"], graph_has(lambda plan: plan["nodes"][0].get("deps") == [{"target": "r-q", "type": "blocks"}]), actor=None),
+    add("blocks.writers", {("task", "deps-id"): wrote([*TASK, "--deps", "r-q"], graph_has(lambda plan: plan["nodes"][0].get("deps") == [{"target": "r-q", "type": "blocks"}]), actor=None),
                            ("create", "graph"): refused(["create", "--graph", plan_file([node("a", no_commit=True), node("b", no_commit=True)], [{"from_key": "a", "to_key": "b", "type": "blocks"}])], "not a link word", actor=None),
                            ("wait", "same-cr"): wrote(["wait", "r-crd-item", "--on", "r-crd-item2", "--for", "x"], batch_has("dep add r-crd-item r-crd-item2 blocks"),
                                                       issues=W(r_crd={"status": "open"}), actor=solo),
@@ -17571,13 +17579,13 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                           for kind, subject, refusing in (("task", "r-tdone2", True), ("decision", "r-qx", True), ("gate", "r-gatex", False), ("milestone", "r-msx", False))})
     add("relates-to.free", {("link", "any"): wrote(["link", "r-item", "r-t", "--type", "relates-to"], batch_has("dep add r-item r-t relates-to"), actor=agent),
                             ("unlink", "any"): wrote(["unlink", "r-item", "r-t"], batch_has("dep remove r-item r-t"), issues=W(("r-item", "r-t", "relates-to")), actor=agent)})
-    add("relates-to.types", {("create", "deps-type"): refused([*CREATE, "--no-commit", "--deps", "related:r-q"], "relates-to", actor=None),
+    add("relates-to.types", {("task", "deps-type"): refused([*TASK, "--deps", "related:r-q"], "relates-to", actor=None),
                              ("link", "any"): refused(["link", "r-t", "r-t2", "--type", "discovered-from"], "found-in", actor=None),
                              ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", str(body), "--unratified"],
                                                                    graph_has(lambda plan: plan["nodes"][0].get("deps") == [{"target": "r-dec", "type": "relates-to"}]), actor=lead)})
     add("relates-to.pair", {("link", "any"): refused(["link", "r-t", "r-t2", "--type", "relates-to"], "linked already", issues=W(("r-t", "r-t2", "blocks")), actor=None)})
     replaced = wrote(["ruling", "record", "r-dec", str(body), "--unratified", "--replaces", "r-rule"], superseded("r-rule", "r-dec"), actor=lead)  # record --replaces supersedes only once in force
-    add("supersedes.ruling-only", {("create", "deps-type"): refused([*CREATE, "-t", "decision", "--holds", "none", "--deps", "supersedes:r-rule"], "rulings", actor=None),
+    add("supersedes.ruling-only", {("ask", "deps-type"): refused([*ASK, "--holds", "none", "--deps", "supersedes:r-rule"], "rulings", actor=None),
                                    ("link", "any"): refused(["link", "r-q", "r-rule", "--type", "supersedes"], "rulings", actor=None),
                                    ("unlink", "any"): refused(["unlink", "r-ruleold", "r-rule"], "rulings", actor=None),
                                    ("ruling record", "replaces"): replaced, ("ruling record", "unratified"): replaced,
@@ -17660,7 +17668,8 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("assignee.owner", {("update", "refused-flag"): refused(["update", "r-t", "--assignee", "x"], None, actor=None, by_parser=True)})
     add("issue_type.owner", {("update", "refused-flag"): refused(["update", "r-t", "--type", "bug"], None, actor=None, by_parser=True)})
     add("parent-child.owner", {("update", "refused-flag"): refused(["update", "r-t", "--parent", "r-cr"], None, actor=None, by_parser=True)})
-    add("assignee.row", {("create", "any"): refused([*CREATE, "--assignee", "x"], None, actor=None, by_parser=True),
+    add("assignee.row", {("file", "any"): refused([*FILE, "--assignee", "x"], None, actor=None, by_parser=True),
+                         ("task", "any"): refused([*TASK, "--assignee", "x"], None, actor=None, by_parser=True),
                          ("claim", "any"): wrote(["claim", "r-t"], update_has("r-t", "--assignee", agent), actor=agent),
                          ("take", "any"): wrote(["take", "r-t"], update_has("r-t", "--assignee", agent), actor=agent),
                          ("unclaim", "any"): wrote(["unclaim", "r-theld", "--agreed", "the user frees it"], lambda w, f: any(x[:2] == ["update", "r-theld"] and x[x.index("--assignee") + 1] == "" for x in w if "--assignee" in x), actor=solo),
@@ -17674,10 +17683,10 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                                                                                                                              "metadata": {"outcome": "done"}}), actor=agent),
                                                    refused(["claim", "r-ms"], "milestone not ready", issues=W(("r-cr", "r-ms", "parent-child")), actor=solo))})
     add("assignee.work-needs-cr", {("claim", "any"): refused(["claim", "r-loose"], "change request", actor=agent)})
-    add("issue_type.types", {("create", "any"): refused([*CREATE, "-t", "feature"], "not a board type", actor=None),
-                             ("create", "graph"): refused(["create", "--graph", plan_file([node(kind="gate")])], "gate create", actor=None),
+    add("issue_type.types", {("create", "graph"): refused(["create", "--graph", plan_file([node(kind="gate")])], "gate create", actor=None),
                              ("gate create", "any"): wrote(["gate", "create", "--blocks", "r-t", "--reason", "a person signs"], lambda w, f: any(x[:3] == ["gate", "create", "--type=human"] for x in w), actor=None)})
-    add("content.size", {("create", "any"): refused(["create", "T", "--no-commit", "--description-file", str(long_file)], f"{board.FIELD_LIMIT + 1} characters", actor=None),
+    add("content.size", {("file", "any"): refused(["file", "T", "--kind", "bug", "--description-file", str(long_file)], f"{board.FIELD_LIMIT + 1} characters", actor=None),
+                         ("task", "any"): refused(["task", "T", "--description-file", str(long_file)], f"{board.FIELD_LIMIT + 1} characters", actor=None),
                          ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, description=long_text)])], f"{board.FIELD_LIMIT + 1} characters", actor=None),
                          ("return", "any"): refused(["return", "r-ir", long_text], "characters", issues=W(r_ir={"assignee": agent}), actor=agent),  # a finding is held to the field limit
                          ("field apply", "any"): None})
@@ -17685,7 +17694,8 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                                       refused(["update", "r-t", "r-item", "--title", "x"], "r-held", actor=agent)),  # every id before the write
                          ("field apply", "any"): None})
     add("content.export", {("field apply", "any"): None})
-    add("labels.form", {("create", "any"): refused([*CREATE, "--no-commit", "-l", "loose"], "topic:", actor=None),
+    add("labels.form", {("file", "any"): refused([*FILE, "-l", "loose"], "topic:", actor=None),
+                        ("task", "any"): refused([*TASK, "-l", "loose"], "topic:", actor=None),
                         ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, labels=["waiting"])])], "status", actor=None),
                         ("update", "label"): refused(["update", "r-t", "--label", "loose"], "topic:", actor=None), ("return", "finding"): None,
                         ("ruling revise", "label"): refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none", "-l", "loose"], "topic:", actor=lead)})
@@ -17701,24 +17711,25 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                               ("route", "any"): refused(["route", "ben", "r-theld"], "aaaa1111", actor=lead, shared=stub),
                               ("send", "any"): refused(["send", "ben", "r-held"], "solo0001", actor=lead, shared=stub),
                               ("share", "any"): None})  # share's own label passes the rule; its live case is test-shared-board's share_join
-    add("queue.route", {("create", "label"): refused([*CREATE, "--no-commit", "-l", "for:ben"], "--for", actor=None),
-                        ("create", "for"): wrote([*CREATE, "--no-commit", "--for", "ben"], graph_has(lambda plan: "for:ben" in plan["nodes"][0].get("labels", [])), shared=stub, actor=lead),
+    add("queue.route", {("task", "label"): refused([*TASK, "-l", "for:ben"], "--for", actor=None),
+                        ("task", "for"): wrote([*TASK, "--for", "ben"], graph_has(lambda plan: "for:ben" in plan["nodes"][0].get("labels", [])), shared=stub, actor=lead),
                         ("create", "graph"): refused(["create", "--graph", plan_file([node(parent_id="r-cr", labels=["queue:ben"])])], "parent's queue", actor=None),
                         ("update", "label"): refused(["update", "r-t", "--label", "queue:ben"], "board send", actor=None), ("return", "finding"): None,
                         ("gate create", "for"): wrote(["gate", "create", "--blocks", "r-t", "--reason", "a person signs", "--for", "ben"], update_has("--add-label", "for:ben"), shared=stub,
                                                       issues=[*world(), record("r-gnew", "gate", await_type="human")], actor=lead),
                         ("ruling revise", "label"): refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none", "-l", "for:ben"], "--for", actor=lead)})
-    add("queue.attended", {("create", "for"): None,
+    add("queue.attended", {("task", "for"): None,
                            ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, labels=["queue:ben"])])], "lead and solo", actor=agent, shared=stub),
                            ("route", "any"): refused(["route", "ben", "r-t"], "lead and solo", actor=agent, shared=stub),
                            ("send", "any"): refused(["send", "ben", "r-t"], "lead and solo", actor=agent, shared=stub)})
     add("queue.top-level", {("send", "any"): refused(["send", "ben", "r-cr-item"], "parent", actor=lead, shared=stub, issues=world(**queued(r_cr="anna")))})
     add("queue.owner", {("share", "any"): None})
-    add("setting.values", {("create", "any"): refused([*CREATE, "-t", "decision", "--holds", "none", "--no-commit"], "marks a task", actor=None),
+    add("setting.values", {("file", "any"): refused([*FILE, "--look", "before"], "project default", actor=None),
                            ("create", "graph"): refused(["create", "--graph", plan_file([node("c", "change-request", look="before")])], "project default", actor=None),
                            ("update", "setting"): refused(["update", "r-cr", "--look", "before"], "project default", actor=None)})
     add("setting.who", {("update", "setting"): refused(["update", "r-t", "--no-commit"], "lead or solo", actor=agent)})
-    add("meta.found-in", {("create", "any"): refused([*CREATE, "--no-commit", "--found-in", "r-nope"], "unknown", actor=None),
+    add("meta.found-in", {("file", "any"): refused([*FILE, "--found-in", "r-nope"], "unknown", actor=None),
+                          ("task", "any"): refused([*TASK, "--found-in", "r-nope"], "unknown", actor=None),
                           ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, found_in="r-nope")])], "unknown", actor=None)})
     add("meta.move-keys", {("update", "refused-flag"): refused(["update", "r-t", "--set-metadata", "outcome=dropped"], None, actor=None, by_parser=True),
                            ("close", "one-id"): every(wrote(["close", "r-t", "--reason", "done with the probe here"], update_has("r-t", "outcome=done"), actor=None),
@@ -17855,7 +17866,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     # owner); here each verb that names one must reach an owner.
     static_cells = {"meta.landing", "meta.check", "meta.base", "meta.review", "meta.user-review", "meta.info", "meta.plan-first",
                     "meta.holder-keys", "meta.allowlist", "fields.allowlist", "config.owner", "db.owner"}
-    actor_argv = {"create": [*CREATE, "--no-commit"], "move": ["move", "r-t", "--to", "r-cr"], "wait": ["wait", "r-t", "--on", "r-q"],
+    actor_argv = {"create": ["create", "--graph", plan_file([node(no_commit=True)])], "file": FILE, "add": ADD("r-cr"), "task": TASK, "ask": [*ASK, "--holds", "none"], "move": ["move", "r-t", "--to", "r-cr"], "wait": ["wait", "r-t", "--on", "r-q"],
                   "link": ["link", "r-t", "r-t2", "--type", "relates-to"], "unlink": (["unlink", "r-t", "r-t2"], W(("r-t", "r-t2", "relates-to"))), "update": ["update", "r-t", "--title", "x"],
                   "route": (["route", "ben", "r-t"], None, (), {"shared": stub}), "send": (["send", "ben", "r-t"], None, (), {"shared": stub}), "comment": ["comment", "r-t", "-m", "x"],
                   "close": ["close", "r-t", "--reason", "done with the probe here"], "reopen": ["reopen", "r-tdone"], "defer": ["defer", "r-t", "--reason", "x"],
@@ -17870,7 +17881,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                   "ruling release": ["ruling", "release", "r-dec"], "ruling supersede": ["ruling", "supersede", "r-rule", "--with", "r-rule2"]}
     # Rule cases still static (review-deep-pzbhv F8: outside the fix pass nixes-7mj0n); any other rule cell's case must run the verb.
     static_left = {("bd", "any", "raw.door"), ("close", "conflict", "blocks.no-dropped-close"), ("cr request-review", "any", "comments.size"),
-                   ("create", "for", "queue.attended"), *(("field apply", "any", cell) for cell in ("content.export", "content.hold", "content.size", "held-record.write")),
+                   ("task", "for", "queue.attended"), *(("field apply", "any", cell) for cell in ("content.export", "content.hold", "content.size", "held-record.write")),
                    ("gate create", "any", "blocks.cycle"), ("gate create", "any", "blocks.target"), ("reopen", "any", "supersedes.row"), ("reopen", "any", "replaces.one-replacer"),
                    *(("return", "finding", cell) for cell in ("labels.form", "parent-child.item-create", "parent-child.kind-fit", "parent-child.open-parent", "parent-child.work-needs-cr", "queue.route")),
                    ("share", "any", "held-record.write"), ("share", "any", "queue.owner")}
