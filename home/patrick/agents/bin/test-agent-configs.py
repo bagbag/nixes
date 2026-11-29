@@ -7768,6 +7768,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                             outputs[name] = invoke([name], one, "lead0001")[1]
                             if one.writes() or not landed_wt.exists():
                                 raise ValueError(f"board {name} must finish no landing (nixes-in813): {one.writes()} {landed_wt.exists()}")
+                        derived_row = next((row for row in invoke(["next"], Fake(landed_issues), "solo0001")[1].splitlines() if "derived" in row), "")
+                        if "landing pending" not in derived_row or "check " in derived_row:
+                            raise ValueError(f"next must give a pending landing alone on its row: {derived_row!r}")
+                        if "landing pending: derived" not in invoke(["health"], Fake(landed_issues), "lead0001")[1]:
+                            raise ValueError("health must name the pending landings")
                         pending_rows = json.loads(outputs["console"])["crs"]
                         if "derived  cr-landing" not in outputs["check"] or [[one["kind"] for one in row["problems"]] for row in pending_rows] != [["landing-pending"]]:
                             raise ValueError(f"check and the console must show a pending landing, alone on its row: {outputs['check']}\n{pending_rows}")

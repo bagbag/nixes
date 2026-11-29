@@ -699,6 +699,13 @@ describe('accept notification', () => {
     expect(w.notified).toEqual(['p-c is ready to accept: Child'])
   })
 
+  test('a request whose landing is pending offers no Accept and does not notify', async ($, on) => {
+    const { w, clock } = await start($, on, [])
+    w.crs = [cr({ id: 'p-l', title: 'Landed', problems: [{ kind: 'landing-pending', text: 'landing pending', next: { action: 'wait' } }] })]
+    await clock.advance(62_000)
+    expect(w.notified).toEqual([])
+  })
+
   test('returned and then waiting again, it notifies again', async ($, on) => {
     const { w, clock } = await start($, on, [])
     w.crs = [cr({ id: 'p-cr1', title: 'X' })]

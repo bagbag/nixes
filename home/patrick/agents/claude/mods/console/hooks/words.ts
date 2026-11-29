@@ -454,8 +454,8 @@ export const isCrAccepting = (cr: ConsoleCr): boolean => cr.status === 'passed' 
 export const requestReviewText = (cr: ConsoleCr): string =>
   `Request agent review of ${cr.id} (${cr.title}) for the change since its last review with \`agents board cr request-review ${cr.id}\`.`
 
-/** Whether Accept can land it: waiting for you, and no parent or blocker it waits on (the board's `waits` problems). Return still can. */
-export const canAcceptCr = (cr: ConsoleCr): boolean => isCrAccepting(cr) && !cr.problems.some(one => one.kind === 'waits')
+/** Whether Accept can land it: waiting for you, no parent or blocker it waits on (the board's `waits` problems), and no landing already pending. Return still can. */
+export const canAcceptCr = (cr: ConsoleCr): boolean => isCrAccepting(cr) && !cr.problems.some(one => one.kind === 'waits' || one.kind === 'landing-pending')
 
 /** Update: where the board's next step is a refresh (its refresh work), in a deciding session, which dispatches it, or one that pulls reviews, which runs it. */
 export const canUpdateCr = (cr: ConsoleCr, isDeciding: boolean, pulls: readonly string[]): boolean =>

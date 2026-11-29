@@ -2774,9 +2774,10 @@ def row_reason(board: Board, issue: dict) -> str:
         parts.append(f'unlock score {impact.score} (breadth {impact.breadth})')  # the rank key after priority: `WorkUnlocks.key`
     if board.is_cr(issue['id']) and issue['status'] in ('in_review', PASSED):
         info = cr_info(board, issue)
-        if info['state'] != 'current':
+        problems = cr_problems(board, issue, info, refresh_target(board))
+        if info['state'] != 'current' and problems[:1] != [PENDING_PROBLEM]:  # a pending landing stands alone: its check no longer matters
             parts.append(f"check {check_label(issue, info['state'])}")
-        parts += [problem_line(one) for one in cr_problems(board, issue, info, refresh_target(board)) if one['kind'] != 'check']
+        parts += [problem_line(one) for one in problems if one['kind'] != 'check']
     return '; '.join(parts)
 
 
@@ -3163,6 +3164,10 @@ def health(board: Board, args) -> None:
     if due:
         print(f"deferred, revisit day reached (plan work): {len(due)}: {', '.join(i['id'] for i in due)}")
     shown = {i['id'] for i in board.listed(args.root)}
+    if pending := pending_landings(board):
+        landing = [cr['id'] for cr, _ in pending.landed if cr['id'] in shown]
+        if landing:
+            print(f"landing pending: {', '.join(landing)} ({LANDING_RECOVERY})")
     waiting = [i for i in accept_queue(board) if i['id'] in shown]
     if waiting:
         stale = [i for i in waiting if cr_info(board, i)['state'] != 'current']
@@ -5839,13 +5844,17 @@ def cr_milestone(board: Board, cr_id: str) -> str | None:
     return board.by_id[found[0]].get('title', '') if found else None
 
 
+PENDING_PROBLEM = {'kind': 'landing-pending', 'text': 'landing pending', 'next': {'action': 'wait'}}
+LANDING_RECOVERY = 'any CR-aware write finishes it first; agents board cr land <id> --tip <tip> --base <base> reports it landed'
+
+
 def cr_problems(board: Board, cr: dict, info: dict, refresh_id: str | None) -> list[dict]:
     """What holds the request up, each with the step that clears it (`next`: action, and the command or paths where one applies), so
     the console and the text views name the same step. A stale check is refresh work only at the queue head and never
     while open for the user's review (`refresh_id`); a stop on the user's edit commit is merged with the user (change-requests.md Rebase)."""
     cid, m = cr['id'], meta(cr)
     if (pending := pending_landings(board)) and any(cid == one['id'] for one, _ in pending.landed):
-        return [{'kind': 'landing-pending', 'text': 'landing pending', 'next': {'action': 'wait'}}]  # nothing else matters: the next write closes it
+        return [PENDING_PROBLEM]  # nothing else matters: the next CR-aware write closes it
     stale_next = {'action': 'refresh', 'command': f'agents board cr refresh {cid}'} if cid == refresh_id \
         else {'action': 'merge'} if stopped_on_user_edit(board, cr) else {'action': 'wait'}
     out = []
@@ -5966,7 +5975,7 @@ def cr_deviations(board: Board, root: str | None) -> list[tuple[str, str, str]]:
     """Change requests that cannot work as set: invalid settings, a live worktree or branch missing."""
     scope = {i['id'] for i in board.scoped(root)}
     pending = pending_landings(board)
-    found = [(cr['id'], 'cr-landing', f"the target holds {tip[:12]}: the landing is pending, and the next claim, handover or cr land finishes it")
+    found = [(cr['id'], 'cr-landing', f"the target holds {tip[:12]}: the landing is pending: {LANDING_RECOVERY}")
              for cr, tip in (pending.landed if pending else []) if cr['id'] in scope]
     live = [i for i in live_crs(board) if i['id'] in scope]
     if live:
@@ -6363,7 +6372,7 @@ def land_core(board: Board, cr: dict, main: Path, tip: str, base_tip: str) -> li
     try:
         notes = finish_landing(board, cr, branch_tip, name, main)
     except BoardError as error:
-        raise LandedError(f'{cid}: {name} now holds {branch_tip[:12]}, but finishing the landing failed ({error}); the next claim, handover or cr land finishes it') from None
+        raise LandedError(f'{cid}: {name} now holds {branch_tip[:12]}, but finishing the landing failed ({error}); {LANDING_RECOVERY}') from None
     board._cr.clear()
     for other in after:
         try:
@@ -10232,7 +10241,7 @@ def build_parser():
     sub.add_argument('--on', dest='target', required=True, type=board_id)
     sub.add_argument('--for', dest='for_', type=nonempty, metavar='INPUT',
                      help='the input it uses, kept as a comment; required for a work item, optional on a decision or gate target or a milestone')
-    sub = add('land', "Accept the tip/base pair shown at Accept", land, group='cr')
+    sub = add('land', "Accept the tip/base pair shown at Accept; on a landing a command left pending it reports that landed", land, group='cr')
     sub.add_argument('id', type=board_id)
     sub.add_argument('--tip', metavar='SHA', help='the tip shown at Accept; required for a change request')
     sub.add_argument('--base', metavar='SHA', help='the base tip shown at Accept; required for a change request')
