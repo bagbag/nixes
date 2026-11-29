@@ -357,8 +357,8 @@ def refuse_newer_board() -> None:
 def confirmations(b: Board, left: list[str]) -> list[Step]:
     """Each stored confirmation question (found as `check` finds it: BOARD_MODULE.confirmed_ruling), open or closed, leaves its ruling a choice record
     awaiting the user's verdict. Nothing is guessed: a closed question is no evidence the user confirmed (it may have closed for another reason), so
-    approval is never inferred from it. An open question the user never answered closes dropped, the choice record replaces it; one a recorded
-    answer (a live record's `answers`) is waiting to close is left for that release. A ruling closed or already judged is left alone."""
+    approval is never inferred from it. Only an open (unanswered) question closes dropped, the choice record replaces it; one with a recorded answer
+    (decided or in force, or named in a live record's `answers`) is left for its release or planning and listed. A ruling closed or already judged is left alone."""
     steps = []
     for question in b.issues.values():
         rid = BOARD_MODULE.confirmed_ruling(question) if question.get('issue_type') == 'decision' else None
@@ -372,7 +372,9 @@ def confirmations(b: Board, left: list[str]) -> list[Step]:
             steps.append((f'{rid}: its confirmation question {question["id"]} leaves the ruling a choice record awaiting your verdict', update(rid, '--set-metadata', f'{CHOICE}={UNRATIFIED}')))
         if judged and meta(ruling).get(CHOICE, UNRATIFIED) == UNRATIFIED:
             left.append(f'{rid}: a choice record awaiting your verdict: agents board ratify {rid} yes|no')
-        if question['status'] == 'closed':
+        if question['status'] not in ('open', 'in_progress'):  # closed, or decided/in force: a recorded answer (a Keep awaiting planning) stays for its own release or planning
+            if question['status'] != 'closed':
+                left.append(f'{question["id"]}: the confirmation question of {rid} is {question["status"].replace("_", " ")} (a recorded answer); it stays for its release or planning')
             continue
         answering = [other['id'] for other in b.issues.values() if other.get('issue_type') == 'decision' and other['status'] != 'closed'
                      and question['id'] in json.loads(meta(other).get('answers') or '[]')]

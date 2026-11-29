@@ -1626,6 +1626,8 @@ def t_migrate() -> None:
     timer = next(i['id'] for i in items(side).values() if i['issue_type'] == 'gate' and i.get('await_type') == 'timer' and i['status'] != 'closed')
     check(rc == 1 and setting(side, 'custom.board.model') == '' and all(one in err for one in (ids['unmapped'], timer)),
           'migrate: --mark refuses while forms listed for the agent remain, naming them', err + out)
+    check(row('keep_q')['status'] == 'in_force' and meta_of('keep').get('choice') == 'unratified' and row('keep')['status'] == 'in_force',
+          'migrate: a confirmation question with a recorded answer (a Keep in force) stays in force; its ruling awaits the verdict', (row('keep_q')['status'], meta_of('keep')))
     check(meta_of('cq_ruling').get('choice') == 'unratified' and row('cq_q')['status'] == 'closed' and 'outcome' not in meta_of('cq_q'),
           'migrate: a closed confirmation question whose close says nothing is not guessed to be a confirmation: its ruling awaits the user\'s verdict', (meta_of('cq_ruling'), meta_of('cq_q')))
     for one, flags in ((ids['unmapped'], ('--set-metadata', 'outcome=dropped')), (ids['cq_q'], ('--set-metadata', 'outcome=superseded'))):  # the agent's resolutions, raw writes

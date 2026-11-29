@@ -8758,11 +8758,25 @@ def test_board(root: Path, board_env, part: str) -> None:
                                 or git("branch", "--list", "review/lr3*") or config_of("branch.cr/lr3f.merge") != "refs/heads/main":
                             raise ValueError(f"a rerun of cr edits on a landed review must finish the follow-up: {code} {output} {errors}")
                         # a second review of the same landing does not reuse the follow-up (nixes-cop95 repair): its edits would be dropped
-                        invoke(["review", "open", "lr3"], Fake([*landed3, follow3]), "lead0001")
+                        code, _, errors = invoke(["review", "open", "lr3"], Fake([*landed3, follow3]), "lead0001")
+                        if not code or "already has the follow-up lr3f" not in errors or Path(repo_root, ".worktrees", "lr3").exists():
+                            raise ValueError(f"review open of a landing whose follow-up holds the edits must be refused, naming it: {code} {errors}")
+                        # the follow-up landed (its branch and worktree gone, the record closed): nothing may open or edit through the landing, and the closed record is not written
+                        git("worktree", "remove", "--force", str(Path(repo_root, ".worktrees", "lr3f")))
+                        git("branch", "-D", "cr/lr3f")
+                        done3 = {**follow3, "status": "closed", "metadata": {"outcome": "landed"}}
+                        fake = Fake([*landed3, done3])
+                        code, _, errors = invoke(["review", "open", "lr3"], fake, "lead0001")
+                        if not code or "already has the follow-up lr3f" not in errors or Path(repo_root, ".worktrees", "lr3").exists():
+                            raise ValueError(f"review open must refuse a landing whose follow-up landed: {code} {errors}")
+                        git("worktree", "add", "-q", "-b", "review/lr3", str(Path(repo_root, ".worktrees", "lr3")), tip3)  # a review opened before it
                         Path(repo_root, ".worktrees", "lr3", "lr3.txt").write_text("second round\n", encoding="utf-8")
-                        code, _, errors = invoke(["cr", "edits", "lr3", "--tip", tip3, "--commit", "-m", "again"], Fake([*landed3, follow3]), "lead0001")
-                        if not code or "already has the follow-up lr3f" not in errors or git("log", "-1", "--format=%s", cwd=Path(repo_root, ".worktrees", "lr3f")) != "three":
-                            raise ValueError(f"a second review's edits on a landing with a follow-up must be refused, naming it: {code} {errors}")
+                        fake = Fake([*landed3, done3])
+                        code, _, errors = invoke(["cr", "edits", "lr3", "--tip", tip3, "--commit", "-m", "again"], fake, "lead0001")
+                        if not code or "already has the follow-up lr3f" not in errors or [w for w in fake.writes() if "lr3f" in w] or git("branch", "--list", "cr/lr3f"):
+                            raise ValueError(f"cr edits --commit through a landing whose follow-up landed must be refused, writing nothing on it: {code} {errors} {fake.writes()}")
+                        git("worktree", "remove", "--force", str(Path(repo_root, ".worktrees", "lr3")))
+                        git("branch", "-D", "review/lr3")
                         # stops that matter: after the branch moved and before the index followed; the authority check holds on the rerun
                         issues4, tip4, wt4 = make_cr("lr4", "lr4.txt", "fourth\n")
                         base4 = at_main()
@@ -8823,6 +8837,17 @@ def test_board(root: Path, board_env, part: str) -> None:
                         marked = [c for c, _ in fake.calls if c[:3] == ["config", "set", "custom.board.looked.user"]]
                         if code or "lr0" not in output or "lr1" in output or len(marked) != 1 or not marked[0][3].startswith(first_day):
                             raise ValueError(f"board landed --limit 1 --seen must mark only the landing shown: {code} {output} {errors} {marked}")
+                        twin = {**landed[0], "id": "lr1b", "title": "CR lr1b"}  # landed at the same instant as lr1
+                        fake = Fake([*landed, twin])
+                        code, output, errors = invoke(["landed", "--limit", "1", "--seen"], fake, "lead0001")
+                        marked = [c for c, _ in fake.calls if c[:3] == ["config", "set", "custom.board.looked.user"]]
+                        if code or "lr1b" in output or len(marked) != 1 or not marked[0][3].endswith(" lr1"):
+                            raise ValueError(f"landings of one instant: --limit 1 --seen must mark the first only: {code} {output} {errors} {marked}")
+                        fake = Fake([*landed, twin])
+                        fake.settings["custom.board.looked.user"] = marked[0][3]
+                        code, output, errors = invoke(["landed"], fake, "lead0001")
+                        if code or "lr1b" not in output or "  lr1  " in output:
+                            raise ValueError(f"the second landing of the instant must still be listed after the first was marked: {code} {output} {errors}")
                         code, output, errors = invoke(["landed", "--offset", "1", "--limit", "1"], Fake([older, *landed, *landed3]), "lead0001")
                         if code or "lr1" not in output or "lr0" in output:
                             raise ValueError(f"board landed --offset must skip the first landings: {code} {output} {errors}")
@@ -9268,6 +9293,12 @@ def test_board_next(root: Path, board_env) -> None:
             step = json.loads(out)["steps"].get("ratify") if code == 0 else None
             if step is None or any("ratify" in one.get("command", "") and one["command"].endswith(" no") for one in step["options"]) or not step["then"]:
                 raise ValueError(f"next must not print ratify no where the close is refused: {code} {errors} {step}")
+            # a migrated choice with no recorded Reversal takes yes, and next does not print the no its verb refuses
+            bare = variant(**{"Released ruling": {"metadata": {"choice": "unratified"}, "description": "## Question\nq\n## Decision\nd\n## Reversal\n"}})
+            code, out, errors = invoke(["next", "--json", "--limit", "0"], Fake(bare), "solo0001", now="2026-10-30T15:30:00+00:00")
+            step = json.loads(out)["steps"].get("ratify") if code == 0 else None
+            if step is None or any(one.get("command", "").endswith(" no") for one in step["options"]):
+                raise ValueError(f"next must not print ratify no for a choice with no Reversal: {code} {errors} {step}")
             # nixes-cop95: a stored confirmation question (what `ruling record --unratified` once filed) is a deviation board-migrate converts into a verdict on its choice
             question = {"id": "fx-cq", "title": "Confirm or revise: Cache?", "issue_type": "decision", "status": "open", "priority": 2, "created_at": "2026-10-20T10:00:00Z",
                         "external_ref": f"confirms:{ids['Released ruling']}", "dependencies": [], "labels": [], "metadata": {}}
@@ -18339,8 +18370,10 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                 "ratify resumes a list: a choice already at the verdict is left, the rest are written": wrote(
                     ["ratify", "r-choiced", "r-choice", "yes"], lambda w, f: len([x for x in w if x[0] == "update"]) == 1 and update_has("r-choice", "choice=ratified")(w, f), actor=solo),
                 "ratify no resumes a list: a rejected choice finds its change request, the rest are filed": lambda case_cell=None: ratify_no_resumes(),
-                "a bare Reversal is refused at ratify no": refused(["ratify", "r-bare", "no"], "no recorded Reversal", cell=None, actor=solo, issues=[*world(), record(
+                "a bare Reversal is refused at ratify no": refused(["ratify", "r-bare", "no"], "no recorded Reversal", cell="status.row", actor=solo, issues=[*world(), record(
                     "r-bare", "decision", status="in_force", metadata={"choice": "unratified"}, description="## Question\nq\n## Reversal\n")]),
+                "ratify refuses a worker on an id already rejected, and writes nothing": refused(["ratify", "r-rej", "no"], "lead or solo", cell="status.row", actor=agent, issues=[*world(), record(
+                    "r-rej", "decision", status="closed", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)]),
                 "a bare Reversal is refused at record time": refused(["ruling", "record", "r-dec", str(bare_body), "--unratified"], "Reversal has no steps", cell=None, actor=lead),
                 "ratify yes writes every choice of the list": wrote(["ratify", "r-choice", "r-choice2", "yes"], lambda w, f: all(update_has(one, "choice=ratified")(w, f) for one in ("r-choice", "r-choice2")), actor=solo),
                 "ratify no files one change request per choice of the list and closes each rejected": lambda case_cell=None: ratify_no_list(),

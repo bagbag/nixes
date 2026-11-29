@@ -639,7 +639,7 @@ MOVES = (
     Move('ruling record --unratified', 'decision', ('open', 'decided', 'in_force'), 'in_force', 'you', '=', ('holder',), ('settled-premises',)),
     Move('ruling release', 'decision', ('decided',), 'in_force', '*', '-', ('attended', 'user'), ('settled-premises',)),
     Move('ratify yes', 'decision', ('in_force', 'closed'), '=', '*', '=', ('attended', 'user'), ('unratified',)),  # a choice record awaiting the user's verdict; closed: planned already
-    Move('ratify no', 'decision', ('in_force',), 'closed', '*', '-', ('attended', 'user'), ('unratified', 'reason'), ('rejected',)),
+    Move('ratify no', 'decision', ('in_force',), 'closed', '*', '-', ('attended', 'user'), ('unratified', 'reversal', 'reason'), ('rejected',)),
     Move('ruling supersede', 'decision', ('in_force',), '=', 'you', '=', ('holder',)),  # the replacement names what it replaces now (its sets)
     Move('supersede', 'decision', ('open', 'decided', 'in_force', 'closed'), 'closed', '*', '-', ('deciding', 'user'), (), ('superseded',)),
     Move('close', 'decision', ('open', 'decided'), 'closed', '*', '-', DECIDING_CLOSE, ('reason',), ('dropped', 'superseded')),  # superseded: another ruling answered it
@@ -946,6 +946,7 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
                      f"its release is not done ({', '.join(write['id'] for write in left)} left): finish it first: agents board ruling release {issue['id']}"),
     'unratified': ('status.row', lambda issue, board, reason, outcome, together, who: None if choice_awaiting(issue) else
                    f"it is {'a ruling, not a choice record' if not meta(issue).get(CHOICE) else 'rejected' if meta(issue).get('outcome') == 'rejected' else meta(issue)[CHOICE] + ' already'}: only a choice record awaiting ratification takes a verdict (agents board ruling record --unratified writes one)"),
+    'reversal': ('status.row', lambda issue, board, reason, outcome, together, who: None if reversal_body(issue) else 'no recorded Reversal to file as a change request'),
     'settled-premises': ('status.release-holds', lambda issue, board, reason, outcome, together, who: board and issue['status'] != 'in_force' and release_holds_refusal(board, issue['id'], together)),
     'no-deferred-target': ('blocks.target', lambda issue, board, reason, outcome, together, who: board and (undefer_refusal(board, issue, together) or guard_problems(
         board, issue, together, lambda record: {'status': 'open'}, 'deferred-blocker'))),
@@ -7146,6 +7147,10 @@ def review_branches(cr_id: str) -> tuple[str, str]:
     return f'review/{cr_id}', f'review/{cr_id}-base'
 
 
+def follow_up_tag(cr_id: str, tip: str) -> str:
+    return f'follow-up:{cr_id}:{tip[:12]}'
+
+
 def landed_open(board: Board, cr: dict) -> int:
     """`review open` on a landed change request: its worktree on `review/<id>` at the landing, the range's start as its upstream, so the folder shows
     the landed change as Outgoing Changes. Opening it again changes nothing. The user's edits become a follow-up (`landed_edits`)."""
@@ -7154,6 +7159,8 @@ def landed_open(board: Board, cr: dict) -> int:
     main = main_root()
     base, tip = landed_range(cr, main)
     wt, (branch, base_branch) = cr_worktree(main, cr['id']), review_branches(cr['id'])
+    if (made := tagged(follow_up_tag(cr['id'], tip))) and rev(main, f'refs/heads/{branch}') is None:  # a review still open is a rerun's, finished by cr edits
+        raise refuse('meta.review-open', f"{cr['id']}: its landing already has the follow-up {made}, which holds the edits made to it: review {made} (its own landing) instead")
     if wt.exists() and not linked_worktree(wt):
         raise fault(f"{cr['id']}: {wt} exists but is no git worktree of its own (a plain folder would make git act on the main checkout): remove it, then open again")
     if wt.exists() and (on := git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.strip()) != f'refs/heads/{branch}':
@@ -7184,15 +7191,17 @@ def landed_edits(board: Board, cr: dict, args, main: Path) -> int:
     if rev(main, args.tip) != tip:
         raise refuse('meta.edits', f"{args.id}: it landed at {tip[:12]}, not {args.tip}")
     wt, (branch, base_branch) = cr_worktree(main, args.id), review_branches(args.id)
-    tag = f'follow-up:{args.id}:{tip[:12]}'
+    tag = follow_up_tag(args.id, tip)
     if args.commit and row_refusal(board, cr, 'review open'):  # every attempt, a rerun included
         raise refuse('meta.edits', 'only a lead or solo session, or a person, commits the review edits')
     made = tagged(tag) if args.commit else None
     new_branch = cr_branch(made) if made else None
     taken = bool(made) and rev(main, f'refs/heads/{new_branch}') is not None  # the follow-up already has a branch
-    if taken and rev(main, f'refs/heads/{branch}') is not None:
-        raise refuse('meta.edits', f"{args.id}: its landing already has the follow-up {made}, which holds your earlier edits: edit that change request; close this review "
-                                   f"(git worktree remove {wt}, git branch -D {branch}) to open another")
+    reviewing = rev(main, f'refs/heads/{branch}') is not None
+    # Only a rerun finishing the same follow-up goes on: stopped before the rename (the review branch stays, the follow-up has none) or after it (the review
+    # branch is gone, the follow-up has one). Any other follow-up of this landing, open with a review beside it or landed and gone, is the edits' home already.
+    if made and (taken == reviewing or any(one.get('status') == 'closed' for one in bd_show([made], comments=False))):
+        raise refuse('meta.edits', f"{args.id}: its landing already has the follow-up {made}, which holds the edits made to it: edit or review that change request, not this landing")
     renamed = taken  # an earlier run renamed the branch; the review's is gone
     if not renamed:
         if not linked_worktree(wt) or git(wt, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.strip() != f'refs/heads/{branch}':
@@ -7252,8 +7261,9 @@ def landed(board: Board, args) -> int:
     each with its items' outcomes and the command that shows it, oldest first, paged by `--offset` and `--limit`; `--seen` moves the marker to the
     newest one listed."""
     marker = current_setting(looked_key())
+    seen_at, _, seen_id = marker.partition(' ')  # the newest landing seen: its time and id, so landings of one instant are told apart
     crs = sorted((i for i in board.by_id.values() if i.get('issue_type') == CR_TYPE and i['status'] == 'closed' and meta(i).get('outcome') == 'landed'
-                  and (i.get('closed_at') or '') > marker), key=lambda i: (i.get('closed_at') or '', i['id']))
+                  and (i.get('closed_at') or '', i['id']) > (seen_at, seen_id)), key=lambda i: (i.get('closed_at') or '', i['id']))
     shown = crs[args.offset:][:args.limit or None]
     rows = []
     for cr in crs[args.offset:]:
@@ -7262,7 +7272,7 @@ def landed(board: Board, args) -> int:
                     f"  (agents board cr diff {cr['id']})")
     section(f"landed since your last look{' (' + marker[:10] + ')' if marker else ''}", rows, args.limit)
     if args.seen and shown:
-        set_config([(looked_key(), shown[-1].get('closed_at'))])
+        set_config([(looked_key(), f"{shown[-1].get('closed_at')} {shown[-1]['id']}")])
         print(f"seen: your marker is now {shown[-1]['closed_at'][:19]}")
     return 0
 
@@ -8524,8 +8534,10 @@ def ratify(board: Board, args) -> int:
     done = [one for one in ids if (meta(board.by_id[one]).get(CHOICE) == RATIFIED if yes else board.by_id[one]['status'] == 'closed' and meta(board.by_id[one]).get('outcome') == 'rejected'
                                    and meta(board.by_id[one]).get(CHOICE) == UNRATIFIED)]
     records = {one: board.by_id[one] for one in ids if one not in done}
-    if not yes and (bare := [one for one in records if not reversal_body(records[one])]):
-        raise bad_input(f"{', '.join(bare)}: no recorded Reversal to file as a change request")
+    row = next(m for m in MOVES if m.command == verb and m.group == 'decision')
+    for one in done:  # no row covers a record already at the verdict, but the verdict is the same authority's, whatever the state
+        if why := authority_refusal(board.by_id[one], row.who, verb, acting(None), board):
+            raise refuse('status.row', why)
     check_moves(board, records, list(records), verb, nothing='ratified', reason=None if yes else 'rejected by the user; its reversal is filed as a change request')
     for one in ids:
         if one in done and yes:

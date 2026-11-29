@@ -124,9 +124,12 @@ model change set is installed, not per intermediate landing.
      hold is work), `needs_acceptance` passed with look before (a project that
      looks after would otherwise land it unasked), standalone `in_review` open,
      `released` in_force, a ruling at `needs_ratification` in_force as a choice
-     record awaiting the user's `ratify`; a stored confirmation question
-     (open or closed) becomes its ruling's verdict: an open one closes dropped
-     and leaves the choice awaiting, an answered one ratifies it;
+     record awaiting the user's `ratify`; a stored confirmation question never
+     ratifies its ruling (nothing is inferred from a close): the ruling awaits
+     the verdict, an open question closes dropped, an answered one (closed,
+     decided, in force, or named by a live record's `answers`) stays for its
+     own release or planning and is listed; a closed change request with a
+     recorded landing gets outcome `landed`;
    - holds on items cleared (one held by the user stays held and is listed: its step is a human gate you make); legacy holders
      cleared; a deferred item of a deferred change request is open (the
      deferral holds it), a deferred item of a live one leaves it as the only
