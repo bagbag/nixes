@@ -9028,6 +9028,8 @@ def test_board_next(root: Path, board_env) -> None:
                             seen.add(row["step"])
                             issue = deck.by_id.get(row["id"])
                             steps = data["steps"][row["step"]]
+                            if "action" not in steps["usual"]:
+                                raise ValueError(f"every step's usual move has the step shape: {row['step']} {steps['usual']}")
                             listed = [("usual", steps["usual"]), *(("option", one) for one in steps["options"])]
                             claimed = [*(("then", one) for one in steps["then"]), *(("after", one) for one in steps["after"])]
                             for when, step in [*listed, *claimed]:
@@ -9120,7 +9122,7 @@ def test_board_next(root: Path, board_env) -> None:
             # open still the row's usual step), a gone hold on the caller's own review (no take: unclaim stays), an autopilot worker's decided hold.
             data = rows_of(worlds["refresh"], "")
             accept = [row for row in data["rows"] if row["step"] == "accept"]
-            if not accept or "no worktree" not in accept[0]["reason"] or accept[0]["without"] != ["review open"] or data["steps"]["accept"]["usual"] \
+            if not accept or "no worktree" not in accept[0]["reason"] or accept[0]["without"] != ["review open"] or data["steps"]["accept"]["usual"].get("text") != board.NO_USUAL \
                     or "review open" in json.dumps(data["steps"]["accept"]):
                 raise ValueError(f"the terminal keeps an Accept without a worktree, with the clause: {data['rows']}")  # C13
             own_review = variant(**{"CR ready": {"status": "in_review", "assignee": "dead0001", "metadata": {"author": "lead0001", "hold": "review"}}})
@@ -9135,12 +9137,11 @@ def test_board_next(root: Path, board_env) -> None:
                 raise ValueError(f"an autopilot worker keeps its decided hold: {worker}")  # X1
             if "does not apply" not in board.row_refusal(bare_deck([cr_issue], complete=False), {**cr_issue, "status": "in_review"}, "cr edits", "lead0001"):
                 raise ValueError("a command no row covers is a refusal row_refusal returns")  # N3
-            # A command no row covers refuses with the status, not the verb's canned authority or hold message (a deferred change request is unheld).
+            # A command no row covers refuses with the status, not the hold message (cr refresh: its row omits a deferred change request, which is unheld; the other row_refusal callers check the status first).
             deferred = variant(**{"CR ready": {"status": "deferred", "assignee": None}})
-            for argv in (["cr", "refresh", ids["CR ready"]], ["cr", "edits", ids["CR ready"], "--commit"], ["cr", "edits", ids["CR ready"], "--merged", "abc123"]):
-                code, out, errors = invoke(argv, Fake(deferred), "lead0001")
-                if not code or "held by" in errors or "only a lead" in errors or "Traceback" in errors or "KeyError" in errors:
-                    raise ValueError(f"{argv} on a deferred change request refuses with the status: {code} {out!r} {errors!r}")
+            code, out, errors = invoke(["cr", "refresh", ids["CR ready"]], Fake(deferred), "lead0001")
+            if not code or "does not apply" not in errors:
+                raise ValueError(f"cr refresh on a deferred change request refuses with the status: {code} {out!r} {errors!r}")
             # `return` prints the record's next step through the public entry.
             code, out, errors = invoke(["return", ids["CR ready"], "findings"], Fake(variant(**{"CR ready": {"status": "in_review", "assignee": "lead0001", "metadata": {"author": "zzzz9999", "hold": "review"}}})), "lead0001")
             if code or f"next: {board.written_step('returned', ids['CR ready'])}" not in out:

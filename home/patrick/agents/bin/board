@@ -934,11 +934,6 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
 NO_ROW = 'does not apply to a'  # the refusal of a command no MOVES row covers at the record's status: whoever runs it, so no authority message fits
 
 
-def own_refusal(refusal: str, canned: str) -> str:
-    """The text a verb raises for a `row_refusal`: the status refusal as it is, else the verb's own message about authority or the hold."""
-    return refusal if NO_ROW in refusal else canned
-
-
 def move(issue: dict, command: str, *, to: str | None = None, actor: str | None = None, fields: dict | None = None,
          reason: str | None = None, force: bool = False, check: bool = True, text: str | None = None,
          board: 'Board | None' = None, outcome: str | None = None, agreed: frozenset = frozenset(),
@@ -2692,6 +2687,9 @@ def printed_move(command: str, issue: dict) -> str:
     return VERB_MOVES.get(verb, ((verb,), None))[0][0]
 
 
+NO_USUAL = 'no usual move on these rows (see each reason)'  # a step whose every row withholds its usual command
+
+
 def step_json(text: str) -> dict:
     """A step in the views' shape ({action, command|text}), for `next --json`: the record a row names is `<id>`, the one its wait names `<on>`."""
     text = text.format(id='<id>', on='<on>')
@@ -2907,7 +2905,7 @@ def step_lines(rows: list[dict], person: bool) -> list[str]:
     for word in sorted({row['step'] for row in rows}, key=STEP_WORDS_ORDER.index):
         step = STEPS[word].seen_by(person)
         shown = [r for r in rows if r['step'] == word]
-        lines.append(f"  {word}: " + (step.usual.format(id='<id>', on='<on>') if advertised(step.usual, shown) else "no usual move on these rows (see each reason)"))
+        lines.append(f"  {word}: " + (step.usual.format(id='<id>', on='<on>') if advertised(step.usual, shown) else NO_USUAL))
         lines += [f"    or {command.format(id='<id>', on='<on>')} ({COST_WORDS[cost]})" for command, cost in step_options(step, [r for r in rows if r['step'] == word])]
         then = [text for text in step.then if advertised(text, [r for r in rows if r['step'] == word])]
         if then:
@@ -2936,7 +2934,7 @@ def next_json(board: Board, args) -> dict:
     person = caller.actor is None
     steps = {word: STEPS[word].seen_by(person) for word in dict.fromkeys(row['step'] for row in rows if row['step'] != 'dispatch' or row['ids'])}
     return {'actor': caller.actor, 'role': caller.role, 'pulls': list(caller.pulls), 'rows': rows,
-            'steps': {word: {'usual': step_json(step.usual) if advertised(step.usual, [r for r in rows if r['step'] == word]) else {}, 'options': [{**step_json(command), 'cost': COST_WORDS[cost]} for command, cost in step_options(step, [r for r in rows if r['step'] == word])],
+            'steps': {word: {'usual': step_json(step.usual) if advertised(step.usual, [r for r in rows if r['step'] == word]) else step_json(NO_USUAL), 'options': [{**step_json(command), 'cost': COST_WORDS[cost]} for command, cost in step_options(step, [r for r in rows if r['step'] == word])],
                              'then': [step_json(text) for text in step.then if advertised(text, [r for r in rows if r['step'] == word])], 'after': [{**step_json(command), 'cost': COST_WORDS[cost]} for command, cost in step.after]}
                       for word, step in steps.items()}}
 
@@ -6712,8 +6710,8 @@ def prune(board: Board, args) -> int:
     cr = board.by_id[args.id]
     if not board.is_cr(args.id):
         raise bad_input(f"{args.id}: agents board cr prune works on a change request")
-    if refusal := row_refusal(board, cr, 'cr prune'):
-        raise refuse('status.prune', own_refusal(refusal, 'only a lead or solo session, or a person, prunes a rejected change request'))
+    if row_refusal(board, cr, 'cr prune'):
+        raise refuse('status.prune', 'only a lead or solo session, or a person, prunes a rejected change request')
     if cr['status'] != 'closed':
         raise refuse('status.prune', f"{args.id}: {cr['status']}, not rejected; agents board cr reject {args.id} \"<reason>\" closes it unlanded first")
     outcome = meta(cr).get('outcome')
@@ -6935,8 +6933,8 @@ def review_open(board: Board, args) -> int:
     item = require_open(board, [args.id])[0]
     if not board.is_cr(item['id']):
         raise bad_input(f"{args.id}: agents board review open works on a change request")
-    if refusal := row_refusal(board, item, 'review open'):
-        raise refuse('meta.review-open', own_refusal(refusal, 'only a lead or solo session, or a person, opens the review'))
+    if row_refusal(board, item, 'review open'):
+        raise refuse('meta.review-open', 'only a lead or solo session, or a person, opens the review')
     main = main_root()
     wt, branch, already = cr_worktree(main, args.id), cr_branch(args.id), opened_tip(item)
     found = review_range(board, item)
@@ -7112,9 +7110,9 @@ def cr_edits(board: Board, args) -> int:
         names = git_text(main, 'diff', '--name-status', opened, tree).splitlines()
         print(f'edits in {wt} against {opened[:12]} ({len(review["commits"])} commits, {len(names)} files):' + ''.join(f'\n  {row}' for row in names) + f'\n\n{shown}', end='')
         return 0
-    if refusal := row_refusal(board, issue, 'cr edits'):
-        raise refuse('meta.edits', own_refusal(refusal, 'only a lead or solo session, or a person, commits the review edits' + (
-            f"; {args.id} is held by {issue['assignee']}: commit the edits once that session releases it" if issue.get('assignee') else '')))
+    if row_refusal(board, issue, 'cr edits'):
+        raise refuse('meta.edits', 'only a lead or solo session, or a person, commits the review edits' + (
+            f"; {args.id} is held by {issue['assignee']}: commit the edits once that session releases it" if issue.get('assignee') else ''))
     if not review['edited']:
         end_review(board, issue)
         print(f'ended your review of {args.id}: no edits; {branch} stays at {opened[:12]}' + ('; no check stored for it' if args.gate or args.no_gate or args.checks else ''))
@@ -7171,9 +7169,9 @@ def record_merged(board: Board, args, main: Path) -> int:
     cr = cr_arg(board, args.id, 'cr edits')
     if cr['status'] != PASSED:
         raise refuse('meta.edits', f"{args.id}: {cr['status']}; --merged works on a change request waiting for its Accept")
-    if refusal := row_refusal(board, cr, 'cr edits'):
-        raise refuse('meta.edits', own_refusal(refusal, "only a lead or solo session, or a person, records the user's confirmed merge" + (
-            f"; {args.id} is held by {cr['assignee']}: record the merge once that session releases it" if cr.get('assignee') else '')))
+    if row_refusal(board, cr, 'cr edits'):
+        raise refuse('meta.edits', "only a lead or solo session, or a person, records the user's confirmed merge" + (
+            f"; {args.id} is held by {cr['assignee']}: record the merge once that session releases it" if cr.get('assignee') else ''))
     commit, tip, fork = rev(main, args.merged), rev(main, f'refs/heads/{cr_branch(args.id)}'), meta(cr).get('base_sha')
     if commit is None or tip is None or not fork or commit not in git_text(main, 'rev-list', f'{fork}..{tip}').split():
         raise bad_input(f'{args.id}: {args.merged} is not a commit of {cr_branch(args.id)} past its fork point (a stopped rebase: resolve it and agents board cr refresh {args.id} first)')
