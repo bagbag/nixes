@@ -27,7 +27,8 @@ describe('engine contract', () => {
     expect(parseRound(ENGINE_CONTRACT.ask).batch?.marker).toBe('round:r1:1')
     expect(parseRound(ENGINE_CONTRACT.ask).batch?.notice).toMatch(/^\*\*Cache\*\*\n\nProblem: .*\n\nCases: /)  // the text the console prints between turns
     expect(parseRound(ENGINE_CONTRACT.answered).questions[0]?.answeredAt).toBe('2026-01-01T00:00:00Z')
-    expect(parseRound(ENGINE_CONTRACT.closed).next).toEqual({ release: { count: 1 } })
+    expect(parseRound(ENGINE_CONTRACT.closed).next).toBeNull()  // the release count is the console's: held decided records minus `dropped`
+    expect(parseRound(ENGINE_CONTRACT.stopped).dropped.length).toBeGreaterThan(0)  // the stopped release left its records a drop reason
     expect(parseRound(ENGINE_CONTRACT.check).next).toBeNull()
     // the stopped release dropped its record from the default set: no release beside the proposal
     expect(parseRound(ENGINE_CONTRACT.proposed).next).toEqual({

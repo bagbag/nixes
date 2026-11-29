@@ -5,7 +5,7 @@ import contextlib
 
 from .base import CAP_CHOICES, CHECK_CAP, CHECKED_LIMIT, PASSES, ProtocolError
 from . import schema, words
-from .engine import Context, Step, by_id, fail, questions, touch, unresolved
+from .engine import Context, Step, by_id, fail, observed_origin, questions, touch, unresolved
 from .questions import apply_updates, describe, disclosure_error, refuse_all, strong_errors
 from .told import report_format
 from .away import away_cap
@@ -51,12 +51,15 @@ def rescope_check(ctx: Context, ids: list[str]) -> None:
     fresh_check(ctx)
 
 
+def queue_step_back(ctx: Context, **check_fields) -> None:
+    """Sets the check's fields and queues its next step-back, on the focused questions still in the round."""
+    ctx.round['check'].update(check_fields)
+    ctx.set_pending('step-back', with_goal(ctx, rescope_ids(ctx)))
+
+
 def start_base(ctx: Context) -> None:
     """Queue a full or focused step-back pass, then a fresh-turn confirmation."""
-    check = ctx.round['check']
-    ids = rescope_ids(ctx)
-    check['confirming'] = False
-    ctx.set_pending('step-back', with_goal(ctx, ids))
+    queue_step_back(ctx, confirming=False)
 
 
 def check_enter(ctx: Context) -> str | None:
@@ -111,8 +114,7 @@ def next_cycle(ctx: Context) -> str:
             return away_cap(ctx)
         cap_batch(ctx)
         return 'check'
-    check.update(cycle=check['cycle'] + 1, changes=0, expect='step-back', converged=False, confirming=True)
-    ctx.set_pending('step-back', with_goal(ctx, rescope_ids(ctx)))
+    queue_step_back(ctx, cycle=check['cycle'] + 1, changes=0, expect='step-back', converged=False, confirming=True)
     return 'check'
 
 
@@ -274,10 +276,7 @@ def challenge_errors(ctx: Context, report: dict, scope: list[str], updates: list
 def record_pass(ctx: Context, report: dict) -> tuple[str, int, str]:
     schema.require(schema.PassReport, report, 'pass', due=('pass',))
     command = report['pass']
-    observed = ctx.round['observed']
-    if not ctx.codex and command not in observed:  # Codex has no console to observe its runs
-        fail(words.no_run(command, ctx.round['pending']))
-    origin = (observed.get(command) or {}).get('origin', 'model')
+    origin = observed_origin(ctx, command, ctx.round['pending'])
     kind, scoped = pass_kind(ctx, command)
     key, scope = pass_scope(ctx, command, kind, scoped)
     describe(ctx, report.get('round'), 'pass report', required=False)
@@ -300,7 +299,7 @@ def record_pass(ctx: Context, report: dict) -> tuple[str, int, str]:
     refuse_all(errors)
     if key:
         mark_covered(ctx, key, [*scope, *ctx.applied, *ctx.added])
-    observed.pop(command, None)
+    ctx.round['observed'].pop(command, None)
     ctx.round['check']['last'][command] = {'changes': changes, 'origin': origin}
     ctx.round['lastPass'] = {'pass': command, 'questions': list(dict.fromkeys([*ctx.applied, *ctx.added]))}  # in or out of sequence
     ctx.log('pass', command=command, changes=changes, questions=list(dict.fromkeys(ctx.applied)), added=ctx.added,
@@ -359,18 +358,13 @@ def check_accept(ctx: Context, report: dict) -> str:
     if command != expected or not settled:
         if changes:
             check.pop('challenge', None)
-            check.update(changes=0, expect='step-back', converged=False, challenged=False, confirming=True)
-            ctx.set_pending('step-back', with_goal(ctx, rescope_ids(ctx)))
+            queue_step_back(ctx, changes=0, expect='step-back', converged=False, challenged=False, confirming=True)
         return 'check'
     if command == 'step-back':
-        if needs_related(ctx):
-            check.update(changes=changes, confirming=True)
-            ctx.set_pending('step-back', with_goal(ctx, rescope_ids(ctx)))
-            return 'related'
-        if not check.get('confirming'):
-            check.update(changes=changes, confirming=True)
-            ctx.set_pending('step-back', with_goal(ctx, rescope_ids(ctx)))
-            return 'check'
+        related = needs_related(ctx)
+        if related or not check.get('confirming'):
+            queue_step_back(ctx, changes=changes, confirming=True)
+            return 'related' if related else 'check'
         if changes:
             check['changes'] += changes
             return next_cycle(ctx)
@@ -378,8 +372,7 @@ def check_accept(ctx: Context, report: dict) -> str:
         return gate_ask(ctx)
     check.update(challenged=not changes, challengeRan=True)
     if changes and not check['askNow']:
-        check.update(expect='step-back', confirming=True, changes=0, focusIds=[])
-        ctx.set_pending('step-back', with_goal(ctx, rescope_ids(ctx)))
+        queue_step_back(ctx, expect='step-back', confirming=True, changes=0, focusIds=[])
         return 'check'
     return gate_ask(ctx)
 

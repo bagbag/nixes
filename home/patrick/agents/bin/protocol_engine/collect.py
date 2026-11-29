@@ -4,7 +4,7 @@ from __future__ import annotations
 from .base import CLASSES, COLLECT_VIEWS, ProtocolError, lines
 from . import schema, words
 from .store import next_id
-from .boards import foreign_holds, read_counts, session_of, take_and_claim, view_rows
+from .boards import foreign_holds, session_of, take_and_claim, view_rows
 from .engine import Context, fail
 from .told import first_time, report_hint
 
@@ -209,7 +209,6 @@ def read_listing(ctx: Context) -> None:
     if not ctx.board or ctx.round.get('scope') == 'discussion':
         return  # a discussion round's points come from the model; board items join through Related
     found, position = read_open(ctx)
-    ctx.state['counts'] = read_counts(found)
     ctx.round['items'], ctx.round['heldElsewhere'] = open_items(ctx, found, position)
     errors = named_errors(ctx, ctx.round.get('named') or [], ctx.round['items'], ctx.round['heldElsewhere'])
     if errors:

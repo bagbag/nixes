@@ -11467,7 +11467,7 @@ def test_protocol(root: Path, part: str) -> None:
             batch = shown(cwd=repo)["batch"]
             proto("answer", "--origin", "dialog", stdin={"marker": batch["marker"], "answers": {q["question"]: "Keep" for q in batch["questions"]}}, cwd=repo)
             view = shown(cwd=repo)
-            proto("step", stdin={"records": {q["id"]: {"rationale": "R.", "ruleOwner": "docs/x.md"} for q in view["questions"]}}, cwd=repo)
+            board_round.closed = proto("step", stdin={"records": {q["id"]: {"rationale": "R.", "ruleOwner": "docs/x.md"} for q in view["questions"]}}, cwd=repo).stdout
             return view["round"]
 
         def item_status(rid):
@@ -11488,9 +11488,9 @@ def test_protocol(root: Path, part: str) -> None:
         if part == "rounds-a":
             # No open round (R-B3): the null shape, `pending` null, exit 0.
             empty = shown()
-            if empty != {"version": 2, "session": "0000-lead0001", "protocol": None, "round": None, "title": None, "summary": None, "subject": None,
+            if empty != {"version": 3, "session": "0000-lead0001", "protocol": None, "round": None, "title": None, "summary": None, "subject": None,
                          "step": None, "check": None,
-                         "pending": None, "questions": [], "retired": [], "batch": None, "counts": None, "progress": None, "log": [],
+                         "pending": None, "questions": [], "retired": [], "batch": None, "dropped": [], "progress": None, "log": [],
                          "records": [], "stopped": None, "next": None} \
                     or proto("pending").stdout.strip() != "null" or proto("status", "--line").stdout.strip() != "protocol: no open round":
                 raise ValueError(f"protocol without a round: {empty}")
@@ -11568,11 +11568,9 @@ def test_protocol(root: Path, part: str) -> None:
                     or "create or reopen" in accept or "Decision records hold work items" in accept:
                 raise ValueError("Accept must rely on round holds and return a design CR directly")
 
-            # r22-q158: a view or count the board's health JSON lacks is named, not read as no items or a zero count.
-            for key, omitted, needle in (("omitItems", "toAccept", "no items view `toAccept`"),
-                                         ("omitItems", "forUser", "no items view `forUser`"), ("omitCounts", "toPlan", "no count `toPlan`"),
-                                         ("omitCounts", "questions", "no count `questions`")):
-                patch_config(**{key: [omitted]})
+            # r22-q158: a view the board's health JSON lacks is named, not read as no items (a missing count: at the close, in the d-part).
+            for omitted, needle in (("toAccept", "no items view `toAccept`"), ("forUser", "no items view `forUser`")):
+                patch_config(omitItems=[omitted])
                 refused("start", "round", needle=needle, cwd=repo)
                 if shown(cwd=repo)["round"] is not None:
                     proto("abandon", cwd=repo)
@@ -12976,8 +12974,8 @@ def test_protocol(root: Path, part: str) -> None:
             closed = proto("step", stdin={"records": {q["id"]: {"rationale": "R.", "ruleOwner": "docs/x.md"} for q in asked["questions"]}},
                            cwd=repo).stdout
             if not re.fullmatch(r"r\d+ · recorded q\d+, q\d+ · round closed · next: release \(/release-round or ask\)", closed.splitlines()[0]) \
-                    or shown(cwd=repo)["round"] is not None or shown(cwd=repo)["next"] != {"release": {"count": 2}}:
-                raise ValueError(f"a round with board records must close naming the release:\n{closed}")
+                    or shown(cwd=repo)["round"] is not None or shown(cwd=repo)["next"] is not None or "takes all 2 decided records" not in closed:
+                raise ValueError(f"a round with board records must close naming the release and its size:\n{closed}")
             rule_owner = f"## Question\nR1?\n\n## Rule owner\ndocs/x.md#{anchor}; fx-pend\n"
             configure(items={"fx-r1": {"status": "decided", "issue_type": "decision", "title": "R1", "assignee": "lead0001",
                                        "description": rule_owner},
@@ -13494,13 +13492,11 @@ def test_protocol(root: Path, part: str) -> None:
             first = board_round("fx-d1", "fx-d2")
             board_round("fx-d3")
             calls()
-            if shown(cwd=repo)["next"] != {"release": {"count": 3}} or calls():
-                raise ValueError(f"the count is the decided records held here, a worker's included, another session's out: {shown(cwd=repo)['next']}")
+            if "takes all 3 decided records" not in board_round.closed or shown(cwd=repo)["next"] is not None or calls():
+                raise ValueError(f"the close counts the decided records held here, a worker's included, another session's out, from its own read:\n{board_round.closed}")
             patch_config(items={**items, "fx-d5": {**items["fx-d3"], "title": "FX-D5"}})  # decided outside any round, held here
-            if shown(cwd=repo)["next"] != {"release": {"count": 3}} or "count 4" in proto("next", cwd=repo).stdout:
-                raise ValueError("show reads the saved count; `protocol next` reads the board")
-            if shown(cwd=repo)["next"] != {"release": {"count": 4}}:
-                raise ValueError(f"protocol next saves the count: {shown(cwd=repo)['next']}")
+            if shown(cwd=repo)["next"] is not None or shown(cwd=repo)["dropped"] != [] or calls():
+                raise ValueError("show stores no count and reads no board")
             bare = json.loads(proto("pass", "--origin", "composer", stdin={"command": "release-round", "args": "", "pending": None}, cwd=repo).stdout)
             if [r["id"] for r in bare["records"]] != ["fx-d1", "fx-d2", "fx-d3", "fx-d5"] or bare["title"] != "the session's records":
                 raise ValueError(f"a bare release takes every decided record this session holds: {bare}")
@@ -13511,8 +13507,8 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"records": {"fx-d1": "unchanged", "fx-d2": {"change": "c", "reach": "contained", "why": "w", "touches": "decision"}}}, cwd=repo)
             proto("abandon", cwd=repo)
             after = json.loads((session_dir / "state.json").read_text())
-            if after.get("dropReasons") != before.get("dropReasons") or after.get("releasable") != before.get("releasable") or shown(cwd=repo)["next"] != {"release": {"count": 4}}:
-                raise ValueError("an abandoned release must change no drop reason and no count")
+            if after.get("dropReasons") != before.get("dropReasons") or after.get("dropped") != before.get("dropped"):
+                raise ValueError("an abandoned release must change no drop reason")
             # A named release that runs to its close: the released record clears, the dropped one is out of the default set.
             proto("start", "release", "fx-d1", "fx-d2", cwd=repo)
             proto("pass", "--origin", "press", stdin={"command": "release-round", "args": "fx-d1 fx-d2", "pending": None}, cwd=repo)
@@ -13523,20 +13519,25 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"a record that left the set asks no dialog: the typed go stands: {shown(cwd=repo)}")
             proto("step", stdin={"owners": {"fx-d1": [{"none": {"reason": "covered by the rule"}}]}}, cwd=repo)
             dropped = json.loads((session_dir / "state.json").read_text())["dropReasons"]
-            if list(dropped) != ["fx-d2"] or "changed (contained)" not in dropped["fx-d2"] or shown(cwd=repo)["next"] != {"release": {"count": 1}}:
-                raise ValueError(f"a closed release records the dropped record's reason and counts the rest: {dropped} {shown(cwd=repo)['next']}")
+            if list(dropped) != ["fx-d2"] or "changed (contained)" not in dropped["fx-d2"] or shown(cwd=repo)["dropped"] != ["fx-d2"]:
+                raise ValueError(f"a closed release records the dropped record's reason, which show names: {dropped} {shown(cwd=repo)['dropped']}")
             # A stop gives each stopped record a reason, named or bare; a bare release then leaves them out.
             proto("start", "release", cwd=repo)
             proto("step", stdin={"records": {"fx-d3": {"change": "the premise moved", "reach": "spreads"}}}, cwd=repo)
             reasons = json.loads((session_dir / "state.json").read_text())["dropReasons"]
-            if sorted(reasons) != ["fx-d2", "fx-d3"] or "premise moved" not in reasons["fx-d3"] or shown(cwd=repo)["next"] is not None:
-                raise ValueError(f"a stop must give each stopped record a reason and leave the default set empty: {reasons}")
+            if sorted(reasons) != ["fx-d2", "fx-d3"] or "premise moved" not in reasons["fx-d3"] or shown(cwd=repo)["dropped"] != ["fx-d2", "fx-d3"]:
+                raise ValueError(f"a stop must give each stopped record a reason, which show names: {reasons}")
             refused("start", "release", needle="was dropped or stopped by a release", cwd=repo)
             # A re-recording clears the reason: the record is in the default set again.
             board_round("fx-d3")
             again = json.loads((session_dir / "state.json").read_text())["dropReasons"]
-            if "fx-d3" in again or shown(cwd=repo)["next"] != {"release": {"count": 1}}:
-                raise ValueError(f"a re-recording must clear the drop reason: {again} {shown(cwd=repo)['next']}")
+            if "fx-d3" in again or shown(cwd=repo)["dropped"] != ["fx-d2"] or "takes all 1 decided record " not in board_round.closed:
+                raise ValueError(f"a re-recording must clear the drop reason: {again} {shown(cwd=repo)['dropped']}")
+            patch_config(omitCounts=["toPlan"])  # r22-q158: a count the board's health JSON lacks is named at the close, not read as zero
+            board_round("fx-d3")
+            if "no count `toPlan`" not in board_round.closed or "Board counts unavailable" not in board_round.closed:
+                raise ValueError(f"a close names the count the board lacks:\n{board_round.closed}")
+            patch_config(omitCounts=[])
             edit_state(lambda document: document.update(dropReasons={}))
             # A named stop gives its reasons too.
             proto("start", "release", "fx-d3", cwd=repo)
@@ -13589,8 +13590,8 @@ def test_protocol(root: Path, part: str) -> None:
             patch_config(items={rid: row for rid, row in items.items() if rid != "fx-d3"})
             calls()
             proto("next", cwd=repo)
-            if ["health", "--json", "--items", "decided"] not in [c["args"] for c in calls()] or shown(cwd=repo)["next"] != {"release": {"count": 2}}:
-                raise ValueError("protocol next must read the board and save the count")
+            if ["health", "--json", "--items", "decided"] in [c["args"] for c in calls()] or shown(cwd=repo)["next"] is not None:
+                raise ValueError("protocol next prints the seeds and keeps no count")
             patch_config(items=items)
             # Board check: the step reads no `board check` (revisions are its `revises` class, judged by meaning).
             proto("start", "release", "fx-d1", cwd=repo)
@@ -14285,7 +14286,7 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"abandon must close an older open round and write the current version, keeping other keys: {saved}")
             saved["version"] = 1
             stale.write_text(json.dumps(saved), encoding="utf-8")
-            if shown()["version"] != 2 or json.loads(stale.read_text(encoding="utf-8"))["version"] != 1:
+            if shown()["version"] != 3 or json.loads(stale.read_text(encoding="utf-8"))["version"] != 1:
                 raise ValueError("an older state with no open round reads as current, and a read saves nothing")
             # An older round whose checkout is gone: abandon's claim release fails as a refusal, and the round still closes.
             old_check = {**old_round, "protocol": "round", "id": "r8", "step": "check", "repo": str(tmp / "moved-away"), "claimed": ["x-1"]}

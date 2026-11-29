@@ -1,9 +1,12 @@
 """Steps, protocols, the call context, the protocol registry and question accessors."""
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from .base import ProtocolError
 from .store import Store, next_id
 from .boards import Board
+from . import words
 
 
 # Engine: a protocol is a definition of steps; each step has an entry hook (side effects, may redirect), a
@@ -19,6 +22,12 @@ class Protocol:
         self.name, self.steps = name, {step.name: step for step in steps}
 
 
+class BoardRead(NamedTuple):
+    """One close's fresh board read (`record.refresh_board`): the counts the Board line prints and the size of a bare release."""
+    counts: dict
+    releasable: int
+
+
 class Context:
     def __init__(self, store: Store, state: dict, entry: dict, board: Board | None):
         self.store, self.state, self.entry, self.board = store, state, entry, board
@@ -27,6 +36,7 @@ class Context:
         self.complete = False  # a read the model asked for (`show`): says everything, records nothing as told
         self.formats: dict[str, str] = {}  # report formats the step text offered, by kind (a refused report reprints them)
         self.messages: list[str] = []  # said once, ahead of the step's instructions
+        self.board_read: BoardRead | None = None  # this call's close read; never saved (the board owns the counts)
         self.applied, self.added = [], []  # this call's updates: changed ids, new ids
 
     @property
@@ -54,6 +64,19 @@ class Context:
 
 def fail(message: str):
     raise ProtocolError(message)
+
+
+def observed_origin(ctx: Context, command: str, pending: dict | None, ran_without: str | None = None) -> str:
+    """The origin of the console's observed run of a pass (`model` in Codex, which has no console to observe its runs). A report
+    with no run since the last one is refused; with `ran_without` (what the pending pass's arguments named), so is a run
+    that did not carry the pending pass's id."""
+    run = ctx.round['observed'].get(command)
+    if not ctx.codex:
+        if run is None:
+            fail(words.no_run(command, pending))
+        if ran_without and run.get('pending') != (pending or {}).get('id'):
+            fail(f"/{command} ran without {ran_without}")
+    return (run or {}).get('origin', 'model')
 
 
 def questions(ctx: Context, *statuses: str) -> list[dict]:

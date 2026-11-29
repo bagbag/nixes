@@ -67,6 +67,7 @@ def next_text(ctx: Context) -> str:
     )
 
 
+PROPOSAL_KEYS = set(schema.names(schema.Proposal))
 PROPOSAL_FIELDS = set(schema.names(schema.ProposalRound))
 QUESTION_NAME = re.compile(r'(?<![\w-])q\d+\b')  # a round's question id
 ITEM_CANDIDATE = re.compile(r'\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*\b')  # hyphenated words: an id only when the board knows it
@@ -106,7 +107,7 @@ def proposal_errors(ctx: Context, raw) -> tuple[list[str], dict[int, dict[str, s
     """Every error in a proposal (structure, plain words, leading ids against the board) and the leading ids' titles per row."""
     if not isinstance(raw, dict):
         return ['stdin must be an object with `rounds`'], {}
-    errors = [f"unknown fields {', '.join(sorted(set(raw) - {'rounds'}))}"] if set(raw) - {'rounds'} else []
+    errors = [f"unknown fields {', '.join(sorted(set(raw) - PROPOSAL_KEYS))}"] if set(raw) - PROPOSAL_KEYS else []
     rounds = raw.get('rounds', [])
     if shape := schema.problems(schema.Proposal, raw):
         return [*errors, *shape], {}

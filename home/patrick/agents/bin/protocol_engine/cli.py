@@ -252,10 +252,9 @@ def cli(argv: list[str]) -> int:
     try:
         session, entry = resolve_session(args.session)
         store = Store(session)
-        write = args.command not in ('show', 'pending', 'status')  # `scope` persists its one-time told mark; `next` saves the board's release count
+        write = args.command not in ('show', 'pending', 'status')  # `scope` persists its one-time told mark
         with store.locked(write):
             state = store.load(abandoning=args.command == 'abandon')
-            scope_snapshot = copy.deepcopy(state) if args.command == 'scope' else None
             open_round = state.get('round') if (state.get('round') or {}).get('step') not in (None, 'closed') else None
             if open_round:
                 repo = open_round.get('repo')  # the round keeps the board it started on, or none (--no-board)
@@ -271,9 +270,9 @@ def cli(argv: list[str]) -> int:
             output = run(ctx, args)
             if write:
                 save = True
-                if scope_snapshot is not None:
+                if args.command == 'scope':  # a read: only its one-time told mark persists, whatever else it set on the state
                     told = state.get('told')
-                    state = scope_snapshot
+                    state = store.load()
                     save = told != state.get('told')
                     if told is None:
                         state.pop('told', None)
@@ -308,135 +307,188 @@ def log_refusal(args, error: ProtocolError) -> None:
             store.flush()
 
 
-def run(ctx: Context, args) -> str:
-    command = args.command
-    if command == 'show':
-        ctx.complete = True  # the model asked: everything, whatever it was told
-        if args.ids:
-            return show_questions(ctx, args.ids)
-        return json.dumps(show_json(ctx), indent=1, ensure_ascii=False) if args.json else show_markdown(ctx)
-    if command == 'pending':
-        return json.dumps(pending_view(ctx))
-    if command == 'compacted':
-        ctx.state['told'] = []
-        ctx.state.pop('rows', None)
-        ctx.store.log({'round': (ctx.round or {}).get('id'), 'event': 'compacted'})
-        return words.COMPACTED
-    if command == 'status':
-        return status_line(ctx)
-    if command == 'next' and not args.set:
-        if ctx.board:
-            refresh_board(ctx)
-        return '\n'.join([*ctx.messages, next_text(ctx)])
-    schema.CALLER.set(command)
-    open_step = f"{ctx.round['protocol']} {ctx.round['step']}" if command == 'step' and ctx.round else ''
-    report = schema.without_nulls(read_stdin(), schema.verb_forms(command, open_step))
-    if command == 'next':
-        return set_proposal(ctx, report)
-    if command == 'start':
-        start(ctx, args.name, report, 'discussion' if args.discussion else 'board', args.no_board, args.ids, args.topic, args.proposal, args.subject)
-        prune(ctx.store)
-        return instructions(ctx)
-    if command == 'pass':
-        schema.require(schema.PassRun, report)
-    if command == 'pass' and args.origin == 'model-reported' and report['command'] != 'release-round':
-        fail('pass: origin model-reported reports only the user\'s /release-round')
-    if command == 'pass' and report['command'] == 'release-round':
-        note = stamp_release(ctx, args.origin, report.get('args') or '', report.get('quote'))
-        ctx.messages.insert(0, note)
-        ctx.complete = True  # the console does not forward this note: nothing here counts as told
-        return json.dumps({**show_json(ctx), 'note': instructions(ctx)}, indent=1, ensure_ascii=False)
-    if command == 'dropped':  # a late drop may follow the round's close
-        drop_report(ctx, report)
-        return ''
-    if command == 'nudged':  # also with no round open: the press said so, and that use counts too
-        nudge_report(ctx, report)
-        return ''
-    if command == 'scope':  # no round open: nothing to name
-        if ctx.round and ctx.round.get('protocol') == 'release':
-            from .release_checks import start_scope as release_start_scope
-            result = release_start_scope(ctx, report)
-        else:
-            result = start_scope(ctx, report)
-        return json.dumps(result, ensure_ascii=False)
+def show_reply(ctx: Context, **extra) -> str:
+    """`show --json`'s state with the keys this call adds (`note`, `echo`)."""
+    return json.dumps({**show_json(ctx), **extra}, indent=1, ensure_ascii=False)
+
+
+def open_round(ctx: Context) -> dict:
     r = ctx.round
     if not r or r['step'] == 'closed':
         fail('no open round: protocol start round')
-    if command == 'step' and ctx.away and r['batch']:
+    return r
+
+
+def formatted(ctx: Context, move, report: dict, formats: str) -> str:
+    """Enters the step `move` returns; a refusal repeats the report format of the verb."""
+    try:
+        ctx.go(move(ctx, report))
+    except ProtocolError as error:
+        raise ProtocolError(str(error), formats=formats) from None
+    return instructions(ctx)
+
+
+# Verbs that read: they take no stdin.
+
+def run_show(ctx: Context, args) -> str:
+    ctx.complete = True  # the model asked: everything, whatever it was told
+    if args.ids:
+        return show_questions(ctx, args.ids)
+    return show_reply(ctx) if args.json else show_markdown(ctx)
+
+
+def run_compacted(ctx: Context, args) -> str:
+    ctx.state['told'] = []
+    ctx.state.pop('rows', None)
+    ctx.store.log({'round': (ctx.round or {}).get('id'), 'event': 'compacted'})
+    return words.COMPACTED
+
+
+READS = {'show': run_show, 'pending': lambda ctx, args: json.dumps(pending_view(ctx)), 'compacted': run_compacted,
+         'status': lambda ctx, args: status_line(ctx)}
+
+
+# Verbs that take a report on stdin and need no open round.
+
+def run_next(ctx: Context, args, report: dict) -> str:
+    return set_proposal(ctx, report)
+
+
+def run_start(ctx: Context, args, report: dict) -> str:
+    start(ctx, args.name, report, 'discussion' if args.discussion else 'board', args.no_board, args.ids, args.topic, args.proposal, args.subject)
+    prune(ctx.store)
+    return instructions(ctx)
+
+
+def run_pass(ctx: Context, args, report: dict) -> str:
+    schema.require(schema.PassRun, report)
+    pass_command = report['command']
+    if args.origin == 'model-reported' and pass_command != 'release-round':
+        fail('pass: origin model-reported reports only the user\'s /release-round')
+    if pass_command == 'release-round':
+        note = stamp_release(ctx, args.origin, report.get('args') or '', report.get('quote'))
+        ctx.messages.insert(0, note)
+        ctx.complete = True  # the console does not forward this note: nothing here counts as told
+        return show_reply(ctx, note=instructions(ctx))
+    r = open_round(ctx)
+    if r['protocol'] == 'round' and args.origin == 'model':
+        raise ProtocolError('only the Claude console starts a round pass; a Skill call alone is not a run')
+    # Observation only: the pending pass stays until its report (`step`), so the console can tell a pass turn
+    # that ended without one.
+    stamp = report.get('pending')
+    r['observed'][pass_command] = {'origin': args.origin, 'pending': stamp if isinstance(stamp, str) else None}
+    ctx.log('pass-start', command=pass_command, args=report.get('args') or '', origin=args.origin,
+            pending=report.get('pending'))
+    return show_reply(ctx, note=None)
+
+
+def run_dropped(ctx: Context, args, report: dict) -> str:  # a late drop may follow the round's close
+    drop_report(ctx, report)
+    return ''
+
+
+def run_nudged(ctx: Context, args, report: dict) -> str:  # also with no round open: the press said so, and that use counts too
+    nudge_report(ctx, report)
+    return ''
+
+
+def run_scope(ctx: Context, args, report: dict) -> str:  # no round open: nothing to name
+    if ctx.round and ctx.round.get('protocol') == 'release':
+        from .release_checks import start_scope as release_start_scope
+        result = release_start_scope(ctx, report)
+    else:
+        result = start_scope(ctx, report)
+    return json.dumps(result, ensure_ascii=False)
+
+
+REPORTS = {'next': run_next, 'start': run_start, 'pass': run_pass, 'dropped': run_dropped, 'nudged': run_nudged, 'scope': run_scope}
+
+
+# Verbs that take a report on stdin in an open round (`r`).
+
+def run_step(ctx: Context, args, report: dict, r: dict) -> str:
+    if ctx.away and r['batch']:
         ctx.go(withdraw_away(ctx))  # its questions settle as away at this step: the report waits for the new step text
         return instructions(ctx)
-    if command == 'step':
-        step = PROTOCOLS[r['protocol']].steps[r['step']]
-        before = copy.deepcopy(ctx.state)
-        try:
-            unknown, accepted = schema.unknown_keys(open_step, report)
-            if unknown:
-                fail(words.step_unknown_keys(open_step, unknown, accepted))
-            ctx.go(step.accept(ctx, report))
-        except ProtocolError as error:
-            raise ProtocolError(str(error), formats=refused_formats(ctx, step, report, before)) from None
+    step = PROTOCOLS[r['protocol']].steps[r['step']]
+    open_step = f"{r['protocol']} {r['step']}"
+    before = copy.deepcopy(ctx.state)
+    try:
+        unknown, accepted = schema.unknown_keys(open_step, report)
+        if unknown:
+            fail(words.step_unknown_keys(open_step, unknown, accepted))
+        ctx.go(step.accept(ctx, report))
+    except ProtocolError as error:
+        raise ProtocolError(str(error), formats=refused_formats(ctx, step, report, before)) from None
+    return instructions(ctx)
+
+
+def run_say(ctx: Context, args, report: dict, r: dict) -> str:
+    schema.require_needs(schema.Say, report)
+    r['messages'].append({'text': report['text'], 'origin': args.origin, 'at': utcnow()})
+    return show_reply(ctx, note=None)
+
+
+def run_answer(ctx: Context, args, report: dict, r: dict) -> str:
+    answering = args.command == 'answer'
+    batch = r['batch'] if answering else None
+    try:
+        note = answer(ctx, report, args.origin) if answering else decline(ctx, report, args.origin)
+    except ProtocolError as error:
+        raise ProtocolError(str(error), formats=words.CHAT_FORMAT if args.origin == 'chat' else '') from None
+    ctx.messages.insert(0, note)
+    if args.origin != 'dialog':  # the model reads this result: the note alone (the console's dialog path reads the state)
         return instructions(ctx)
-    if command == 'edit':
-        try:
-            ctx.go(edit_round(ctx, report))
-        except ProtocolError as error:
-            raise ProtocolError(str(error), formats=words.EDIT_FORMAT) from None
-        return instructions(ctx)
-    if command == 'defer':
-        try:
-            ctx.go(defer_round(ctx, report))
-        except ProtocolError as error:
-            raise ProtocolError(str(error), formats=words.DEFER_FORMAT) from None
-        return instructions(ctx)
-    if command == 'say':
-        schema.require_needs(schema.Say, report)
-        r['messages'].append({'text': report['text'], 'origin': args.origin, 'at': utcnow()})
-        return json.dumps({**show_json(ctx), 'note': None}, indent=1, ensure_ascii=False)
-    if command in ('answer', 'decline'):
-        batch = r['batch'] if command == 'answer' else None
-        try:
-            note = answer(ctx, report, args.origin) if command == 'answer' else decline(ctx, report, args.origin)
-        except ProtocolError as error:
-            raise ProtocolError(str(error), formats=words.CHAT_FORMAT if args.origin == 'chat' else '') from None
-        ctx.messages.insert(0, note)
-        if args.origin != 'dialog':  # the model reads this result: the note alone (the console's dialog path reads the state)
-            return instructions(ctx)
-        return json.dumps({**show_json(ctx), 'note': instructions(ctx), **({'echo': answered_line(ctx, batch, report)} if batch else {})},
-                          indent=1, ensure_ascii=False)
-    if command == 'pass':
-        pass_command = report['command']
-        if r['protocol'] == 'round' and args.origin == 'model':
-            raise ProtocolError('only the Claude console starts a round pass; a Skill call alone is not a run')
-        # Observation only: the pending pass stays until its report (`step`), so the console can tell a pass turn
-        # that ended without one.
-        stamp = report.get('pending')
-        r['observed'][pass_command] = {'origin': args.origin, 'pending': stamp if isinstance(stamp, str) else None}
-        ctx.log('pass-start', command=pass_command, args=report.get('args') or '', origin=args.origin,
-                pending=report.get('pending'))
-        return json.dumps({**show_json(ctx), 'note': None}, indent=1, ensure_ascii=False)
-    if command == 'restart':
-        restart(ctx, args.ids, args.quote)
-        return instructions(ctx)
-    if command == 'resume':
-        check = r['check']
-        if r['step'] != 'check' or not check.get('paused'):
-            fail('the check loop is not paused')
-        check.update(paused=False, cap=check['cycle'] + CHECK_CAP)
-        if r['batch'] and r['batch']['cap']:
-            r['batch'] = None
-        next_cycle(ctx)
-        return instructions(ctx)
-    if command == 'abandon':
-        if r['batch']:
-            batch_back(ctx)
-        r['pending'] = None
-        ctx.log('abandoned', step=r['step'])
-        if r['protocol'] == 'release':  # the records stay decided and held
-            r['step'] = 'closed'
-            return words.release_abandoned(headline(ctx), ctx.messages, r['id'], ctx.board is not None)
-        release_claims(ctx)
+    return show_reply(ctx, note=instructions(ctx), **({'echo': answered_line(ctx, batch, report)} if batch else {}))
+
+
+def run_restart(ctx: Context, args, report: dict, r: dict) -> str:
+    restart(ctx, args.ids, args.quote)
+    return instructions(ctx)
+
+
+def run_resume(ctx: Context, args, report: dict, r: dict) -> str:
+    check = r['check']
+    if r['step'] != 'check' or not check.get('paused'):
+        fail('the check loop is not paused')
+    check.update(paused=False, cap=check['cycle'] + CHECK_CAP)
+    if r['batch'] and r['batch']['cap']:
+        r['batch'] = None
+    next_cycle(ctx)
+    return instructions(ctx)
+
+
+def run_abandon(ctx: Context, args, report: dict, r: dict) -> str:
+    if r['batch']:
+        batch_back(ctx)
+    r['pending'] = None
+    ctx.log('abandoned', step=r['step'])
+    if r['protocol'] == 'release':  # the records stay decided and held
         r['step'] = 'closed'
-        if ctx.board and any(q.get('recorded') not in (None, 'deferred', 'waiting', 'file') for q in r['questions']):
-            refresh_board(ctx)  # records written before the abandon are decided and held
-        return words.round_abandoned(headline(ctx), ctx.messages, r['id'], abandon_note(r['questions']))
-    fail(f'unknown command {command}')
+        return words.release_abandoned(headline(ctx), ctx.messages, r['id'], ctx.board is not None)
+    release_claims(ctx)
+    r['step'] = 'closed'
+    if ctx.board and any(q.get('recorded') not in (None, 'deferred', 'waiting', 'file') for q in r['questions']):
+        refresh_board(ctx)  # records written before the abandon are decided and held: the headline names the release
+    return words.round_abandoned(headline(ctx), ctx.messages, r['id'], abandon_note(r['questions']))
+
+
+ROUND = {'step': run_step, 'say': run_say, 'answer': run_answer, 'decline': run_answer, 'restart': run_restart, 'resume': run_resume,
+         'abandon': run_abandon,
+         'edit': lambda ctx, args, report, r: formatted(ctx, edit_round, report, words.EDIT_FORMAT),
+         'defer': lambda ctx, args, report, r: formatted(ctx, defer_round, report, words.DEFER_FORMAT)}
+
+
+def run(ctx: Context, args) -> str:
+    command = args.command
+    if command in READS:
+        return READS[command](ctx, args)
+    if command == 'next' and not args.set:
+        return next_text(ctx)
+    schema.CALLER.set(command)
+    open_step = f"{ctx.round['protocol']} {ctx.round['step']}" if command == 'step' and ctx.round else ''
+    report = schema.without_nulls(read_stdin(), schema.verb_forms(command, open_step))
+    if command in REPORTS:
+        return REPORTS[command](ctx, args, report)
+    handler = ROUND.get(command) or fail(f'unknown command {command}')
+    return handler(ctx, args, report, open_round(ctx))

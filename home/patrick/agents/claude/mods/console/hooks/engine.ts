@@ -10,7 +10,7 @@ import type {
 
 type $ = EngineInterface
 
-export const CONTRACT_VERSION = 2
+export const CONTRACT_VERSION = 3
 export const ROUND_ROLES: readonly string[] = ['lead', 'solo', 'autopilot']
 export const PASS_COMMANDS: readonly string[] = ['step-back', 'ground', 'challenge-rulings']
 
@@ -399,7 +399,7 @@ export function parseRound(value: unknown): ConsoleRound {
     questions: list(raw.questions).map(parseQuestion),
     retired: list(raw.retired).map(parseRetired).filter(one => one.id !== ''),
     batch: batch === null ? null : { marker: text(batch.marker), questions: list(batch.questions) as ConsoleDialogQuestion[], notice: text(batch.notice) },
-    counts: parseCounts(raw.counts),
+    dropped: list(raw.dropped).map(text).filter(id => id !== ''),
     progress: parseProgress(raw.progress),
     log: list(raw.log).map(one => ({ at: text(record(one).at), text: text(record(one).text) })).filter(one => one.text !== ''),
     records: list(raw.records).map(parseRecord).filter(one => one.id !== ''),

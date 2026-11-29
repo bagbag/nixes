@@ -77,16 +77,15 @@ def matches(value, tp) -> bool:
         return isinstance(value, dict) and not problems(tp, value)
     if tp is Text:
         return isinstance(value, str) and bool(value.strip())
-    if tp is Rows or origin is Rows:
-        return isinstance(value, list) and bool(value) and all(matches(item, get_args(tp)[0]) for item in value if get_args(tp))
+    if tp is Rows or origin is Rows or origin is list or tp is list:
+        nonempty = tp is Rows or origin is Rows
+        return isinstance(value, list) and (bool(value) or not nonempty) and all(matches(item, get_args(tp)[0]) for item in value if get_args(tp))
     if origin is Literal:
         return value in get_args(tp)
     if origin in (Union, UnionType):
         return any(matches(value, one) for one in get_args(tp))
     if tp is NoneType:
         return value is None
-    if origin is list or tp is list:
-        return isinstance(value, list) and all(matches(item, get_args(tp)[0]) for item in value if get_args(tp))
     if origin is dict and get_args(tp):
         return isinstance(value, dict) and all(matches(k, get_args(tp)[0]) and matches(v, get_args(tp)[1]) for k, v in value.items())
     if tp is int:
@@ -129,10 +128,7 @@ def fails(spec: Spec, report: dict, due: tuple[str, ...] = ()) -> bool:
 
 def holds(tp, found: list) -> None:
     """Append the form classes `tp` is made of to `found`."""
-    if isinstance(tp, type) and getattr(tp, 'name', None) in FORMS and FORMS[tp.name] is tp:
-        found.append(tp)
-    for arg in get_args(tp):
-        holds(arg, found)
+    found.extend(one for one in flat(tp) if isinstance(one, type) and getattr(one, 'name', None) in FORMS and FORMS[one.name] is one)
 
 
 def without_nulls(value, classes):
@@ -207,9 +203,10 @@ def text_of(cls, name: str) -> str:
 
 def needs(cls, report: dict, *only: str) -> str | None:
     """The refusal naming the form's whole stdin when any of the `only` fields (else all) fails."""
-    if not any(fails(spec, report) for spec in specs(cls) if not only or spec.name in only):
+    failing = [spec for spec in specs(cls) if (not only or spec.name in only) and fails(spec, report)]
+    if not failing:
         return None
-    if inside := [spec for spec in specs(cls) if (not only or spec.name in only) and spec.name in report and detail(spec, report[spec.name])]:
+    if inside := [spec for spec in failing if spec.name in report and detail(spec, report[spec.name])]:
         return problems(cls, report, inside[0].name)[0]  # an entry is wrong: say which, not that stdin is missing
     def named(spec: Spec) -> str:
         return f'"{spec.name}"' + (f' ({spec.note})' if spec.note else '')

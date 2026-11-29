@@ -166,7 +166,8 @@ export type ConsoleRound = {
   /** The points a pass retired as entailed (r3-q18): each stays in `questions` as answered, by the session's disclosed ruling, not by you. */
   retired: ConsoleRetired[]
   batch: ConsoleBatch | null
-  counts: ConsoleCounts | null
+  /** The decided records the session holds that a release dropped or stopped (the engine's workflow fact): the console subtracts them from the board's held decided records for the release count. */
+  dropped: string[]
   progress: ConsoleProgress | null
   log: ConsoleLogLine[]
   records: ConsoleRecord[]

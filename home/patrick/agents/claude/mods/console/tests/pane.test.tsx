@@ -1158,7 +1158,7 @@ describe('long lists', () => {
     expect(protocolCallText({ args: ['show', '--json'] })).toBe('show --json')
     expect(protocolResultText('r1 · ground: q1 changed · next: step-back, cycle 2/3\nRound r1 · Check cycle 2/3: step-back next.'))
       .toBe('r1 · ground: q1 changed · next: step-back, cycle 2/3')
-    expect(protocolResultText(JSON.stringify({ version: 2, note: 'r1 · answered q1 (chat) · next: record the answers\nRecorded.' })))
+    expect(protocolResultText(JSON.stringify({ version: 3, note: 'r1 · answered q1 (chat) · next: record the answers\nRecorded.' })))
       .toBe('r1 · answered q1 (chat) · next: record the answers')
   })
 

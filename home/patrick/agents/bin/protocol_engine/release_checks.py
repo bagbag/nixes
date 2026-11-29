@@ -7,7 +7,7 @@ import json
 from .base import SCOPED_PASSES, lines
 from . import schema, words
 from .boards import statuses
-from .engine import Context, fail
+from .engine import Context, fail, observed_origin
 from .questions import disclosure_error
 from .told import report_hint
 from .release_set import HIT_CLASSES, apply_changes, drop, in_set, scoped_records, set_rows, settle_submission, stop
@@ -233,12 +233,7 @@ def scoped_accept(ctx: Context, report: dict) -> str:
     command = report.get('pass')
     if command != pending.get('command'):
         fail(f"`pass` is {pending.get('command')}, the scoped pass waiting; the other follows its report")
-    if not ctx.codex:  # Codex has no console to observe its runs
-        if command not in r['observed']:
-            fail(words.no_run(command, pending))
-        if r['observed'][command].get('pending') != pending.get('id'):
-            fail(f"/{command} ran without the revised records as its argument (`{pending.get('args')}`)")
-    origin = (r['observed'].get(command) or {}).get('origin', 'model')
+    origin = observed_origin(ctx, command, pending, f"the revised records as its argument (`{pending.get('args')}`)")
     raw = report.get('records')
     ids = scoped_records(ctx)
     changed = [rid for rid, value in raw.items() if value != 'unchanged'] if isinstance(raw, dict) else []

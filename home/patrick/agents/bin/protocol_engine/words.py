@@ -170,10 +170,22 @@ PREPASS_EXAMPLE = {'pass': 'step-back', 'summary': '<one line: what the pre-pass
                    'verdict': '<with a --subject: its verdict>'}
 
 
-def prepass_instructions(round_id: str, subject: str | None, codex: bool, args: str, rows: list[str], items_listed: bool) -> str:
+def prepass_instructions(round_id: str, subject: str | None, args: str, rows: list[str], items_listed: bool) -> str:
+    """The Codex step text: the model runs the step-back itself."""
+    return prepass_body(
+        f"Round {round_id} · Pre-pass: a step-back over the whole point set. Run the step-back skill now with the argument `{args}` (read its SKILL.md), then report the pass.",
+        subject, rows, items_listed)
+
+
+def prepass_started(round_id: str, subject: str | None, args: str, rows: list[str], items_listed: bool) -> str:
+    """What `protocol scope` tells the pass starting now."""
+    return prepass_body(f"Round {round_id} · Pre-pass (decide.md Round 1): run the full step-back protocol over the whole point set with `{args}`.",
+                        subject, rows, items_listed)
+
+
+def prepass_body(head: str, subject: str | None, rows: list[str], items_listed: bool) -> str:
     return lines(
-        f"Round {round_id} · Pre-pass: " + (f"a step-back over the whole point set. Run the step-back skill now with the argument `{args}` (read its SKILL.md), then report the pass."
-                                             if codex else 'the console starts the pending pass.'),
+        head,
         '- Judge the direction, the points that are off or rest on an unclear premise (asked first), and the cut under question-format.md.',
         *([f"- Subject: {subject}. Assess it per decide.md Round 1: report its verdict and findings (findings are points)."] if subject else []),
         '- The point set:' if rows else '- The point set: the open items below; a finding or a missing point is a new one.'
@@ -181,17 +193,6 @@ def prepass_instructions(round_id: str, subject: str | None, codex: bool, args: 
         *rows,
         '- `points` entries: no `id` adds a point; a pasted point\'s `id` rewords it (`text`) or drops it (`drop`, `reason`); a split '
         'rewords one part and adds the others; `first` asks a point or open item first.')
-
-
-def prepass_started(round_id: str, subject: str | None, args: str, rows: list[str], items_listed: bool) -> str:
-    return lines(
-        f"Round {round_id} · Pre-pass (decide.md Round 1): run the full step-back protocol over the whole point set with `{args}`.",
-        '- Judge the direction, the points that are off or rest on an unclear premise (asked first), and the cut under question-format.md.',
-        *([f"- Subject: {subject}. Assess it per decide.md Round 1: report its verdict and findings (findings are points)."] if subject else []),
-        '- The point set:' if rows else '- The point set: the open items below; a finding or a missing point is a new one.'
-        if items_listed else '- The point set is empty: a finding or a missing point is a new one.',
-        *rows,
-        '- `points` entries: no `id` adds a point; a pasted point\'s `id` rewords it (`text`) or drops it (`drop`, `reason`); a split rewords one part and adds the others; `first` asks a point or open item first.')
 
 
 # Collect and Select (collect.py).
@@ -816,7 +817,7 @@ def recorded_line(events: list[dict]) -> str:
     return f"recorded {', '.join(e.get('question') for e in events)} → " + ('files' if targets == ['file'] else ', '.join(targets))
 
 
-def show_markdown(r: dict | None, counts: dict | None, next_step: str | None) -> str:
+def show_markdown(r: dict | None, next_step: str | None) -> str:
     """The round as markdown; `next_step`: the step's instructions, for recovery after a compaction (None once closed)."""
     if not r:
         return 'No round in this session.'
@@ -845,8 +846,6 @@ def show_markdown(r: dict | None, counts: dict | None, next_step: str | None) ->
                      + ((f" on {', '.join(q['waitsOn'])}" if q['waitsOn'] else '') + (f", waits for {q['waitsFor']}" if q.get('waitsFor') else '')
                         if q['status'] == 'held' else '')
                      + f" | {q['kind']} | {q['text']}{overlap} | {q['answer'] or ''} |")
-    if counts:
-        lines += ['', 'Board: ' + ', '.join(f'{k} {v}' for k, v in counts.items())]
     if next_step is not None:
         lines += ['', '## Next step', '', next_step]
     return '\n'.join(lines)

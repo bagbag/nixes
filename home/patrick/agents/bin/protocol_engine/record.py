@@ -5,10 +5,10 @@ import json
 import re
 from pathlib import Path
 
-from .base import AWAY, ProtocolError, lines, taken_over, utcnow
+from .base import AWAY, ProtocolError, lines, markdown_section, taken_over, utcnow
 from . import schema, words
 from .boards import held_decided, read_counts, statuses
-from .engine import Context, by_id, fail, questions
+from .engine import BoardRead, Context, by_id, fail, questions
 from .questions import apply_updates, board_keys, refuse_all
 from .render import question_parts
 from .told import report_hint
@@ -47,8 +47,7 @@ def record_target(q: dict) -> str | None:
 
 
 def section(text: str, name: str) -> str:
-    match = re.search(rf'^## {re.escape(name)}\n(.*?)(?=^## |\Z)', text, re.M | re.S)
-    return match.group(1).strip() if match else ''
+    return (markdown_section(text, name) or '').strip()
 
 
 def prior_record(ctx: Context, q: dict) -> str | None:
@@ -492,17 +491,16 @@ def release_claims(ctx: Context) -> None:
 
 def refresh_board(ctx: Context) -> bool:
     """Reads the board's counts and the size of a bare release (the decided records this session holds, minus the
-    dropped), saved for the Board line and `next.release`; `show` never reads the board. Best effort: a failing read must
-    not lose the board writes this call made."""
+    dropped) for this call's close text (`ctx.board_read`, never saved). Best effort: a failing read must not lose the board
+    writes this call made."""
     try:
         found = ctx.board.json('health', '--json', '--items', 'decided')
         counts, held = read_counts(found), held_decided(ctx.board, found)
     except ProtocolError as error:
         ctx.messages.append(words.counts_unavailable(error))
         return False
-    ctx.state['counts'] = counts
     dropped = ctx.state.get('dropReasons') or {}
-    ctx.state['releasable'] = sum(1 for rid in held if rid not in dropped)
+    ctx.board_read = BoardRead(counts, sum(1 for rid in held if rid not in dropped))
     return True
 
 
@@ -510,24 +508,22 @@ def closed_enter(ctx: Context) -> None:
     r = ctx.round
     r['pending'], r['batch'] = None, None
     release_claims(ctx)
-    if ctx.board and refresh_board(ctx):
-        r['countsAt'] = utcnow()
+    if ctx.board:
+        refresh_board(ctx)
     ctx.log('closed', recorded=[q['id'] for q in r['questions'] if q.get('recorded')])
 
 
 def closed_text(ctx: Context) -> str:
     r = ctx.round
     done = [words.closed_done(q) for q in r['questions'] if q.get('recorded')]
-    counts = ctx.state.get('counts')
     parked = [words.closed_parked(q) for q in r['questions'] if q['status'] == 'parked']
     return '\n'.join([
         words.round_closed(r['id']), *done, *parked,
-        words.board_line(counts if counts and r.get('countsAt') else None, bool(ctx.board)),
-        *([words.closed_next(waiting['count'])] if (waiting := release_next(ctx)) else []),
+        words.board_line(ctx.board_read.counts if ctx.board_read else None, bool(ctx.board)),
+        *([words.closed_next(releasable(ctx))] if releasable(ctx) else []),
     ])
 
 
-def release_next(ctx: Context) -> dict | None:
-    """The bare release's size as the last board read left it (`refresh_board`); `show` never reads the board."""
-    count = ctx.state.get('releasable') or 0
-    return {'count': count} if count else None
+def releasable(ctx: Context) -> int:
+    """The bare release's size as this call's close read left it (`refresh_board`); 0 when the call read nothing."""
+    return ctx.board_read.releasable if ctx.board_read else 0

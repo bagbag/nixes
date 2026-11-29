@@ -631,9 +631,9 @@ describe('counts', () => {
     expect(text).toContain('agents: to plan 0 (57 wait) · to implement 90 (1 held, 1 wait) · to review 0')
   })
 
-  test('the engine counts parse as ready/waiting; a bare number reads as all ready', () => {
-    const round = parseRound({ version: 2, counts: { questions: { ready: 2, held: 4, waiting: 1 }, toPlan: 5 } })
-    expect(round.counts).toMatchObject({ questions: { ready: 2, held: 4, waiting: 1 }, toPlan: { ready: 5, held: 0, waiting: 0 }, toAccept: { ready: 0, held: 0, waiting: 0 } })
+  test('the engine names the dropped records; it carries no board counts', () => {
+    expect(parseRound({ version: 3, dropped: ['fx-d2', ''] }).dropped).toEqual(['fx-d2'])
+    expect(parseRound({ version: 3 }).dropped).toEqual([])
   })
 })
 

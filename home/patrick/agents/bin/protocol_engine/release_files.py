@@ -1,12 +1,10 @@
 """Release of a --no-board round's record files: the set, the Released block, the file counterparts of the board steps."""
 from __future__ import annotations
 
-import os
 import re
-import tempfile
 from pathlib import Path
 
-from .base import _call
+from .base import _call, markdown_section, write_atomic
 from . import words
 from .store import new_release
 from .engine import Context, fail
@@ -26,8 +24,7 @@ def is_released(text: str) -> bool:
 
 
 def question_title(text: str, fallback: str) -> str:
-    found = re.search(r'^## Question[ \t]*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
-    first = next((line.strip() for line in (found.group(1) if found else '').splitlines() if line.strip()), '')
+    first = next((line.strip() for line in (markdown_section(text, 'Question') or '').splitlines() if line.strip()), '')
     return first or fallback
 
 
@@ -81,18 +78,6 @@ def start_files(ctx: Context, folder: Path, ids: list[str]) -> None:
     ctx.round['title'] = words.release_label(False, stems)
     ctx.log('start', protocol='release', repo=None, records=stems, taken=[], source=None)
     ctx.go('recheck')
-
-
-def write_atomic(path: Path, text: str) -> None:
-    handle, name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
-    try:
-        with os.fdopen(handle, 'w', encoding='utf-8') as out:
-            out.write(text)
-        os.chmod(name, path.stat().st_mode & 0o7777)
-        os.replace(name, path)
-    except BaseException:
-        Path(name).unlink(missing_ok=True)
-        raise
 
 
 def released_line(go: dict) -> str:

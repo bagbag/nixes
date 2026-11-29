@@ -4,7 +4,7 @@ from __future__ import annotations
 from .base import lines
 from . import schema, words
 from .collect import items_text, read_listing
-from .engine import Context, fail
+from .engine import Context, fail, observed_origin
 from .questions import refuse_all
 from .store import next_id
 from .told import report_hint
@@ -24,6 +24,11 @@ def prepass_enter(ctx: Context) -> str | None:
     return None
 
 
+def prepass_listing(ctx: Context) -> str:
+    r = ctx.round
+    return items_text(ctx, r['items'], r.get('heldElsewhere') or {}, r.get('named') or [], bare=not r.get('named'), whole=bool(r.get('topic')))
+
+
 def prepass_text(ctx: Context) -> str:
     r = ctx.round
     rows = [words.collect_point(p) for p in r['points']]
@@ -32,10 +37,9 @@ def prepass_text(ctx: Context) -> str:
                      '- The point set:' if rows else '- The point set: a finding or a missing point is new.',
                      *rows)
     pending = r['pending'] or {}
-    listing = items_text(ctx, r['items'], r.get('heldElsewhere') or {}, r.get('named') or [],
-                         bare=not r.get('named'), whole=bool(r.get('topic')))
+    listing = prepass_listing(ctx)
     return lines(
-        words.prepass_instructions(r['id'], r.get('subject'), ctx.codex, pending.get('args') or '', rows, bool(listing)),
+        words.prepass_instructions(r['id'], r.get('subject'), pending.get('args') or '', rows, bool(listing)),
         listing,
         report_hint(ctx, 'prepass', words.PREPASS_EXAMPLE),
     )
@@ -44,8 +48,7 @@ def prepass_text(ctx: Context) -> str:
 def prepass_scope(ctx: Context) -> str:
     r = ctx.round
     pending = r.get('pending') or {}
-    listing = items_text(ctx, r['items'], r.get('heldElsewhere') or {}, r.get('named') or [],
-                         bare=not r.get('named'), whole=bool(r.get('topic')))
+    listing = prepass_listing(ctx)
     return lines(words.prepass_started(r['id'], r.get('subject'), pending.get('args') or '',
                                        [words.collect_point(p) for p in r['points']], bool(listing)),
                  listing, report_hint(ctx, 'prepass', words.PREPASS_EXAMPLE))
@@ -57,12 +60,7 @@ def prepass_accept(ctx: Context, report: dict) -> str:
     command = report.get('pass')
     if command != pending.get('command'):
         fail(f"`pass` must be {pending.get('command')}: the pre-pass is waiting; the questions' passes follow Stage")
-    if not ctx.codex:  # Codex has no console to observe its runs
-        if command not in r['observed']:
-            fail(words.no_run(command, pending))
-        if r['observed'][command].get('pending') != pending.get('id'):
-            fail(f"/{command} ran without the pre-pass argument (`{pending.get('args')}`)")
-    origin = (r['observed'].get(command) or {}).get('origin', 'model')
+    origin = observed_origin(ctx, command, pending, f"the pre-pass argument (`{pending.get('args')}`)")
     errors = []
     errors += schema.problems(schema.Prepass, report, 'summary')
     if r.get('subject') and not (isinstance(report.get('verdict'), str) and report['verdict'].strip()):

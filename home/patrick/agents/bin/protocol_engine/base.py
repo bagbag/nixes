@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import contextvars
 import json
+import os
+import re
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -194,3 +197,25 @@ def cut(text: str, limit: int) -> str:
 
 def plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def markdown_section(text: str, name: str) -> str | None:
+    """The body of the `## <name>` section (up to the next `## ` heading), or None when the text has none."""
+    match = re.search(rf'^##[ \t]+{re.escape(name)}[ \t]*$(.*?)(?=^## |\Z)', text, re.M | re.S)
+    return match.group(1) if match else None
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Replaces `path` whole or leaves it as it was: a synced temporary file in its folder, with the old file's mode."""
+    handle, name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        if path.exists():
+            os.chmod(name, path.stat().st_mode & 0o7777)
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise

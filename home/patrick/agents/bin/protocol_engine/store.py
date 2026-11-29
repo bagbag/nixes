@@ -4,12 +4,10 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
-import os
 import re
-import tempfile
 from pathlib import Path
 
-from .base import ProtocolError, utcnow
+from .base import ProtocolError, utcnow, write_atomic
 from .session import state_root
 
 
@@ -44,7 +42,7 @@ class Store:
             state = json.loads((self.dir / 'state.json').read_text(encoding='utf-8'))
         except FileNotFoundError:
             return {'version': STATE_VERSION, 'session': self.session, 'seq': {}, 'round': None,
-                    'answers': {}, 'counts': None}
+                    'answers': {}}
         except ValueError as error:
             raise ProtocolError(f'unreadable protocol state {self.dir / "state.json"}: {error}') from None
         version = state.get('version')
@@ -60,12 +58,7 @@ class Store:
         return state
 
     def save(self, state: dict) -> None:
-        handle, temporary = tempfile.mkstemp(dir=self.dir, prefix='.state.')
-        with os.fdopen(handle, 'w', encoding='utf-8') as out:
-            json.dump(state, out, indent=1, ensure_ascii=False)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temporary, self.dir / 'state.json')
+        write_atomic(self.dir / 'state.json', json.dumps(state, indent=1, ensure_ascii=False))
 
     def log(self, event: dict) -> None:
         """Queues a history event; `flush` writes the queue once the state it describes is saved, so a failed call

@@ -520,7 +520,7 @@ what waits on the user: whole the first time between
 compactions, counts and the listing command after), the open questions by topic
 label and priority (`orm-schema-migrations 7 p1, 7 p2`, every time, a question with two labels under both; the labels
 come from `agents board health --json`, whose item rows carry `labels`) and the stored
-proposal, and saves the board's count of a bare release; without a board it has no
+proposal; without a board it has no
 seeds. `next` tells the lead to rank rows by priority and by how many questions
 each settles, to state the trade in `why`, and to put a follow-up that reuses what
 was just read first, to recommend the other next step when no question round leads,
@@ -590,7 +590,7 @@ joins the round and is claimed (a gone session's hold taken over, a live one's
 refused). When a pass ends with no report, the console asks the model once, then tells
 the person the round stopped and what to type.
 
-`show --json` is the console's contract (version 2; its real output in ten
+`show --json` is the console's contract (version 3; its real output in ten
 states is `claude/mods/console/tests/engine-contract.ts`, regenerated with
 `WRITE_CONSOLE_CONTRACT=1`): round title and summary, step progress, the
 questions with their recommendation and strength (and `changedBy`, the pass
@@ -598,10 +598,12 @@ whose most recent report changed them), the batch, the round's whole log (pass
 lines name their kind, such as `step-back (confirming)` or a focused
 `step-back` with question IDs; a leading "no change" of a summary is left out; consecutive `recorded`
 lines merge), a release's `records` with their state, and `stopped` (the last release's stop,
-shown while no run is open), and `next` (no run open: `{"release": {"count"}}` while the session holds decided
-board records a bare release would take, counted at a round's or release's close
-and by `protocol next` (`show` never reads the board), and the stored proposal's
+shown while no run is open), `dropped` (the ids of the records a release dropped or stopped, which a bare release leaves out
+until a round records them again), and `next` (no run open: the stored proposal's
 `rounds` (each `title`, `summary`, `estimate`, `why`, `fresh`, `ids` and `idTitles`), present once a proposal is stored and empty when it proposes only a compaction; null when none).
+The engine stores no board counts and no release count: the board owns them, and the console joins `board console`'s held
+decided records with `dropped`. A round's and a release's close print the Board line and the size of a bare release from
+their own fresh read, in that call's output only.
 `start` with a release open refuses and says that for a question to the
 user, `protocol abandon` releases nothing and `start release` takes the same
 records again.

@@ -8,13 +8,13 @@ from datetime import datetime, timezone
 from .base import CHECK_CAP
 from . import words
 from .engine import Context, PROTOCOLS, by_id, fail
-from .record import release_next
+from .record import releasable
 from .check import pending_view, rescope_ids
 from .collect import candidates
 from .seeds import proposal_rows
 
 
-CONTRACT_VERSION = 2  # show --json, the console's contract (its CONTRACT_VERSION): a change the console must know of raises it
+CONTRACT_VERSION = 3  # show --json, the console's contract (its CONTRACT_VERSION): a change the console must know of raises it
 
 
 # Views
@@ -63,19 +63,16 @@ def stopped_view(r: dict | None) -> dict | None:
 
 
 def next_run(ctx: Context) -> dict | None:
-    """What follows a close: the pending release and the model's stored proposal (`protocol next --set`)."""
+    """What follows a close: the model's stored proposal (`protocol next --set`)."""
     proposal = ctx.state.get('proposal')
-    release = release_next(ctx)
-    found = {**({'release': release} if release else {}),
-             **({'rounds': proposal_rows(proposal)} if proposal else {})}
-    return found or None
+    return {'rounds': proposal_rows(proposal)} if proposal else None
 
 
 def show_json(ctx: Context) -> dict:
     r = ctx.round
     base = {'version': CONTRACT_VERSION, 'session': ctx.store.session, 'protocol': None, 'round': None, 'title': None,
             'summary': None, 'subject': None, 'step': None,
-            'check': None, 'pending': None, 'questions': [], 'retired': [], 'batch': None, 'counts': ctx.state.get('counts'),
+            'check': None, 'pending': None, 'questions': [], 'retired': [], 'batch': None, 'dropped': list(ctx.state.get('dropReasons') or {}),
             'progress': None, 'log': [], 'records': [], 'stopped': stopped_view(r), 'next': None}
     if not r or r['step'] == 'closed':  # contract-rulings R-B3: no open round
         return {**base, 'next': next_run(ctx)}
@@ -107,7 +104,7 @@ def show_json(ctx: Context) -> dict:
 def show_markdown(ctx: Context) -> str:
     r = ctx.round
     # recovery after compaction: the step's instructions
-    return words.show_markdown(r, ctx.state.get('counts'), instructions(ctx) if r and r['step'] != 'closed' else None)
+    return words.show_markdown(r, instructions(ctx) if r and r['step'] != 'closed' else None)
 
 
 def show_questions(ctx: Context, ids: list[str]) -> str:
@@ -128,7 +125,7 @@ def next_words(ctx: Context) -> str | None:
     if r['step'] == 'closed':
         if r['protocol'] == 'release':
             return words.next_round_on(r['stopped']['ids']) if r.get('stopped') else None
-        return words.NEXT_RELEASE if release_next(ctx) else None
+        return words.NEXT_RELEASE if releasable(ctx) else None
     if r['batch']:
         if r['batch']['cap']:
             return words.NEXT_CAP

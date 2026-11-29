@@ -2,10 +2,9 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
-from .base import lines
+from .base import lines, markdown_section
 from . import schema, words
 from .store import new_release
 from .boards import held_decided, split_holds
@@ -130,8 +129,8 @@ def scoped_records(ctx: Context) -> list[str]:
 
 
 def decision_text(text: str) -> str | None:
-    found = re.search(r'^## Decision[ \t]*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
-    return ' '.join(found.group(1).split()) if found else None
+    body = markdown_section(text, 'Decision')
+    return ' '.join(body.split()) if body is not None else None
 
 
 def staged_text(ctx: Context, rid: str) -> str | None:

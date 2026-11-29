@@ -8,7 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from .base import ProtocolError, env, lines, utcnow
+from .base import ProtocolError, env, lines, markdown_section, utcnow
 from . import schema, words
 from .boards import statuses
 from .engine import Context, PROTOCOLS, Protocol, Step, fail
@@ -132,8 +132,7 @@ def record_text(ctx: Context, rid: str) -> str:
 
 
 def rule_owner_text(description: str) -> str:
-    match = re.search(r'^##\s+Rule owner\s*$(.*?)(?=^##\s|\Z)', description or '', re.M | re.S)
-    return match.group(1) if match else ''
+    return markdown_section(description or '', 'Rule owner') or ''
 
 
 def memory_section(name: str) -> str:
@@ -141,12 +140,12 @@ def memory_section(name: str) -> str:
     written, Closure what a doc write owes (r20-q72)."""
     path = Path(env().get('HOME') or str(Path.home())) / '.agents' / 'skills' / 'shared' / 'project-memory.md'
     try:
-        match = re.search(rf'^## {name}\s*$(.*?)(?=^## |\Z)', path.read_text(encoding='utf-8'), re.M | re.S)
+        body = markdown_section(path.read_text(encoding='utf-8'), name)
     except OSError:
-        match = None
-    if match is None or not match.group(1).strip():
+        body = None
+    if body is None or not body.strip():
         return words.memory_missing(name, path)
-    return words.memory_heading(name, match.group(1))
+    return words.memory_heading(name, body)
 
 
 def owners_text(ctx: Context) -> str:
@@ -297,15 +296,14 @@ def release_closed_enter(ctx: Context) -> None:
             reasons.pop(rec['id'], None)
         elif rec['state'] == 'dropped' or rec['id'] in stopped['ids']:
             reasons[rec['id']] = rec['reason'] if rec['state'] == 'dropped' else stopped['reason']
-    if ctx.board and refresh_board(ctx):
-        r['countsAt'] = utcnow()
+    if ctx.board:
+        refresh_board(ctx)
     ctx.log('closed', protocol='release', released=[rec['id'] for rec in r['set'] if rec['state'] == 'released'])
 
 
 def release_closed_text(ctx: Context) -> str:
     r = ctx.round
-    counts = ctx.state.get('counts')
-    board = words.board_line(counts if counts and r.get('countsAt') else None, ctx.board is not None)
+    board = words.board_line(ctx.board_read.counts if ctx.board_read else None, ctx.board is not None)
     if r['stopped']:
         return words.release_closed_stopped(r['id'], r['stopped']['reason'], r['stopped']['ids'], board, ctx.board is not None)
     return words.release_closed(r, board) if ctx.board else words.release_files_closed(r)
