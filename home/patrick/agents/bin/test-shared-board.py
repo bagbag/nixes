@@ -1595,6 +1595,9 @@ def t_migrate() -> None:
     now = items(side)
     check('topic:big-topic-epic' in row('child')['labels'] and row('epic')['status'] == 'closed', 'migrate: an epic gives its children a topic label and closes', row('child'))
     check(meta_of('cr2').get('author') == 'abcd1234' and 'author' not in meta_of('cr3'), 'migrate: the author is the holder of record, and none is invented', (meta_of('cr2'), meta_of('cr3')))
+    check(row('keep_q')['status'] == 'in_force' and meta_of('keep').get('choice') == 'unratified' and row('keep')['status'] == 'in_force',
+          'migrate: a confirmation question with a recorded answer (a Keep in force) stays in force; its ruling awaits the verdict', (row('keep_q')['status'], meta_of('keep')))
+    check(raw(side, 'close', ids['keep_q'], '--force', '--reason', 'the agent settled the answered confirmation: its ruling awaits the verdict')[0] == 0 and raw(side, 'update', ids['keep_q'], '--set-metadata', 'outcome=superseded')[0] == 0, 'migrate: the agent settles the listed answered confirmation question')
     rc, out, err, _ = run(side, 'check', '--limit', '0')
     check(rc == 1 and 'cr-checkpoint' in out and 'convention deviations: 2' in out, 'migrate: check names the live checkpoints, which only the checkpoint conversion settles', err + out)
     subprocess.run([REGISTRY, 'activate', 'lead'], cwd=ROOT / side, env={**base_env(side), 'CLAUDE_CODE_SESSION_ID': session(side, 'lead')}, capture_output=True, check=True)
@@ -1626,8 +1629,6 @@ def t_migrate() -> None:
     timer = next(i['id'] for i in items(side).values() if i['issue_type'] == 'gate' and i.get('await_type') == 'timer' and i['status'] != 'closed')
     check(rc == 1 and setting(side, 'custom.board.model') == '' and all(one in err for one in (ids['unmapped'], timer)),
           'migrate: --mark refuses while forms listed for the agent remain, naming them', err + out)
-    check(row('keep_q')['status'] == 'in_force' and meta_of('keep').get('choice') == 'unratified' and row('keep')['status'] == 'in_force',
-          'migrate: a confirmation question with a recorded answer (a Keep in force) stays in force; its ruling awaits the verdict', (row('keep_q')['status'], meta_of('keep')))
     check(meta_of('cq_ruling').get('choice') == 'unratified' and row('cq_q')['status'] == 'closed' and 'outcome' not in meta_of('cq_q'),
           'migrate: a closed confirmation question whose close says nothing is not guessed to be a confirmation: its ruling awaits the user\'s verdict', (meta_of('cq_ruling'), meta_of('cq_q')))
     for one, flags in ((ids['unmapped'], ('--set-metadata', 'outcome=dropped')), (ids['cq_q'], ('--set-metadata', 'outcome=superseded'))):  # the agent's resolutions, raw writes
