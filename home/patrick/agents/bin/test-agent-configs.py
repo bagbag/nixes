@@ -9116,6 +9116,28 @@ def test_board_next(root: Path, board_env) -> None:
             plain = rows_of(variant(**{"Store choice": {"assignee": "agnt0001"}}), "agnt0001")["rows"]
             if [row["step"] for row in plain if row["id"] == ids["Store choice"]] != ["holding"]:
                 raise ValueError(f"a decided ruling a plain agent holds stays a held row: {plain}")  # X1
+            # A row survives with fewer actions where a prerequisite or MOVES refuses one of its own: the terminal's Accept without a worktree (a clause, review
+            # open still the row's usual step), a gone hold on the caller's own review (no take: unclaim stays), an autopilot worker's decided hold.
+            data = rows_of(worlds["refresh"], "")
+            accept = [row for row in data["rows"] if row["step"] == "accept"]
+            if not accept or "no worktree" not in accept[0]["reason"] or accept[0]["without"]:
+                raise ValueError(f"the terminal keeps an Accept without a worktree, with the clause: {data['rows']}")  # C13
+            own_review = variant(**{"CR ready": {"status": "in_review", "assignee": "dead0001", "metadata": {"author": "lead0001", "hold": "review"}}})
+            with patch.object(board.Board, "ended", lambda self: {"dead0001"}):
+                data = rows_of(own_review, "lead0001")
+            gone = [row for row in data["rows"] if row["id"] == ids["CR ready"]]
+            if [row["step"] for row in gone] != ["gone"] or gone[0]["without"] != ["take"] or "no take" not in gone[0]["reason"] \
+                    or any("take" in json.dumps(step) for step in data["steps"]["gone"].values()) or "unclaim" not in json.dumps(data["steps"]["gone"]):
+                raise ValueError(f"a gone hold on the caller's own review keeps its row without take: {data}")  # C13
+            worker = rows_of(variant(**{"Store choice": {"assignee": "auto0001/build-12345678"}}), "auto0001/build-12345678")["rows"]
+            if [row["step"] for row in worker if row["id"] == ids["Store choice"]] != ["holding"]:
+                raise ValueError(f"an autopilot worker keeps its decided hold: {worker}")  # X1
+            if "does not apply" not in board.row_refusal(bare_deck([cr_issue], complete=False), {**cr_issue, "status": "in_review"}, "cr edits", "lead0001"):
+                raise ValueError("a command no row covers is a refusal row_refusal returns")  # N3
+            # `return` prints the record's next step through the public entry.
+            code, out, errors = invoke(["return", ids["CR ready"], "findings"], Fake(variant(**{"CR ready": {"status": "in_review", "assignee": "lead0001", "metadata": {"author": "zzzz9999", "hold": "review"}}})), "lead0001")
+            if code or f"next: {board.written_step('returned', ids['CR ready'])}" not in out:
+                raise ValueError(f"return prints its next line: {code} {out!r} {errors!r}")  # C13
             # A newly offered dispatch id wakes a watch although a dispatch row was there at its start.
             before, later = ({"rows": [], "dispatch": {"ids": one}} for one in (["a"], ["a", "b"]))
             if board.watch_keys(later) - board.watch_keys(before) != {("dispatch", "b")}:

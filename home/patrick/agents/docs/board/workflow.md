@@ -1,6 +1,6 @@
 # The board runs the workflow
 
-Owner of the rule: `agents board next` answers "what can I do now" from the board's state, the caller's authority and pulls, and the claim order; the model picks any row. Readiness and authority stay enforced by the verbs, so a row the model skips costs nothing and one it picks is checked again. Rulings: nixes-5saej (the draft), k7joi (no bare claim, no `queue`), s4qpr (position and console keep their overviews), roni2, ejx24, gm3hd, rh1p5, 2eg7i, i6ii8 (`board show <id>`). Code: `bin/board` (`MOVES`, `STEPS`, `next_data`, `claimable`). The feature CRs (nixes-5smx7, 8b15o, cop95, e7j9g) add a section here and a `MOVES` row plus a `STEPS` entry each.
+Owner of the rule: `agents board next` answers "what can I do now" from the board's state, the caller's authority and pulls, and the claim order; the model picks any row. Readiness and authority stay enforced by the verbs, so a row the model skips costs nothing and one it picks is checked again. Three things differ and stay apart: a *visible row* (the record is the caller's to take or act on), an *advertised command* (printed, so it parses and its `MOVES` row admits the caller on the displayed record), and a *prerequisite the verb checks outside `MOVES`* (a worktree, a foreign queue, an unlanded parent). A row is never dropped because one action would refuse: it stays and advertises only the commands its `MOVES` rows admit (`without` lists the rest, the step's legend leaves a command out when no row of the step advertises it); a prerequisite outside `MOVES` is a clause in the row's reason, and the verb refuses with the way out. Rulings: nixes-5saej (the draft), k7joi (no bare claim, no `queue`), s4qpr (position and console keep their overviews), roni2, ejx24, gm3hd, rh1p5, 2eg7i, i6ii8 (`board show <id>`). Code: `bin/board` (`MOVES`, `STEPS`, `next_data`, `claimable`). The feature CRs (nixes-5smx7, 8b15o, cop95, e7j9g) add a section here and a `MOVES` row plus a `STEPS` entry each.
 
 ## Sources
 
@@ -10,7 +10,7 @@ Owner of the rule: `agents board next` answers "what can I do now" from the boar
 
 ## Ranking
 
-One list in claim order (`claim_order`): P0 rows first, then the caller's own held work (unless it waits), then ready work, the user's steps and stale holds interleaved by claim order, then the dispatch row, then waits. Each row has a step word and a reason: priority and what raises it, milestone, a change request's exceptions (check not current, problems). Each appearing step prints once under the list with its alternatives and continuation. Claim-order tiers: P0, planning, milestone work, reviewing and accepting, the rest; within a tier priority, unlock score, kind (plan, review, refresh, accept, question, implement, milestone), age. Rows in `--json` carry the same fields and the steps in the views' step shape.
+One list in claim order (`claim_order`): P0 rows first, then the caller's own held work (unless it waits), then ready work, the user's steps and stale holds interleaved by claim order, then the dispatch row, then waits. Each row has a step word and a reason: priority and what raises it, milestone, a change request's exceptions (check not current, problems). Each appearing step prints once under the list with its alternatives and continuation (a dispatch row without ids has none). Claim-order tiers: P0, planning, milestone work, reviewing and accepting, the rest; within a tier priority, unlock score, kind (plan, review, refresh, accept, question, implement, milestone), age. Rows in `--json` carry the same fields, `without` (the verbs of the step's commands the caller's `MOVES` row refuses on that record) and the steps in the views' step shape.
 
 ## Who sees what
 
@@ -19,7 +19,7 @@ One list in claim order (`claim_order`): P0 rows first, then the caller's own he
 - Autopilot sees the user's steps (accept, milestone, release, gate) as waits.
 - A change request waiting for its Accept shows its unlanded parent as its wait (`row_waits`, the readiness fact).
 - A worker sees its held rows only: no dispatch, no plan rows (nixes-sm4es).
-- A session's own hand-over is no review row for it; a row whose claim by id would refuse (queue, work item, readiness, `MOVES`) is not listed.
+- A session's own hand-over is no review row for it; a record whose claim by id would refuse (queue, work item, readiness, `MOVES`) is no ready row. A gone or stale hold stays a row where `take` is refused (the caller's own review): its reason says `no take`, and `unclaim` or a fresh reviewer is the way. The terminal's Accept without a worktree stays, its reason saying `review open` cannot open it.
 
 ## Readiness
 
@@ -31,7 +31,7 @@ One rule per record in `claimable`: unblocked, and for an in-force ruling no liv
 
 ## Surfaces
 
-- `next` (text; `--limit` and `--offset` page it; `--json` returns every row, as every other `--json` view): the caller's moves. A row's reason carries what orders it: priority, what raises it, milestone, `unlocks <n>`, a change request's exceptions.
+- `next` (text; `--limit` and `--offset` page it; `--json` returns every row, as every other `--json` view): the caller's moves. A row's reason carries what orders it: priority, what raises it, milestone, `unlock score <score> (breadth <n>)` (the rank key after priority, shown when the score is above 0), a change request's exceptions.
 - `position`: who does what: sessions, held items, every live change request once (holder, stage, check, base, exceptions), questions holding work, ready milestones; ready counts from `ready_work`.
 - `show <cr>`: the check line `check <state> on <tip>, base <base>` names the pair the stored check ran on, and says `not the current pair` when the branch or its base moved (no line without a stored check); `mine`: the held slice, its stopped-worker line from `STEPS['held']` or `STEPS['holding']` by the hold kind; `health` points at `position`.
 - Writes (`claim`, `handover`, `return`) print `next: ...` from `STEPS`: what the writer does next after a claim; after a hand-over, pass or return, who acts next and on what, with no command for that actor. A write prints the dispatch line while it applies; `wait` prints its own sentence only; refusals keep `BoardError.next`.
