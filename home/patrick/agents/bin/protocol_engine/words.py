@@ -45,7 +45,7 @@ def check_paused(round_id: str, cycle: int) -> str:
 
 
 def check_row(q: dict) -> str:
-    return (f"- {q['id']} {q['status']}{' (' + q['kind'] + ')' if q['kind'] != 'decision' else ''}: {q['text']}"
+    return (f"- {q['id']} {q['status']}: {q['text']}"
             + (f" — {held_detail(q)}" if q['status'] == 'held' else ''))
 
 
@@ -327,7 +327,6 @@ def stage_example(first_selected: str | None) -> dict:
             'questions': [{'key': 'a', 'board': None, 'for': first_selected,
                            'settles': [], 'holds': [], 'text': '<question>?',
                            'title': '<the decision as a short question>', 'header': '<topic noun>',
-                           'kind': 'decision',
                            'problem': '<what is decided and why now>', 'root': '<cause>; <end state>',
                            'cases': '<optional: the cases that must and must not work>',
                            'options': [{'label': 'A', 'description': '…', 'for': '<for>', 'against': '<against>',
@@ -839,13 +838,13 @@ def show_markdown(r: dict | None, next_step: str | None) -> str:
     if retired := retired_points(r):
         lines += ['', 'Retired points (the session\'s disclosed rulings):',
                   *(f"- {x['id']} ({', '.join(x['covers']) or x['title']}): {x['ruling']} Reason: {x['reason']}" for x in retired)]
-    lines += ['', '| id | board | status | kind | question | answer |', '|---|---|---|---|---|---|']
+    lines += ['', '| id | board | status | question | answer |', '|---|---|---|---|---|']
     for q in r['questions']:
         overlap = ''.join(f" (overlaps {h['id']}: {h['outcome'] or 'open'})" for h in q['overlaps'])
         lines.append(f"| {q['id']} | {q['board'] or 'draft'} | {q['status']}"
                      + ((f" on {', '.join(q['waitsOn'])}" if q['waitsOn'] else '') + (f", waits for {q['waitsFor']}" if q.get('waitsFor') else '')
                         if q['status'] == 'held' else '')
-                     + f" | {q['kind']} | {q['text']}{overlap} | {q['answer'] or ''} |")
+                     + f" | {q['text']}{overlap} | {q['answer'] or ''} |")
     if next_step is not None:
         lines += ['', '## Next step', '', next_step]
     return '\n'.join(lines)

@@ -316,7 +316,6 @@ function parseQuestion(value: unknown): ConsoleQuestion {
     board: nullableText(raw.board),
     text: text(raw.text),
     title: text(raw.title) || text(raw.text),
-    kind: 'decision',
     status: (STATUSES.includes(status) ? status : 'draft') as ConsoleQuestion['status'],
     waitsOn: texts(raw.waitsOn),
     waitsFor: nullableText(raw.waitsFor),

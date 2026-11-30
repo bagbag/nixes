@@ -8,7 +8,7 @@ from dataclasses import MISSING, dataclass, field, fields
 from types import NoneType, UnionType
 from typing import Literal, Union, get_args, get_origin
 
-from .base import DROP_KINDS, LEAN_CAUSES, PASSES, REACHES, SCOPED_PASSES, KINDS, STRENGTHS, TOUCHES, VERBS, ProtocolError
+from .base import DROP_KINDS, LEAN_CAUSES, PASSES, REACHES, SCOPED_PASSES, STRENGTHS, TOUCHES, VERBS, ProtocolError
 
 
 class Text(str):
@@ -414,7 +414,6 @@ class Question:
     header: Text = req('the dialog chip', group='presentation')
     options: list[Option] = req('2-4 objects with a label, a description and optionally an example (text)')
     multiSelect: bool = opt()
-    kind: Literal[KINDS] = opt('a staged question is a decision')
     board: str | None = opt('a board id, or null')
     waitsOn: list[str] | None = opt('the question ids it waits on; null clears them')
     waitsFor: Text | None = opt('the outside result it waits for and where it lands; null frees the question', group='scheduling')

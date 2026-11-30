@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from .base import (
-    DESCRIPTION_LIMIT, DESCRIPTION_MAX, HEADER_MAX, KINDS, MAY_NOT_APPLY, ProtocolError, STRENGTHS,
+    DESCRIPTION_LIMIT, DESCRIPTION_MAX, HEADER_MAX, MAY_NOT_APPLY, ProtocolError, STRENGTHS,
     STRONG_CRITERIA, SUMMARY_MAX, TEXT_LIMIT, TEXT_MAX, TITLE_LIMIT, TITLE_MAX, band_warning, taken_over, utcnow
 )
 from . import schema
@@ -58,8 +58,6 @@ def question_errors(q: dict, where: str, marks: bool = True, parts: tuple[str, .
         if any('preview' in o for o in options):  # r10-q37
             errors.append(f'{where}: rename `preview` to `example`')
     errors += [f'{where}: {text}' for text in schema.problems(schema.Question, q, 'multiSelect', 'waitsOn', 'waitsFor', 'board', 'settles', 'holds')]
-    if q.get('kind', 'decision') not in KINDS:
-        errors.append(f"{where}: {schema.text_of(schema.Question, 'kind')}")
     if not marks:
         return errors
     labels = {o['label'] for o in options} if valid else set()
@@ -135,7 +133,7 @@ def question_warnings(q: dict, fields) -> list[str]:
 def new_question(ctx: Context, raw: dict, where: str) -> dict:
     unknown = set(raw) - set(CONTENT) - {'key'}
     errors = [unknown_fields(where, unknown)] if unknown else []
-    q = {'id': next_id(ctx.state, 'question', 'q'), 'board': None, 'kind': 'decision', 'multiSelect': False,
+    q = {'id': next_id(ctx.state, 'question', 'q'), 'board': None, 'multiSelect': False,
          'waitsOn': [], 'waitsFor': None, 'for': None, 'settles': [], 'holds': [], 'premises': None, 'priorRulings': None, 'recommendation': None, 'strength': None,
          'leanBecause': None, 'strongBecause': None,
          **{k: v for k, v in raw.items() if k != 'key'},

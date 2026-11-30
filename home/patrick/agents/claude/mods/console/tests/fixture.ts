@@ -39,9 +39,9 @@ export function roundJson(overrides: Record<string, unknown> = {}): Record<strin
     check: { cycle: 2, cap: 3, last: { 'step-back': { changes: 2, origin: 'plugin' }, ground: { changes: 0, origin: 'plugin' } } },
     pending: null,
     questions: [
-      { id: 'q1', board: null, text: 'Pass cap per round?', title: 'Pass cap', kind: 'decision', status: 'answered', waitsOn: [], overlaps: [], answer: '3 cycles' },
-      { id: 'q2', board: 'tstdl-x1', text: 'Which engine name?', title: 'Engine name', kind: 'decision', status: 'asked', waitsOn: [], overlaps: [{ id: 'tstdl-ab12', outcome: null }], answer: null },
-      { id: 'q3', board: null, text: 'Which pane layout?', title: 'Pane layout', kind: 'decision', status: 'ready', waitsOn: [], overlaps: [], answer: null },
+      { id: 'q1', board: null, text: 'Pass cap per round?', title: 'Pass cap', status: 'answered', waitsOn: [], overlaps: [], answer: '3 cycles' },
+      { id: 'q2', board: 'tstdl-x1', text: 'Which engine name?', title: 'Engine name', status: 'asked', waitsOn: [], overlaps: [{ id: 'tstdl-ab12', outcome: null }], answer: null },
+      { id: 'q3', board: null, text: 'Which pane layout?', title: 'Pane layout', status: 'ready', waitsOn: [], overlaps: [], answer: null },
     ],
     batch: BATCH, next: null,
     dropped: [],

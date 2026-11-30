@@ -2681,7 +2681,7 @@ def loaded_board(root: Path, tmp_path: Path):
 
         def plain_writes(self):
             """The writes without the metadata bookkeeping of a change request claim (stage, fork point, setup; the real-bd runs check it)."""
-            bookkeeping = {"since", "reviewing_tip", "landing", "rebase_onto", "review_tip", "review_base_tip", "check_new", "check_base_count", "check_tip_count", "base", "base_sha", "setup_sha", "plan_first", "designed", "checkpoint", "check_tip", "check_base_tip",
+            bookkeeping = {"since", "reviewing_tip", "landing", "rebase_onto", "review_tip", "review_base_tip", "check_new", "check_base_count", "check_tip_count", "base", "base_sha", "setup_sha", "plan_first", "designed", "check_tip", "check_base_tip",
                            "check_result", "check_at", "check_output"}
 
             def only_metadata(args):
@@ -7870,15 +7870,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                             if needle not in report:
                                 raise ValueError(f"board check lacks {needle!r}:\n{report}")
                         # The retired checkpoint stage is not read for behaviour: a waiting CR is an ordinary one (no branch is flagged), and a live CR
-                        # still carrying `checkpoint` is a deviation naming board-migrate, not an unknown key.
+                        # still carrying `checkpoint` meets the ordinary unknown-metadata rule; no runtime class names it.
                         waiting = cr_issue("cpwait", "passed", base="main", base_sha=fresh_tip, checkpoint="user")
                         working = cr_issue("cpwork", "in_progress", assignee="aaaa1111", base="main", base_sha=fresh_tip, checkpoint="agent")
                         plain = cr_issue("cpplain", "in_progress", assignee="aaaa1111", base="main", base_sha=fresh_tip)
                         _, report_cp, _ = invoke(["check"], Fake([waiting, working, plain, *fresh]))
-                        rows_cp = [row for row in report_cp.splitlines() if "  cr-checkpoint  " in row]
-                        if "cpwait  cr-branch" not in report_cp or "unknown-metadata" in report_cp or len(rows_cp) != 2 \
-                                or "checkpoint=user" not in rows_cp[0] or "checkpoint=agent" not in rows_cp[1] \
-                                or not all("board-migrate" in row and "cpplain" not in row for row in rows_cp):
+                        rows_cp = [row for row in report_cp.splitlines() if "  unknown-metadata  " in row]
+                        if "cpwait  cr-branch" not in report_cp or "cr-checkpoint" in report_cp or len(rows_cp) != 2 \
+                                or not all("metadata checkpoint:" in row and "cpplain" not in row for row in rows_cp):
                             raise ValueError(f"board check on legacy design checkpoints:\n{report_cp}")
                         if "freshcr  cr-" in report:
                             raise ValueError(f"board check flagged a change request with its worktree:\n{report}")
@@ -12058,6 +12057,11 @@ def test_protocol(root: Path, part: str) -> None:
                     or first["check"]["cycle"] != 1 \
                     or first["questions"][0]["status"] != "draft" or first["questions"][0]["overlaps"] != []:
                 raise ValueError(f"protocol stage → check: {first}")
+            if "kind" in first["questions"][0]:
+                raise ValueError(f"a question carries no kind: {first['questions'][0]}")
+            edit_state(lambda document: [q.update(kind="decision") for q in document["round"]["questions"]])  # a state saved before the field went
+            if shown()["questions"] != first["questions"]:
+                raise ValueError("a stored question kind changes what a round shows")
             body = out.split("\n", 1)[1]
             if 'End your turn with one short line: what changed, or "No change." The console runs the next pass, not you.' not in out or "model-reported" in out \
                     or "step-back" in body.replace("report_hint", "").split("After the pass")[0] \
@@ -14389,8 +14393,8 @@ def test_protocol(root: Path, part: str) -> None:
             if f"| {hold[1]} | draft | held, waits for {spike} |" not in listed or f"| {hold[2]} | draft | held on {hold[1]} |" not in listed:
                 raise ValueError(f"protocol show names the outside result a question waits for:\n{listed}")
             check_row = engine_module.words.check_row
-            if check_row({"id": "q5", "status": "held", "kind": "decision", "text": "B?", "waitsOn": [], "waitsFor": spike}) != f"- q5 held: B? — waits for {spike}" \
-                    or check_row({"id": "q6", "status": "held", "kind": "decision", "text": "C?", "waitsOn": ["q5"]}) != "- q6 held: C? — waits on q5":
+            if check_row({"id": "q5", "status": "held", "text": "B?", "waitsOn": [], "waitsFor": spike}) != f"- q5 held: B? — waits for {spike}" \
+                    or check_row({"id": "q6", "status": "held", "text": "C?", "waitsOn": ["q5"]}) != "- q6 held: C? — waits on q5":
                 raise ValueError("protocol hold: the Check list names the outside result a question waits for")
             proto("answer", "--origin", "dialog", cwd=repo, stdin={"marker": view["batch"]["marker"], "answers": {"Hold A?": "Keep"}})
             # The spike landed: the model frees B in a pass report (its own result); B takes the scoped check before it goes out.
@@ -14900,7 +14904,7 @@ def test_protocol(root: Path, part: str) -> None:
                     or schema.verb_forms("step", "round nonsuch") != schema.verb_forms("step") or schema.verb_forms("answer", "round record") != schema.verb_forms("answer") \
                     or schema.without_nulls({"records": None}, schema.verb_forms("step", "round record")) != {}:
                 raise ValueError("a step's null is judged by the open step's form alone")
-            update = schema.without_nulls({"updates": [{"id": "q1", "waitsOn": None, "kind": None, "title": None}]}, [schema.PassReport])
+            update = schema.without_nulls({"updates": [{"id": "q1", "waitsOn": None, "multiSelect": None, "title": None}]}, [schema.PassReport])
             if update != {"updates": [{"id": "q1", "waitsOn": None, "title": None}]} or schema.problems(schema.Question, update["updates"][0], "waitsOn"):
                 raise ValueError(f"an update's `waitsOn: null` is a value (it clears the waits); a required field's null stays: {update}")
             # review 3: rows of a proposal are walked; the hung mutants' lines are asserted, so a break fails instead of hanging
@@ -15035,11 +15039,8 @@ def test_protocol(root: Path, part: str) -> None:
                     result = stage_try(drop_in(path, spec.name))
                     if (result.returncode != 0) != spec.required:
                         raise ValueError(f"{form.name}.{spec.name} is declared {'required' if spec.required else 'optional'}; Stage answered {result.returncode}: {result.stderr}")
-            for choice in schema.get_args(next(x.type for x in schema.specs(schema.Question) if x.name == "kind")):
-                if stage_try(lambda q, c=choice: {**base_q(q), "kind": c}).returncode:
-                    raise ValueError(f"help lists the question kind {choice}: Stage must accept it")
-            if stage_try(lambda q: {**base_q(q), "kind": "approval"}).returncode == 0 or stage_try(lambda q: {**base_q(q), "strength": "maybe"}).returncode == 0:
-                raise ValueError("a kind or strength outside the declared choices is refused")
+            if stage_try(lambda q: {**base_q(q), "strength": "maybe"}).returncode == 0:
+                raise ValueError("a strength outside the declared choices is refused")
             if stage_try(lambda q: {**base_q(q), "strength": "strong", "strongBecause": {n: "true: x" for n in engine_module.base.STRONG_CRITERIA}}).returncode:
                 raise ValueError("every declared strength is accepted by Stage")
             proto("step", stdin={"classes": {"pt1": "user"}}, **texts)
@@ -15347,8 +15348,8 @@ def test_protocol(root: Path, part: str) -> None:
             found = re.search(r"(pt\d+) \[pasted\]", proto("start", "round", "--no-board", stdin={"points": ["Mixed?"]}, **texts).stdout)[1]
             proto("step", stdin={"classes": {found: "user"}}, **texts)
             proto("step", stdin={"select": [found]}, **texts)
-            refused("step", **texts, stdin={**ROUND_INFO, "questions": [question("Mix weird?", kind="weird", **{"for": found})]},
-                    needle="`kind` must be one of decision")
+            refused("step", **texts, stdin={**ROUND_INFO, "questions": [question("Mix weird?", kind="decision", **{"for": found})]},
+                    needle="unknown fields kind")  # a question has no kind (nixes-4tyag)
             proto("abandon", **texts)
             # r33-q157, r34-q162, q163: identical options get one hint, a preference lean says what would flip it, earlier rulings print and record.
             found = re.search(r"(pt\d+) \[pasted\]", proto("start", "round", "--no-board", stdin={"points": ["Same?"]}, **texts).stdout)[1]
@@ -17330,7 +17331,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
             rows.append((cols[0].strip("`"), cols[1], [kind.strip() for kind in cols[2].split(",")], expand(cols[3])))
     tuples = {(verb, form, kind, cell) for verb, form, kinds, named in rows for kind in kinds for cell in named}
     problems += [f"verb table names unknown cell {cell}" for cell in sorted({t[3] for t in tuples} - set(cells))]
-    problems += [f"cell {cell} is named by no verb row" for cell in sorted(set(cells) - {t[3] for t in tuples} - {"meta.checkpoint"})]
+    problems += [f"cell {cell} is named by no verb row" for cell in sorted(set(cells) - {t[3] for t in tuples})]
 
     # The parser's verbs, from the parser itself: every verb but the reads and the three that write no record has a row, and so do the writers
     # that are no verb (settle_landed before every CR-aware write, Shared.before, _sync-wait).

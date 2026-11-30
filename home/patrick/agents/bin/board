@@ -3522,7 +3522,6 @@ CHECK_CLASSES = {  # class -> board-core anchor
     'deferred-blocker': 'deferrals-and-environment-facts',
     'wait-cycle': 'dependencies',
     'cr-settings': 'change-requests',
-    'cr-checkpoint': 'change-requests',
     'cr-worktree': 'change-requests',
     'cr-branch': 'change-requests',
     'cr-landing': 'change-requests',
@@ -3710,7 +3709,7 @@ def deviations(board: Board, root: str | None, dropped: set[str] | None = None) 
                 and not board.waits_on_decision(item_id):
             found.append((item_id, 'no-cr', f'work item outside any change request: agents board move {item_id} --to <change request>, '
                                             f'or --no-commit for work that commits nothing to this repository'))
-        for key in sorted(set(meta(issue)) - BOARD_METADATA - {'checkpoint'}):
+        for key in sorted(set(meta(issue)) - BOARD_METADATA):
             found.append((item_id, 'unknown-metadata', f'metadata {key}: {metadata_fix(issue, key)}'))
         for dep in issue.get('dependencies') or []:
             link, target = dep.get('type') or 'blocks', dep.get('depends_on_id')
@@ -6077,9 +6076,6 @@ def cr_deviations(board: Board, root: str | None) -> list[tuple[str, str, str]]:
     if live:
         found += [(live[0]['id'], 'cr-settings', problem) for problem in settings_problems(board)]
     for cr in live:
-        legacy = [f"metadata checkpoint={meta(cr)['checkpoint']}"] if 'checkpoint' in meta(cr) else []
-        if legacy:
-            found.append((cr['id'], 'cr-checkpoint', f"{', '.join(legacy)}: the design checkpoint is retired and no longer read; follow /board-migrate"))
         state = cr_worktree_state(board, cr)  # any live CR with a worktree, a returned (open) one included: it left the claim queue
         if state:
             found.append((cr['id'], 'cr-git-state', f"{cr_worktree(board._main, cr['id'])} is mid {state} the board did not start: out of the claim queue until "

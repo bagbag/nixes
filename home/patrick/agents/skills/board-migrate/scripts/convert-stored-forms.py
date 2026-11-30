@@ -520,14 +520,27 @@ def deferrals(b: Board, left: list[str]) -> list[Step]:
     for the agent to decide with the user."""
     steps = []
     deck = rule_board(b)
-    for issue in b.live():
+    pending = {i['id']: i for i in b.live() if i['status'] == 'deferred' and not i.get('defer_until') and not b.is_item(i) and i.get('issue_type') != 'milestone'
+               and CONDITION.search(str(i.get('notes') or ''))}
+    ordered, seen, opened = [], set(), set()
+
+    def waited_first(issue: dict) -> None:
+        """A deferral is judged after the deferrals it waits on, so `deck` and `opened` show them open: the order the records sit in decides nothing."""
+        if issue['id'] in seen:
+            return
+        seen.add(issue['id'])  # before the walk: a wait cycle ends here
+        for target, kind in edges(issue):
+            if kind in ('blocks', *OLD_WAITS) and target in pending:
+                waited_first(pending[target])
+        ordered.append(issue)
+    for issue in pending.values():
+        waited_first(issue)
+    for issue in ordered:
         item_id = issue['id']
         reason = str(issue.get('notes') or '')
-        if issue['status'] != 'deferred' or issue.get('defer_until') or b.is_item(issue) or issue.get('issue_type') == 'milestone' or not CONDITION.search(reason):
-            continue
         links = edges(issue)
         live = lambda record: record.get('status') not in (None, 'closed', 'deferred')  # an item of a deferred change request is set aside with it
-        waits = [target for target, kind in links if kind in ('blocks', *OLD_WAITS) and live(b.issues.get(target, {}))
+        waits = [target for target, kind in links if kind in ('blocks', *OLD_WAITS) and (target in opened or live(b.issues.get(target, {})))
                  and all(live(b.issues.get(parent, {})) for parent in b.parents.get(target, []) if b.issues.get(parent, {}).get('issue_type') == 'change-request')]
         conflicts = []
         if waits:
@@ -537,6 +550,7 @@ def deferrals(b: Board, left: list[str]) -> list[Step]:
                 conflicts.append(f'{item_id} {refusal}')
             if not conflicts:
                 steps.append((f'{item_id}: the deferral already waits on {", ".join(waits)}: open again', update(item_id, '--status', 'open')))
+                opened.add(item_id)  # a deferral waiting on it is judged after it and counts it open
                 deck = reopened  # a later reopen sees this one
                 continue
         named = [i for i in dict.fromkeys(re.findall(r'[a-z][a-z0-9]*-[a-z0-9]{3,}(?:\.\d+)*', reason)) if i in b.issues and i != item_id]

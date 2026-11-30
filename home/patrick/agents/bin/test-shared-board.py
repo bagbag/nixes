@@ -1592,6 +1592,8 @@ def t_migrate() -> None:
           and any(f"{ids['cond_mixed']}:" in line and ids['someday'] in line for line in first_apply.splitlines()),
           'migrate: a condition-worded deferral that also waits on a deferred record stays deferred, both waits kept, and is listed (N8)',
           (row('cond_mixed')['status'], deps('cond_mixed'), first_apply[-600:]))
+    check(row('cond_chain_a')['status'] == 'open' and row('cond_chain_b')['status'] == 'open' and row('cond_chain_0')['status'] == 'open' and (ids['cond_chain_b'], 'blocks') in deps('cond_chain_a'),
+          'migrate: a deferral waiting on another reopening deferral reopens in the same apply, whatever their order', [row(n)['status'] for n in ('cond_chain_a', 'cond_chain_b', 'cond_chain_0')])
     check(row('cond_q')['status'] == 'deferred' and {(ids['target'], 'blocks'), (ids['cond_qd'], 'blocks')} <= deps('cond_q')
           and any(f"{ids['cond_q']}:" in line and ids['cond_qd'] in line for line in first_apply.splitlines()),
           'migrate: a condition-worded deferral that also waits on a deferred question stays deferred, both waits kept, and is listed (undefer refuses it, P6)',
@@ -1631,7 +1633,7 @@ def t_migrate() -> None:
     check('topic:big-topic-epic' in row('child')['labels'] and row('epic')['status'] == 'closed', 'migrate: an epic gives its children a topic label and closes', row('child'))
     check(meta_of('cr2').get('author') == 'abcd1234' and 'author' not in meta_of('cr3'), 'migrate: the author is the holder of record, and none is invented', (meta_of('cr2'), meta_of('cr3')))
     rc, out, err, _ = run(side, 'check', '--limit', '0')
-    check(rc == 1 and 'cr-checkpoint' in out and 'convention deviations: 2' in out, 'migrate: check names the live checkpoints, which only the checkpoint conversion settles', err + out)
+    check(rc == 1 and 'unknown-metadata' in out and 'metadata checkpoint' in out and 'convention deviations: 2' in out, 'migrate: check names the live checkpoints, which only the checkpoint conversion settles', err + out)
     subprocess.run([REGISTRY, 'activate', 'lead'], cwd=ROOT / side, env={**base_env(side), 'CLAUDE_CODE_SESSION_ID': session(side, 'lead')}, capture_output=True, check=True)
     checkpoints = HERE.parent / 'skills' / 'board-migrate' / 'scripts' / 'convert-design-checkpoints.py'
     mapping = ROOT / 'checkpoint-mapping.json'

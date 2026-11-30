@@ -15,7 +15,6 @@ export type ConsoleQuestion = {
   board: string | null
   text: string
   title: string
-  kind: 'decision'
   /** `parked`: an away round left it open and unassigned on the board for the person. */
   status: 'draft' | 'ready' | 'asked' | 'answered' | 'held' | 'parked'
   waitsOn: string[]

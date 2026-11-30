@@ -30,7 +30,7 @@ describe('pane', () => {
       const { clock } = world(on, {
         round: roundJson({ questions: [
           ...(roundJson().questions as unknown[]),
-          { id: 'q4', board: null, text: 'Lens sets?', title: 'Lens sets', kind: 'decision', status: 'held', waitsOn: ['q3'], overlaps: [], answer: null },
+          { id: 'q4', board: null, text: 'Lens sets?', title: 'Lens sets', status: 'held', waitsOn: ['q3'], overlaps: [], answer: null },
         ] }),
         agents: [{ id: 'a1', description: 'Worker B', type: 'craft', status: 'running' }],
       })
@@ -52,8 +52,8 @@ describe('pane', () => {
     const { clock } = world(on, {
       round: roundJson({ questions: [
         ...(roundJson().questions as unknown[]),
-        { id: 'q4', board: null, text: 'Lens sets?', title: 'Lens sets', kind: 'decision', status: 'held', waitsOn: [], waitsFor: 'the lens spike, in .scratch/lens', overlaps: [], answer: null },
-        { id: 'q5', board: null, text: 'Lens order?', title: 'Lens order', kind: 'decision', status: 'held', waitsOn: ['q4'], waitsFor: null, overlaps: [], answer: null },
+        { id: 'q4', board: null, text: 'Lens sets?', title: 'Lens sets', status: 'held', waitsOn: [], waitsFor: 'the lens spike, in .scratch/lens', overlaps: [], answer: null },
+        { id: 'q5', board: null, text: 'Lens order?', title: 'Lens order', status: 'held', waitsOn: ['q4'], waitsFor: null, overlaps: [], answer: null },
       ] }),
     })
     await ready($, clock)
@@ -85,7 +85,7 @@ describe('pane', () => {
   })
 
   test('held questions count toward 10 with the rest: up to 10 all show, beyond it they fill what is left and the rest fold', async ($, on) => {
-    const row = (id: string, status: string) => ({ id, board: null, text: `${id}?`, title: `Row ${id}`, kind: 'decision', status, waitsOn: status === 'held' ? ['q1'] : [], overlaps: [], answer: null, answeredAt: null })
+    const row = (id: string, status: string) => ({ id, board: null, text: `${id}?`, title: `Row ${id}`, status, waitsOn: status === 'held' ? ['q1'] : [], overlaps: [], answer: null, answeredAt: null })
     const ten = [...[1, 2, 3, 4, 5, 6, 7].map(n => row(`q${n}`, 'ready')), row('q8', 'held'), row('q9', 'held'), row('q10', 'held')]
     const { w, clock } = world(on, { round: roundJson({ questions: ten }) })
     await ready($, clock)
@@ -110,7 +110,7 @@ describe('pane', () => {
   })
 
   test('beyond 10 questions, 10 show whatever their kinds: held and older answered fill the room upcoming leaves', async ($, on) => {
-    const base = (id: string, status: string) => ({ id, board: null, text: `${id}?`, title: `Row ${id}`, kind: 'decision', status, waitsOn: status === 'held' ? ['q1'] : [], overlaps: [], answer: null, answeredAt: null })
+    const base = (id: string, status: string) => ({ id, board: null, text: `${id}?`, title: `Row ${id}`, status, waitsOn: status === 'held' ? ['q1'] : [], overlaps: [], answer: null, answeredAt: null })
     const row = (n: number, status: string) => ({ ...base(`q${n}`, status), title: `Row ${n}.`, answeredAt: status === 'answered' ? `2026-10-31T${String(n).padStart(2, '0')}:00:00Z` : null })
     const heavyHeld = [row(1, 'ready'), row(2, 'ready'), row(3, 'ready'), row(4, 'ready'), ...Array.from({ length: 15 }, (_, i) => row(i + 5, 'held'))]
     const { w, clock } = world(on, { round: roundJson({ questions: heavyHeld }) })
@@ -594,7 +594,7 @@ describe('band', () => {
     }
 
     test('a parked question shows in the round block', async ($, on) => {
-      const parked = { id: 'q7', board: 'tstdl-p1', text: 'Parked?', title: 'Parked one', kind: 'decision', status: 'parked', waitsOn: [], overlaps: [], answer: null }
+      const parked = { id: 'q7', board: 'tstdl-p1', text: 'Parked?', title: 'Parked one', status: 'parked', waitsOn: [], overlaps: [], answer: null }
       const { clock } = world(on, { role: autopilot, round: roundJson({ questions: [parked] }) })
       await ready($, clock)
       const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -863,7 +863,7 @@ describe('question row', () => {
 
 describe('long lists', () => {
   const q = (n: number, status: string, extra: Record<string, unknown> = {}) =>
-    ({ id: `q${n}`, board: null, text: `Q${n}?`, title: `Title ${n}`, kind: 'decision', status, waitsOn: [], overlaps: [], answer: status === 'answered' ? 'A' : null, answeredAt: null, ...extra })
+    ({ id: `q${n}`, board: null, text: `Q${n}?`, title: `Title ${n}`, status, waitsOn: [], overlaps: [], answer: status === 'answered' ? 'A' : null, answeredAt: null, ...extra })
 
   test('the question cap keeps every asked one and the 2 latest answered; upcoming ones fill the rest', async ($, on) => {
     const questions = [
@@ -1091,7 +1091,7 @@ describe('long lists', () => {
   })
 
   test('question rows carry the recommendation mark, the answer and the last pass that changed them', async ($, on) => {
-    const base = { board: null, kind: 'decision', waitsOn: [], overlaps: [], answeredAt: null, changedBy: null }
+    const base = { board: null, waitsOn: [], overlaps: [], answeredAt: null, changedBy: null }
     const questions = [
       { ...base, id: 'q1', text: 'A?', title: 'Strong one', status: 'ready', strength: 'strong', answer: null },
       { ...base, id: 'q2', text: 'B?', title: 'Pref one', status: 'ready', strength: 'lean', leanBecause: { cause: 'preference', detail: 'x' }, answer: null, changedBy: 'ground' },
@@ -1113,7 +1113,7 @@ describe('long lists', () => {
   })
 
   test('a retired point reads as the session\'s ruling, not as your answer (r3-q18)', async ($, on) => {
-    const base = { board: null, kind: 'decision', waitsOn: [], overlaps: [], answeredAt: null, changedBy: null }
+    const base = { board: null, waitsOn: [], overlaps: [], answeredAt: null, changedBy: null }
     const questions = [
       { ...base, id: 'q1', text: 'A?', title: 'Settled one', status: 'answered', answer: 'Keep the name' },
       { ...base, id: 'q2', text: 'B?', title: 'Retired one', status: 'answered', answer: 'Use the cache' },
@@ -1133,7 +1133,7 @@ describe('long lists', () => {
 
   test('a long title truncates while the answer and marks keep their line', async ($, on) => {
     const long = 'A very long question title that would push the answer onto a second line of the pane'
-    const base = { board: null, kind: 'decision', waitsOn: [], overlaps: [], answeredAt: null, changedBy: 'edit', answer: null }
+    const base = { board: null, waitsOn: [], overlaps: [], answeredAt: null, changedBy: 'edit', answer: null }
     const questions = [
       { ...base, id: 'q1', text: 'A?', title: long, status: 'answered', answer: 'Keep' },
       { ...base, id: 'q2', text: 'B?', title: long + ' 2', status: 'ready', strength: 'lean', leanBecause: { cause: 'preference', detail: 'x' } },
@@ -1152,7 +1152,7 @@ describe('long lists', () => {
   })
 
   test('a question hover carries its recommendation and backing', () => {
-    const base = { id: 'q1', board: null, text: 'Q?', title: 'Q', kind: 'decision', status: 'ready', waitsOn: [], overlaps: [], answer: null, answeredAt: null }
+    const base = { id: 'q1', board: null, text: 'Q?', title: 'Q', status: 'ready', waitsOn: [], overlaps: [], answer: null, answeredAt: null }
     expect(recommendationText({ ...base, recommendation: 'Keep', strength: 'lean', leanBecause: { cause: 'evidence', detail: 'bd order' }, strongBecause: null } as never))
       .toBe('lean (unverified: bd order): Keep')
     expect(recommendationText({ ...base, recommendation: 'Keep', strength: 'strong', leanBecause: null, strongBecause: { noAssumptions: 'true: read' } } as never))

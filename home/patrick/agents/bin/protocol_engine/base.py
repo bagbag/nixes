@@ -31,7 +31,6 @@ SEEDS = 5  # `protocol next` lists this many seed questions
 PROPOSAL_ROUNDS = 3  # rounds in a stored proposal
 PRUNE_DAYS = 30  # a session's protocol folder without an open round goes after this much inactivity
 CLASSES = ('ruled', 'planning', 'own', 'user')  # decide.md Collect
-KINDS = ('decision',)  # what a round question is: a lead's own rulings are ordinary questions (r22-q168)
 OUTCOMES = ('duplicate', 'extend', 'relate', 'supersedes', 'unrelated')
 TAKEOVER = ('duplicate', 'extend')  # the Related outcomes that make the hit the question's `board`
 PASSES = ('step-back', 'ground', 'challenge-rulings')

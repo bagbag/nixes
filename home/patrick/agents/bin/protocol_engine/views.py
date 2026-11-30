@@ -82,7 +82,7 @@ def show_json(ctx: Context) -> dict:
             'check': {'cycle': check.get('cycle', 0), 'cap': check.get('cap', CHECK_CAP), 'last': check.get('last', {})}
             if check.get('expect') else None,
             'pending': pending_view(ctx),
-            'questions': [{'id': q['id'], 'board': q['board'], 'text': q['text'], 'title': q['title'], 'kind': q['kind'],
+            'questions': [{'id': q['id'], 'board': q['board'], 'text': q['text'], 'title': q['title'],
                            'status': q['status'], 'waitsOn': q['waitsOn'],
                            'waitsFor': q.get('waitsFor'), 'settles': q.get('settles') or [], 'holds': q.get('holds') or [], 'overlaps': q['overlaps'],
                            'answer': q['answer'],
