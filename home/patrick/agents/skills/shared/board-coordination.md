@@ -66,8 +66,10 @@ milestones, recorded rulings and deferrals. The board model is
   it replaces the packet and sets status `decided`; an autopilot ruling or a
   two-way choice (a choice record: the option taken, the one not taken, why,
   how to reverse it) uses `--unratified`, which brings it into force at once
-  as a choice awaiting the user's `agents board ratify`; link it to the change
-  request it shaped (`agents board link <choice> <cr> --type relates-to`). Like `ruling release`, it is refused while
+  as a choice awaiting the user's `agents board ratify`. An agent writes a new
+  choice in one call: `agents board choose <cr> "<title>" --body-file <file|->`
+  (the record sections plus `Reversal`; it links the record to the change
+  request it shaped). Like `ruling release`, it is refused while
   the ruling waits on an open record not in force or a live record replaces it:
   answer that premise first (the round engine leaves such an away answer an
   open question waiting on the premise, its proposed answer on the item, and

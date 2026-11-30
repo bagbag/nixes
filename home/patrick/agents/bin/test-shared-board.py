@@ -1227,6 +1227,16 @@ def t_cr() -> None:
     cr = create('a', 'change request A')
     CLOSED.append(cr)  # landed below
     item = run('a', 'add', cr, 'A item', '--kind', 'bug', '--description-file', '-', stdin='x')[1].strip().splitlines()[-1]
+    record_text = '## Question\nq?\n## Alternatives Considered\nb\n## Decision\nd\n## Rationale\nr\n## Rule owner\no\n'
+    rc, out, err, _ = run('a', 'choose', cr, 'A choice', '--body-file', '-', stdin=record_text, role='agent')
+    check(rc != 0 and 'Reversal' in err and not [i for i in items('a').values() if i['title'] == 'A choice'],
+          'cr: choose refuses a record without a Reversal before any write', err + out)
+    rc, out, err, _ = run('a', 'choose', cr, 'A choice', '--body-file', '-', stdin=record_text + '## Reversal\nundo it\n', role='agent')
+    chosen = out.strip().splitlines()[0] if rc == 0 and out.strip() else ''
+    row = items('a').get(chosen, {})
+    check(rc == 0 and row.get('status') == 'in_force' and not row.get('assignee') and (row.get('metadata') or {}).get('choice') == 'unratified'
+          and any(d.get('depends_on_id') == cr and d.get('type') == 'relates-to' for d in row.get('dependencies') or []),
+          'cr: choose writes the choice in force, unratified, released and linked to its change request in one call', err + out + str(row))
     main_tip = git('rev-parse', target, cwd=side).strip()
     rc, out, err, _ = run('a', 'claim', cr, role='agent')
     check(rc == 0 and (worktree / cr).is_dir() and git('branch', '--list', f'cr/{cr}', cwd=side).strip()

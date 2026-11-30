@@ -70,6 +70,7 @@ FILING_FORMS = {
     'add': 'agents board add <change request> "<title>" --kind <kind> --description-file <file>',
     'task': 'agents board task "<title>" --description-file <file>',
     'ask': 'agents board ask "<title>" --description-file <file> --holds <ids>|none',
+    'choose': 'agents board choose <change request> "<title>" --body-file <file>',
 }
 
 
@@ -590,7 +591,7 @@ class Move(NamedTuple):
 
 _ANY_CR = ('open', 'in_review', 'passed')
 NONE = 'none'  # the state of a record a creation row makes: it does not exist yet
-FILING_VERBS = ('file', 'add', 'task', 'ask')  # the intent verbs: each creates one shape and has its own creation rows
+FILING_VERBS = ('file', 'add', 'task', 'ask', 'choose')  # the intent verbs: each creates one shape and has its own creation rows
 FREE_HOLD = ('holder', 'user', 'deciding+gone')  # freeing a hold: its own session, the user, or a deciding session once the holder is gone
 DEFER = ('planner+holder', 'deciding', 'user')  # setting aside: a session pulling plan (its own deferrals), a deciding session, the user
 # An item has no hold of its own: its change request's holder decides who writes it (record_write_refusal). A change request nobody holds is
@@ -662,7 +663,7 @@ MOVES = (
     *(Move(verb, CR_GROUP, (*_ANY_CR, 'deferred'), '=', '*', '=', ITEM_CREATE) for verb in ('create', 'add')),  # filing an item into it (nixes-308o2, nixes-0an9j)
     *(Move('create', group, (NONE,), '=', '-', '-', ('anyone',)) for group in (CR_GROUP, WORK_GROUP, 'decision', 'milestone')),  # the plan's nodes: any type
     *(Move(verb, group, (NONE,), '=', '-', '-', ('anyone',)) for verb, group in (('file', CR_GROUP), ('file', WORK_GROUP), ('add', WORK_GROUP),
-                                                                              ('task', WORK_GROUP), ('ask', 'decision'))),  # the intent verbs make one shape (nixes-5smx7)
+                                                                              ('task', WORK_GROUP), ('ask', 'decision'), ('choose', 'decision'))),  # the intent verbs make one shape (nixes-5smx7)
 )
 
 
@@ -8647,7 +8648,16 @@ def ratify(board: Board, args) -> int:
     return 0
 
 
-def record(board: Board, args) -> int:
+def record_text_refusal(text: str, name: str, choice: bool) -> str | None:
+    """Why `text` is no record (`ruling record`, `choose`): a section missing, and for a choice (it carries how to reverse it, unattended protocol) no Reversal steps."""
+    if missing := missing_sections(text, RECORD_SECTIONS + (('Reversal',) if choice else ())):
+        return f"{name} lacks the record section(s) {', '.join('## ' + name for name in missing)}"
+    if choice and not reversal_body({'description': text}):
+        return f'{name}: ## Reversal has no steps: say how to undo the choice'
+    return None
+
+
+def record(board: Board, args, quiet: bool = False) -> int:
     """`ruling record <id> <file> [--unratified] [--replaces <ids>|none] [--waits-on <ids>] [--answers <ids>|none]` (model.md Rulings): the
     waits on its premises first, while it is open (no other session sees it before they stand, nixes-ymay1); one compare-and-set of its
     text, status, holder and sets; then each decided draft it replaces hands its waiters on, closes superseded and gets its `supersedes`
@@ -8664,11 +8674,8 @@ def record(board: Board, args) -> int:
         text = Path(args.file).read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError) as error:
         raise bad_input(f'cannot read {args.file}: {error}') from None
-    # An unratified ruling carries how to reverse it (unattended protocol).
-    if missing := missing_sections(text, RECORD_SECTIONS + (('Reversal',) if args.unratified else ())):
-        raise bad_input(f"{args.file} lacks the record section(s) {', '.join('## ' + name for name in missing)}")
-    if args.unratified and not reversal_body({'description': text}):
-        raise bad_input(f'{args.file}: ## Reversal has no steps: say how to undo the choice')
+    if refusal := record_text_refusal(text, args.file, args.unratified):
+        raise bad_input(refusal)
     named = given_ids(args.replaces, board.revises(args.id))
     if args.id in named:
         raise bad_input(f'--replaces {args.id}: not another decision ruling')
@@ -8716,6 +8723,8 @@ def record(board: Board, args) -> int:
         board = Board.load('all')
         apply_release(plan, [args.id], actor)
         move(issue, 'unclaim', board=board)  # last, on the row its compare-and-set left: any earlier stop leaves the record held and rerunnable
+    if quiet:
+        return 0
     print(f"recorded {args.id} ({status.replace('_', ' ')}): {issue.get('title', '')}")
     if args.unratified:
         print(f'choice record: link it to the change request it shaped (agents board link {args.id} <change request> --type relates-to); the user judges it with agents board ratify {args.id} yes|no')
@@ -10312,6 +10321,31 @@ def ask_command(args) -> int:
     return write_plan(validate_plan({'nodes': [node]}, f'agents board {args.command}', GIVEN_NODE_KEYS), 'ask', args, ','.join(args.holds) if args.holds else None)
 
 
+def choose_command(board: Board, args) -> int:
+    """`board choose <change request> "<title>" --body-file <file|->`: a choice record in one call (model.md Lifecycles). Its text is checked as
+    `ruling record --unratified` checks it, and the change request is known, before any write; then the decision is created held by the caller with its
+    relates-to link to the change request (one `bd create --graph`) and recorded in force awaiting the user's `ratify`. A stop after the creation leaves
+    the held decision, finished by `ruling record <id> <file> --unratified`."""
+    actor = caller()
+    known_items(board, [args.change_request])
+    if not board.is_cr(args.change_request):
+        raise bad_input(f'{args.change_request}: not a change request: a choice record names the change request it shaped')
+    text = read_text_arg(args.body_file)
+    if refusal := record_text_refusal(text, args.body_file, True):
+        raise bad_input(refusal)
+    new = create_item(board, args.title, 'decision', deps=[('relates-to', args.change_request)], verb='choose', assignee=actor, description=text)
+    with tempfile.NamedTemporaryFile('w', suffix='.md', encoding='utf-8', delete=False) as handle:
+        handle.write(text)
+    atexit.register(os.unlink, handle.name)
+    try:
+        record(Board.load('all'), argparse.Namespace(id=new, file=handle.name, unratified=True, replaces=None, answers=None, waits_on=[]), quiet=True)
+    except BoardError as error:
+        raise combined([error], f'{new} created and linked to {args.change_request}, but not recorded: {error}; save the text and run agents board ruling record {new} <file> --unratified') from None
+    print(new)
+    print(f'choice record in force: the user judges it with agents board ratify {new} yes|no')
+    return 0
+
+
 class Verb(NamedTuple):
     """What the board knows of one command, by its name (`cr land`; a group's own row is its bare name)."""
     example: str
@@ -10338,6 +10372,7 @@ VERBS = {
     'add': Verb('agents board add <change request> "Login fails on Safari" --kind bug --description-file report.md [--label a,b] [--dry-run]', refusal_exit=2),
     'task': Verb('agents board task "Run the migration probe" --description-file brief.md [--found-in <id>] [--dry-run]', refusal_exit=2),
     'ask': Verb('agents board ask "Which cache?" --description-file packet.md --holds <id>,<id>|none [--dry-run]', refusal_exit=2),
+    'choose': Verb('agents board choose <change request> "Use a file lock, not a socket" --body-file choice.md', refusal_exit=2),
     'health': Verb('agents board health --items ready,blocked', reads=True, git_reader=True, json_view=health_json),
     'position': Verb('agents board position --limit 20  (--limit 0: every row)', reads=True, git_reader=True, json_view=position_json),
     'holders': Verb('agents board holders --root <milestone or change request>', reads=True),
@@ -10812,6 +10847,11 @@ def build_parser():
     filing('add', 'add an item to an existing open change request, copying its labels except its queue and kind; prints the id', add_command, parent=True, kind=True, person=False)
     filing('task', 'file standalone work that commits nothing to this repository (a probe, research, an outside step); prints the id', task_command)
     filing('ask', 'ask a question: a decision record that holds the items named by --holds up; prints the id', ask_command, holds=True)
+    sub = add('choose', 'record a two-way choice you made, in force and awaiting the user\'s ratify, linked to the change request it shaped (the record text: Question, Alternatives Considered, Decision, Rationale, Rule owner, Reversal); prints the id', choose_command)
+    sub.epilog = f'{FIELD_RULE}\n{sub.epilog}'
+    sub.add_argument('change_request', type=board_id, metavar='CHANGE_REQUEST', help='the change request the choice shaped')
+    sub.add_argument('title', metavar='TITLE')
+    sub.add_argument('--body-file', metavar='FILE', required=True, help='the record text (- reads stdin)')
     sub = add('setup', 'create this project\'s board, or bring an existing one to the current settings (safe to rerun)', setup)
     modes = sub.add_mutually_exclusive_group()
     modes.add_argument('--server', action='store_true', help='convert an existing embedded board to server mode (a new board is one already)')

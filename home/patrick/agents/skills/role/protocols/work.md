@@ -50,8 +50,7 @@ findings or stops.
    - Choices: decide what
      [Decision authority](../../shared/decision-protocol.md#decision-authority)
      lets you decide; record each two-way default as a choice record
-     (decision-protocol Two-way door: `ruling record --unratified`, linked to
-     this CR) and name the ids in the hand-over; raise every other choice as a question
+     (decision-protocol Two-way door: `agents board choose <this CR> ...`) and name the ids in the hand-over; raise every other choice as a question
      the affected part waits on, and continue unaffected parts.
    - After each pass: run the item's gates (targeted tests through
      `agents board slot -- <command>`), then commit and close its items

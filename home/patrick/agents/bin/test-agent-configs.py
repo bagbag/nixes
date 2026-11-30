@@ -9643,11 +9643,11 @@ else:
         for verb, form in board.FILING_FORMS.items():
             words = shlex.split(form.replace("<change request>", "fx-cr").replace("<kind>", "bug").replace("<file>", "x.md").replace("<ids>|none", "none").replace("<title>", "T"))
             args = parser.parse_args(words[2:])
-            if args.command != verb or not args.description_file or (verb in ("file", "add") and not args.kind) or (verb == "ask" and not args.holds):
+            if args.command != verb or not (args.body_file if verb == "choose" else args.description_file) or (verb in ("file", "add") and not args.kind) or (verb == "ask" and not args.holds):
                 raise ValueError(f"the printable form of {verb} must set the arguments the verb needs: {form!r} {args}")
         source = (root / "bin" / "board").read_text(encoding="utf-8")
         owner = re.sub(r"# filing-forms begin.*?# filing-forms end", "", source, flags=re.S)
-        copies = [line.strip()[:100] for line in owner.splitlines() if re.search(r"agents board (file|add|task|ask)\b", line) and not re.match(r"\s+'(file|add|task|ask)': Verb\(", line)]
+        copies = [line.strip()[:100] for line in owner.splitlines() if re.search(r"agents board (file|add|task|ask|choose)\b", line) and not re.match(r"\s+'(file|add|task|ask|choose)': Verb\(", line)]
         if copies:
             raise ValueError(f"a filing verb is printed through filing_form or filing_names, never a hand-written copy: {copies}")
         # task: standalone work that commits nothing
@@ -18339,9 +18339,17 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                                       issues=W(r_rule={"assignee": planner}, r_ir={"labels": ["queue:ben"]}), actor=planner)})
     add("status.row", {("ratify", "yes"): refused(["ratify", "r-rule", "yes"], "not a choice record", actor=solo),
                        ("ratify", "no"): refused(["ratify", "r-choiced", "no"], "ratified already", actor=solo)})
+    def choose_creates_held_linked():
+        """The fake bd keeps no created record, so the record step is test-shared-board.py's (cr): here the one graph that makes the held decision with its link."""
+        code, _, err, fake = run(["choose", "r-cr", "T", "--body-file", str(body)], None, lead)
+        nodes = [n for plan in fake.graphs.values() for n in plan["nodes"]]
+        if [n["type"] for n in nodes] != ["decision"] or nodes[0].get("assignee") != lead or {"target": "r-cr", "type": "relates-to"} not in nodes[0].get("deps", []):
+            raise ValueError(f"choose must create one held decision linked to its change request: {code} {err.strip()[-300:]!r} {nodes}")
+
     add("meta.choice", {("ratify", "yes"): wrote(["ratify", "r-choice", "yes"], update_has("r-choice", "choice=ratified"), actor=solo),
                         ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", str(body), "--unratified"], update_has("r-dec", "choice=unratified"), actor=lead),
                         ("ruling record", "any"): plain_record_clears_choice,
+                        ("choose", "any"): lambda case_cell=None: choose_creates_held_linked(),
                         ("reopen", "any"): refused(["reopen", "r-rej2"], "record a new choice", actor=lead, issues=[*world(), record(
                             "r-rej2", "decision", status="closed", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)])})
     add("relates-to.types", {("ratify", "no"): wrote(["ratify", "r-choice", "no"], graph_has(lambda plan: any(d["type"] == "relates-to" and d["target"] == "r-choice"
