@@ -217,6 +217,7 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `task` | any | no-commit | content.size, labels.form, discovered-from.origin, assignee.row, actor.none |
 | `task` | found-wait | no-commit | discovered-from.origin |
 | `unlink` | keeps-found | any | discovered-from.origin |
+| `ruling supersede` | keeps-found | any | discovered-from.origin |
 | `task` | deps-id | no-commit | blocks.{writers, target, external, for} |
 | `task` | deps-type | no-commit | relates-to.types |
 | `task` | label | no-commit | queue.route |
@@ -246,6 +247,7 @@ What the code does today where a cell reads `gap Gn`. None is open: nixes-fmf56 
 | `close` | ids | any | status.row, blocks.no-dropped-close |
 | `close` | conflict | any | blocks.no-dropped-close |
 | `close` | duplicate | any | duplicates.close |
+| `close` | edge-failed | any | duplicates.close |
 | `reopen` | any | task, decision, gate, milestone | status.{row, open-parent}, blocks.reopen, supersedes.row, replaces.one-replacer, meta.move-keys, meta.choice, actor.none |
 | `defer` | any | task, cr, decision | status.row, blocks.target, meta.move-keys, comments.size, actor.none |
 | `undefer` | any | task, cr, decision | status.row, blocks.target, meta.move-keys, actor.none |

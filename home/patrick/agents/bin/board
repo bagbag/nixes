@@ -7632,7 +7632,8 @@ def duplicate_removes(board: Board, ids: list[str], original: str) -> list[tuple
             if kind == 'relates-to':
                 removes.append((a, b, kind))
             elif kind != 'duplicates' or a != item_id:
-                raise refuse('duplicates.close', f'{item_id}: already linked to {original} by {kind}, and bd keeps one edge per pair: agents board unlink {item_id} {original} first')
+                raise refuse('duplicates.close', f'{item_id}: already linked to {original} by {kind}, and bd keeps one edge per pair, so the pair keeps that link: '
+                             f'close it --outcome dropped naming {original} in the reason, or unlink the other link first if it is a wait')
     return removes
 
 
@@ -7674,7 +7675,8 @@ def close_command(args) -> int:
                 write_edges(board, 'close', f'board: {item_id} duplicates {original}', [(item_id, original, 'duplicates')], [e for e in removes if e[0] == item_id or e[1] == item_id])
         except BoardError as error:
             if closed:
-                again = f'\nrerun to finish the duplicates edge: agents board close {" ".join(ids)} --duplicate-of {original} --reason "<why>"' if original else ''
+                flags = ' '.join(filter(None, ['--force' if args.force else '', f'--outcome {args.outcome}' if args.outcome else '']))
+                again = f'\nrerun to finish the duplicates edge: agents board close {" ".join(ids)} --duplicate-of {original} {flags} --reason "<why>"'.replace('  ', ' ') if original else ''
                 raise combined([error], f'{error}\n' + partial_close_report(board, closed, found) + again) from error
             raise
         print(f'{item_id}: closed' + (f', duplicate of {original}' if original else ''))

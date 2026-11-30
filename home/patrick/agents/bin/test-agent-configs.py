@@ -18172,15 +18172,26 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                           # the source waits on its found record: unlinking that wait keeps bd's discovered-from link the other way
                           ("unlink", "keeps-found"): wrote(["unlink", "r-t", "r-t2"], lambda w, f: batch_has("dep remove r-t r-t2")(w, f) and not batch_has("dep remove r-t2 r-t")(w, f),
                                                            issues=W(("r-t", "r-t2", "blocks"), ("r-t2", "r-t", "discovered-from")), actor=agent),
+                          # a supersede between a found record's pair keeps the reverse discovered-from (only the pair's other links go)
+                          ("ruling supersede", "keeps-found"): wrote(SUPERSEDE, lambda w, f: batch_has("dep add r-rule r-rule2 supersedes")(w, f) and not batch_has("dep remove r-rule2 r-rule")(w, f),
+                                                                     issues=W(("r-rule2", "r-rule", "discovered-from"), **held_new), actor=solo),
                           ("task", "found-wait"): refused([*TASK, "--found-in", "r-q", "--deps", "r-q"], "wait on it from its change request", actor=None),
                           ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, found_in="r-nope")])], "unknown", actor=None)})
     dup = ["close", "r-t2", "--reason", "duplicate of r-t: same work", "--duplicate-of", "r-t"]  # bd's duplicates edge, written after the close (the pair's relates-to link goes)
+    def edge_failed(case_cell=None):
+        """The duplicate's edge fails after the close: the report names what closed and a retry with the call's own flags."""
+        def boom(*args, **kwargs):
+            raise board.fault("bd refused the edge")
+        code, _, err, fake = run([*dup, "--force"], actor=agent, patches=((board, "write_edges", boom),))
+        if code == 0 or not any(w[:2] == ["close", "r-t2"] for w in fake.writes()) or "close r-t2 --duplicate-of r-t --force --reason" not in err:
+            raise ValueError(f"a failed duplicate edge must report the close and a retry with --force: {code} {err.strip()[-400:]!r} {fake.writes()}")
     add("duplicates.close", {("close", "duplicate"): every(
         wrote(dup, lambda w, f: closes("r-t2")(w, f) and batch_has("dep remove r-t2 r-t")(w, f) and batch_has("dep add r-t2 r-t duplicates")(w, f), issues=W(("r-t2", "r-t", "relates-to")), actor=agent),
         wrote(dup, lambda w, f: closes("r-t2")(w, f) and batch_has("dep add r-t2 r-t duplicates")(w, f), actor=agent),
         wrote(dup, lambda w, f: not any(x[:1] == ["close"] for x in w) and batch_has("dep add r-t2 r-t duplicates")(w, f),  # a rerun: closed dropped, the edge missing
               issues=W(r_t2={"status": "closed", "metadata": {"outcome": "dropped"}}), actor=agent),
-        refused(dup, "bd keeps one edge per pair", issues=W(("r-t2", "r-t", "discovered-from")), actor=agent))})
+        refused(dup, "bd keeps one edge per pair", issues=W(("r-t2", "r-t", "discovered-from")), actor=agent)),
+        ("close", "edge-failed"): edge_failed})
     add("meta.move-keys", {("update", "refused-flag"): refused(["update", "r-t", "--set-metadata", "outcome=dropped"], None, actor=None, by_parser=True),
                            ("close", "one-id"): every(wrote(["close", "r-t", "--reason", "done with the probe here"], update_has("r-t", "outcome=done"), actor=None),
                                                       wrote(["close", "r-q", "--reason", "another ruling answered it", "--outcome", "superseded"],  # nixes-dl0ru F11
