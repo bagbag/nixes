@@ -59,6 +59,8 @@
         mode = "0400";
       };
     };
+    # Each host granted access here also gets the awscli vitrass-production
+    # profile (home/patrick/awscli.nix).
     items.awscli-vitrass-production-operator-s3-secret-key = {
       rekeyFile = inputs.self.outPath + "/secrets/awscli-vitrass-production-operator-s3-secret-key.age";
       access.macbook-pro = {

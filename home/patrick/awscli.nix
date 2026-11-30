@@ -1,9 +1,12 @@
 {
+  lib,
   osConfig,
   pkgs,
   ...
 }:
 let
+  vitrassSecret = "awscli-vitrass-production-operator-s3-secret-key";
+
   # A small script to output the JSON format AWS CLI requires
   # Format: https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-executable.html
   credentialsLoader =
@@ -23,14 +26,15 @@ in
     enable = true;
 
     # This generates ~/.aws/config
-    settings = {
+    # The profile exists on the hosts granted its secret in secrets/default.nix.
+    settings = lib.optionalAttrs (osConfig.age.secrets ? ${vitrassSecret}) {
       # Every bucket on cloud-nix01 (production, staging and their -media).
       "profile vitrass-production" = {
         region = "garage";
         endpoint_url = "https://s3.vitrass.com";
         credential_process = "${credentialsLoader {
           accessKeyId = "operator-1";
-          secret = "awscli-vitrass-production-operator-s3-secret-key";
+          secret = vitrassSecret;
         }}";
       };
     };
