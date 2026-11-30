@@ -1571,14 +1571,17 @@ def t_migrate() -> None:
           [meta_of(n).get('choice') for n in ('unratified', 'unratified2', 'confirmed')])
     names = ('old_ruling', 'planned', 'dropped', 'closed_gate', 'ms_closed', 'planned_carried', 'planned_lower', 'answered', 'dropped_word', 'unmapped')
     check([meta_of(name).get('outcome') for name in names] == ['superseded', 'planned', 'dropped', 'resolved', 'accepted', 'planned', 'planned', 'superseded', 'dropped', None],
-          'migrate: closed decisions, gates and milestones get their outcome from what their close says; one that says nothing is left for the agent, not guessed', [meta_of(name).get('outcome') for name in names])
+          'migrate: closed decisions, gates and milestones get their outcome from what their close says; one that says nothing stays without one, not guessed', [meta_of(name).get('outcome') for name in names])
     check(deps('partly') == {(ids['partly_rule'], 'relates-to'), (ids['partly_hand'], 'relates-to')} and meta_of('partly').get('outcome') == 'planned'
           and 'board.revises_rule' not in meta_of('partly_rule') and any('superseded by' in str(c.get('text')) for c in row('partly').get('comments') or [])
           and deps('old_ruling') == {(ids['new_ruling'], 'supersedes')},
           'migrate: a partial supersedes (marked by the rule or its comment) becomes relates-to, the ruling stays planned, the rule goes and the comment stays; a whole one stays',
           (deps('partly'), meta_of('partly'), meta_of('partly_rule')))
-    check(row('user_held')['assignee'] == 'user' and f"{ids['user_held']}: an item of {ids['cr1']} is held by you" in first_apply and f"{ids['unmapped']}: a closed ruling" in first_apply,
-          'migrate: a user-held item of a change request keeps its hold until the agent made its gate, and both it and an unmapped closed ruling are listed', first_apply[-900:])
+    check(row('user_held')['assignee'] == 'user' and f"{ids['user_held']}: an item of {ids['cr1']} is held by you" in first_apply and ids['unmapped'] not in first_apply,
+          'migrate: a user-held item of a change request keeps its hold until the agent made its gate and is listed; an unmapped closed ruling is not listed', first_apply[-900:])
+    kept = [i['id'] for i in now.values() if i['issue_type'] == 'decision' and i['status'] == 'closed' and 'outcome' not in (i.get('metadata') or {})]
+    check(ids['unmapped'] in kept and f'for the user: {len(kept)} old ruling(s) kept without outcome (model.md:10)' in first_apply.splitlines(),
+          'migrate: the old closed rulings that map to no outcome are counted in the summary, no per-record line', (kept, first_apply[-900:]))
     check(raw(side, 'update', ids['user_held'], '--assignee', '')[0] == 0, 'migrate: the agent makes the gate and clears the hold (the check flags a user holder)')
     check(migrate('--apply')[0] == 0, 'migrate: a rerun clears the hold mark that the cleared holder left')
     now = items(side)
@@ -1661,12 +1664,13 @@ def t_migrate() -> None:
     check(rc == 0 and 'convention deviations: 0' in out, 'migrate: check is clean after the conversions', err + out)
     rc, out, err = migrate('--mark')
     timer = next(i['id'] for i in items(side).values() if i['issue_type'] == 'gate' and i.get('await_type') == 'timer' and i['status'] != 'closed')
-    check(rc == 1 and setting(side, 'custom.board.model') == '' and all(one in err for one in (ids['unmapped'], timer, ids['keep_q'], ids['dec_q'], ids['ans_q'], ids['wq_q'])),
+    check(rc == 1 and setting(side, 'custom.board.model') == '' and all(one in err for one in (timer, ids['keep_q'], ids['dec_q'], ids['ans_q'], ids['wq_q'])),
           'migrate: --mark refuses while forms listed for the agent remain, naming them', err + out)
     check(meta_of('cq_ruling').get('choice') == 'unratified' and row('cq_q')['status'] == 'closed' and 'outcome' not in meta_of('cq_q'),
           'migrate: a closed confirmation question whose close says nothing makes its ruling a choice and is left alone, no outcome guessed', (meta_of('cq_ruling'), meta_of('cq_q')))
-    for one, flags in ((ids['unmapped'], ('--set-metadata', 'outcome=dropped')), (ids['cq_q'], ('--set-metadata', 'outcome=superseded'))):  # the agent's resolutions, raw writes
+    for one, flags in ((ids['cq_q'], ('--set-metadata', 'outcome=superseded')),):  # the agent's resolution, a raw write
         check(raw(side, 'update', one, *flags)[0] == 0, f'migrate: the agent settles {one}')
+    check(ids['unmapped'] not in err and 'outcome' not in meta_of('unmapped'), 'migrate: --mark does not wait on an unmapped closed ruling, which stays without outcome', (err, meta_of('unmapped')))
     check(raw(side, 'close', timer, '--force', '--reason', 'the agent resolved the timer gate with the user')[0] == 0, 'migrate: the agent resolves the timer gate')
     for one in (ids['keep_q'], ids['dec_q']):  # the agent judges the answered ones with the user: the questions close, their rulings stay to ratify
         check(raw(side, 'close', one, '--force', '--reason', 'superseded: the agent judged it with the user; its ruling is a choice to ratify')[0] == 0, f'migrate: the agent closes {one}')
@@ -1724,6 +1728,9 @@ def t_migrate() -> None:
     check(rc == 0 and (items(side)[planned].get('metadata') or {}).get('outcome') == 'planned'
           and {dep['type'] for dep in items(side)[planned].get('dependencies') or []} == {'relates-to'},
           'migrate: the rerun converts it and the ruling stays planned', (rc, err + out[-400:]))
+    rc, out, err = migrate('--apply')
+    check(rc == 0 and out.startswith('0 conversion(s) applied') and 'old ruling(s) kept without outcome (model.md:10)' in out and 'outcome' not in (items(side)[ids['unmapped']].get('metadata') or {}),
+          'migrate: a rerun is idempotent, still counts the old rulings kept without outcome and writes none', err + out)
     rc, out, err = migrate('--mark')
     check(rc == 0 and setting(side, 'custom.board.model') == '1', 'migrate: --mark writes the marker last', err + out)
     rc, out, err, _ = run(side, 'update', ids['bug'], '--title', 'a bug item, retitled', role=None)

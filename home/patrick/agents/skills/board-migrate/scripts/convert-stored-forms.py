@@ -682,7 +682,7 @@ DROPPED_REASON = re.compile(r'\s*dropped\b', re.IGNORECASE)
 
 
 def decision_outcome(issue: dict) -> str | None:
-    """A closed decision's outcome from what the record says; None when it says none of the three (the agent settles it, nothing is guessed)."""
+    """A closed decision's outcome from what the record says; None when it says none of the three (it stays without one, nothing is guessed)."""
     why = str(issue.get('close_reason') or '')
     if PLANNED_REASON.match(why):
         return 'planned'  # a replaced planned ruling keeps its close and gets only the edge (model.md supersedes.row)
@@ -692,7 +692,7 @@ def decision_outcome(issue: dict) -> str | None:
 
 
 def outcomes(b: Board, left: list[str]) -> list[Step]:
-    steps = []
+    steps, kept = [], 0
     for issue in b.issues.values():
         item_id, kind = issue['id'], issue.get('issue_type')
         if issue['status'] != 'closed':
@@ -704,11 +704,11 @@ def outcomes(b: Board, left: list[str]) -> list[Step]:
                 outcome = 'landed'  # a landing the board recorded (its range): one to one, a change request closed by landing
             if kind == 'decision':
                 outcome = decision_outcome(issue)
-                if outcome is None:
-                    left.append(Blocks(f'{item_id}: a closed ruling whose close reason maps to no outcome ("{str(issue.get("close_reason") or "")[:100]}"); set it: '
-                                       f'agents board bd --raw --yes update {item_id} --set-metadata outcome=<planned|superseded|dropped>'))
+                kept += outcome is None  # history is not rewritten (model.md:10): an old ruling whose reason maps to none keeps none
             if outcome:
                 steps.append((f'{item_id}: closed {kind}, outcome {outcome}', update(item_id, '--set-metadata', f'outcome={outcome}')))
+    if kept:
+        left.append(f'{kept} old ruling(s) kept without outcome (model.md:10)')
     return steps
 
 

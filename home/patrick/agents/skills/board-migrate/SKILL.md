@@ -177,7 +177,9 @@ model change set is installed, not per intermediate landing.
      supersedes link on it stays), `superseded` (a supersedes link, or a close
      reason starting "superseded" or "Answered by released") or `dropped`
      (starting "dropped"); a closed decision
-     whose reason says none of these is listed, not guessed; closed gates
+     whose reason says none of these keeps no outcome (history is not
+     rewritten, model.md:10) and is counted in the summary, not listed or
+     guessed; closed gates
      `resolved`, closed milestones `accepted`; an open record carries no outcome;
    - an in-force ruling's waits on work (designs, spikes) become `relates-to`
      links, and the rulings are listed for planning, which makes the work wait
@@ -215,8 +217,7 @@ model change set is installed, not per intermediate landing.
      `defer_until` that is no date, an item of a change request held by the
      user (make its human gate with `gate create --type=human --blocks <change
      request>` through `agents board bd --raw --yes`, then clear the hold), a
-     closed ruling listed without an outcome (set `outcome` on it), a pending
-     partial revision (restate the whole ruling in its record, then drop
+     pending partial revision (restate the whole ruling in its record, then drop
      `board.revises_rule`): resolve or drop it;
    - a checkpoint hold: [Checkpoints](#checkpoints) step 3.
    The rulings the converter lists for planning stay in force, related to
