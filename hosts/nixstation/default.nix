@@ -15,7 +15,7 @@
       "remote-desktop"
       "office-suite"
     ];
-    systemStateVersion = "25.11";
+    systemStateVersion = "26.11";
     domain = "lan";
     secrets.hostPubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFALQ9WJhksoUBKzZGwx2xN0Y6sb/1BEX4/j+PsdI3Cx";
     accounts = {
@@ -24,7 +24,7 @@
         administrator = true;
         home = {
           enable = true;
-          stateVersion = "25.11";
+          stateVersion = "26.11";
           features = [
             "workstation"
             "developer"

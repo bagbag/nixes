@@ -12,7 +12,7 @@
       "secrets"
     ];
     virtualization = "qemu";
-    systemStateVersion = "25.11";
+    systemStateVersion = "26.11";
     domain = "lan";
     secrets.hostPubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFLl54cxAbniq49XaXyNTXWUv1uORPuQnYbq09I3COoM root@macbook-pro-nixvm";
     storage = {
@@ -25,7 +25,7 @@
         administrator = true;
         home = {
           enable = true;
-          stateVersion = "25.11";
+          stateVersion = "26.11";
           features = [
             "workstation"
             "developer"

@@ -15,13 +15,13 @@
       "office-suite"
       "ai-agent-tools"
     ];
-    systemStateVersion = 6;
+    systemStateVersion = 7;
     secrets.hostPubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPpPhXfy+OmQXWkjhFxn68tDs+++MTXzpSgMS3iM5gwN";
     accounts = {
       primary = "patrick";
       users.patrick.home = {
         enable = true;
-        stateVersion = "25.11";
+        stateVersion = "26.11";
         features = [
           "workstation"
           "developer"

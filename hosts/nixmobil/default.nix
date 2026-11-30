@@ -16,7 +16,7 @@
       "intel"
       "laptop"
     ];
-    systemStateVersion = "25.11";
+    systemStateVersion = "26.11";
     domain = "lan";
     secrets.hostPubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHBJaMs/1fLo7FOQD5xTHc7Pox4rHN5G6hX96P81DO4e";
     accounts = {
@@ -25,7 +25,7 @@
         administrator = true;
         home = {
           enable = true;
-          stateVersion = "25.11";
+          stateVersion = "26.11";
           features = [
             "workstation"
             "developer"
