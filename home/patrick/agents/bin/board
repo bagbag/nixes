@@ -7966,6 +7966,20 @@ def plan_waits(plan: dict) -> list[tuple[str, str, str]]:
     return found
 
 
+def wait_precedence(plan: dict) -> None:
+    """A wait wins over a plain link of its pair (bd keeps one edge per pair), whatever declared the wait (--holds edges, a node's waits_on, plan edges):
+    drops, in place, the non-blocking links of each pair a wait covers, either direction. A blocking link stays: edge_rules judges it (a contradictory wait is a cycle)."""
+    def ends(edge): return edge.get('from_key') or edge.get('from_id'), edge.get('to_key') or edge.get('to_id')
+    edges = plan.get('edges') or []
+    waited = {frozenset(ends(edge)) for edge in edges if blocking(edge.get('type') or WAIT_LINK)}
+    waited |= {frozenset((node['key'], dep['target'])) for node in plan['nodes'] for dep in node.get('deps') or [] if blocking(dep.get('type') or WAIT_LINK)}
+    if 'edges' in plan:
+        plan['edges'] = [edge for edge in edges if blocking(edge.get('type') or WAIT_LINK) or frozenset(ends(edge)) not in waited]
+    for node in plan['nodes']:
+        if node.get('deps'):
+            node['deps'] = [dep for dep in node['deps'] if blocking(dep.get('type') or WAIT_LINK) or frozenset((node['key'], dep['target'])) not in waited]
+
+
 def plan_parents(plan: dict, links: list[tuple[str, str, str]]) -> dict[str, list[str]]:
     parents: dict[str, list[str]] = {}
     for node in plan['nodes']:
@@ -8352,6 +8366,7 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', dry_run: 
     for)); `dry_run`: the checks only, no ids."""
     plan = json.loads(json.dumps(plan))
     given = plan_waits(plan)
+    wait_precedence(plan)
     nodes = plan['nodes']
     if refusal := type_refusal([str(node.get('type') or WORK_TYPE) for node in nodes]):
         raise refuse('issue_type.types', refusal)
@@ -10248,13 +10263,7 @@ def write_plan(plan: dict, verb: str, args, holds_value: str | None = None) -> i
     named = parse_holds(holds_value) if holds_value is not None else []
     if named:  # --holds is the question's blocking edges in its own create graph: no stop leaves the question without its waits (nixes-hmpuj)
         held = [{'from_id': one, 'to_key': key, 'type': 'blocks'} for key, type_ in types.items() if type_ == 'decision' for one in dict.fromkeys(named)]
-        pairs = {(edge['from_id'], edge['to_key']) for edge in held}  # a wait wins over a non-blocking link of the pair: bd keeps one edge per pair
-        edges = [edge for edge in plan.get('edges') or []  # a blocking link stays: edge_rules judges it (a contradictory wait is a cycle)
-                 if blocking(edge.get('type') or WAIT_LINK)
-                 or ((edge.get('from_id'), edge.get('to_key')) not in pairs and (edge.get('to_id'), edge.get('from_key')) not in pairs)]
-        nodes = [{**node, 'deps': [dep for dep in node['deps'] if blocking(dep.get('type') or WAIT_LINK) or (dep['target'], node['key']) not in pairs]}
-                 if node.get('deps') else node for node in plan['nodes']]
-        plan = {**plan, 'nodes': nodes, 'edges': [*edges, *held]}
+        plan = {**plan, 'edges': [*(plan.get('edges') or []), *held]}
     made, waits, given = create_plan(plan, None, verb, dry_run=args.dry_run, for_=getattr(args, 'for_', None), declared=holds_value, public=True)  # every rule, then the write
     if args.dry_run:
         print('valid')

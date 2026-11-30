@@ -5107,6 +5107,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                 code, output, errors, fake = bd_graph({"nodes": [dict(nodes[0], waits_on=[{"on": ready, "for": "its answer"}])], "edges": []}, "--holds", ready)
                 if code == 0 or "cycle" not in errors or any(a[0] == "create" for a, _ in fake.calls):
                     raise ValueError(f"a decision waiting on the item it holds is refused by the cycle rule, nothing created: {code} {errors} {fake.calls}")
+                # nixes-49fy1: a plan's own waits_on wins over a plain link of its pair, in either direction and from a node's deps or the plan's edges; dry run and create agree.
+                for relate_t, relate_edges in (([{"target": "q", "type": "relates-to"}], []), ([], [{"from_key": "t", "to_key": "q", "type": "relates-to"}]),
+                                               ([], [{"from_key": "q", "to_key": "t", "type": "relates-to"}])):
+                    for extra_args in (["--dry-run"], []):
+                        code, output, errors, fake = bd_graph({"nodes": [nodes[0], dict(waiting_t[1], deps=relate_t)], "edges": relate_edges}, *extra_args)
+                        sent = [json.loads(Path(a[2]).read_text(encoding="utf-8")) for a, _ in fake.calls if a[0] == "create"]
+                        if code or (extra_args and sent) or (not extra_args and (len(sent) != 1 or sent[0].get("edges") or sent[0]["nodes"][1].get("deps") != [{"target": "q", "type": "blocks"}])):
+                            raise ValueError(f"waits_on beside a relates-to of its pair: one blocks edge, dry run and create alike: {code} {errors} {sent}")
                 code, output, errors, fake = bd_graph({"nodes": waiting_t, "edges": []}, "--holds", ready)
                 if code or any((w[:2] == ["update", ready] and w[2:4] == ["--assignee", ""]) for w in fake.writes()) or not any(w[:3] == ["comments", "add", ready] for w in fake.writes()) or not any(w[:3] == ["comments", "add", "fx-task"] for w in fake.writes()) \
                         or not any(a[0] == "create" for a, _ in fake.calls):
