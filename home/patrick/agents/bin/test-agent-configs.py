@@ -11307,6 +11307,36 @@ def test_board_model(root: Path) -> None:
         failed = converter.apply_grouped([("good", converter.Update("ok1", "--set-metadata", "k=v")), ("worse", converter.Update("bad", "--set-metadata", "k=v"))])
         if list(failed) != ["worse"] or "cycle" not in failed["worse"] or [call[0][1:3] for call in sent if call[0][0] == "update"] != [("ok1", "bad"), ("ok1", "--set-metadata"), ("bad", "--set-metadata")]:
             raise ValueError(f"a grouped call that fails must be retried per record, naming the record bd refuses: {failed} {sent}")
+    # found_in becomes a discovered-from link, closed records included, and the field goes only after the link is committed.
+    deck = converter.Board.__new__(converter.Board)
+    deck.issues = {"f1": {"id": "f1", "status": "closed", "issue_type": "task", "metadata": {"found_in": "src"}, "dependencies": []},
+                   "src": {"id": "src", "status": "open", "issue_type": "task", "dependencies": []}}
+    deck.parents, deck.waiters = {}, {}
+    found_steps = converter.links(deck, [])
+    if len(found_steps) != 1:
+        raise ValueError(f"a closed record's found_in must convert: {found_steps}")
+    sent = []
+
+    def batch_fails(*args, stdin=None):
+        sent.append(args)
+        if args[0] == "batch":
+            raise converter.Stop("bd batch failed")
+        return ""
+
+    with patch.object(converter, "write", batch_fails):
+        try:
+            for part in found_steps[0][1].parts:
+                part()
+        except converter.Stop:
+            pass
+        if [call[0] for call in sent] != ["batch"]:
+            raise ValueError(f"found_in must stay when its discovered-from link failed: {sent}")
+    sent.clear()
+    with patch.object(converter, "write", lambda *args, stdin=None: sent.append(args) or ""):
+        for part in found_steps[0][1].parts:
+            part()
+    if [call[0] for call in sent] != ["batch", "update"]:
+        raise ValueError(f"the link is written, then the field cleared: {sent}")
     # A planned ruling with a supersedes edge and no partial mark keeps outcome planned, its edge, and is listed without blocking --mark (nixes-amxmc).
     dep = lambda a, b, kind: {"issue_id": a, "depends_on_id": b, "type": kind}
     rows = {"old": {"id": "old", "issue_type": "decision", "status": "closed", "close_reason": "planned in x-cr", "dependencies": [dep("old", "new", "supersedes")]},
@@ -18139,6 +18169,9 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("setting.who", {("update", "setting"): refused(["update", "r-t", "--no-commit"], "lead or solo", actor=agent)})
     add("discovered-from.origin", {("file", "any"): refused([*FILE, "--found-in", "r-nope"], "unknown", actor=None),
                           ("task", "any"): refused([*TASK, "--found-in", "r-nope"], "unknown", actor=None),
+                          # the source waits on its found record: unlinking that wait keeps bd's discovered-from link the other way
+                          ("unlink", "keeps-found"): wrote(["unlink", "r-t", "r-t2"], lambda w, f: batch_has("dep remove r-t r-t2")(w, f) and not batch_has("dep remove r-t2 r-t")(w, f),
+                                                           issues=W(("r-t", "r-t2", "blocks"), ("r-t2", "r-t", "discovered-from")), actor=agent),
                           ("task", "found-wait"): refused([*TASK, "--found-in", "r-q", "--deps", "r-q"], "wait on it from its change request", actor=None),
                           ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, found_in="r-nope")])], "unknown", actor=None)})
     dup = ["close", "r-t2", "--reason", "duplicate of r-t: same work", "--duplicate-of", "r-t"]  # bd's duplicates edge, written after the close (the pair's relates-to link goes)

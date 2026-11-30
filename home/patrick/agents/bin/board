@@ -7669,13 +7669,14 @@ def close_command(args) -> int:
         try:
             if item_id not in finish:
                 move(found[item_id], 'close', reason=reason, force=args.force, outcome=outcome, board=board, together=together)
+                closed.append(item_id)
+            if original:
+                write_edges(board, 'close', f'board: {item_id} duplicates {original}', [(item_id, original, 'duplicates')], [e for e in removes if e[0] == item_id or e[1] == item_id])
         except BoardError as error:
             if closed:
-                raise combined([error], f'{error}\n' + partial_close_report(board, closed, found)) from error
+                again = f'\nrerun to finish the duplicates edge: agents board close {" ".join(ids)} --duplicate-of {original} --reason "<why>"' if original else ''
+                raise combined([error], f'{error}\n' + partial_close_report(board, closed, found) + again) from error
             raise
-        closed.append(item_id)
-        if original:
-            write_edges(board, 'close', f'board: {item_id} duplicates {original}', [(item_id, original, 'duplicates')], [e for e in removes if e[0] == item_id or e[1] == item_id])
         print(f'{item_id}: closed' + (f', duplicate of {original}' if original else ''))
     return 0
 
@@ -8954,9 +8955,10 @@ def link_command(board: Board, args) -> int:
 def unlink_command(board: Board, args) -> int:
     """`board unlink <a> <b>`: removes the link between a pair, a wait included (its for comment stays as history)."""
     known_items(board, [args.a, args.b])
-    edges = board.between(args.a, args.b)
+    edges = [edge for edge in board.between(args.a, args.b) if edge[2] not in NATIVE_LINKS]  # bd's own links have one writer each: creation (found-in) and close (duplicate)
     if not edges:
-        raise bad_input(f'{args.a} and {args.b} are not linked')
+        raise bad_input(f'{args.a} and {args.b} are not linked' + (f' by a link unlink removes ({", ".join(NATIVE_LINKS)} are written by --found-in and --duplicate-of only)'
+                                                                    if board.between(args.a, args.b) else ''))
     write_edges(board, 'unlink', f'board unlink {args.a} {args.b}', removes=edges)  # a parent edge changes by move; an item's wait under the hold rule
     for source, target, kind in edges:
         print(f'{source} no longer waits on {target}' if blocking(kind) else f'{source} -> {target}: unlinked ({kind})')
@@ -9557,7 +9559,8 @@ def supersede_check(board: Board, old: str, new: str, actor: str) -> dict:
     waits = [(item, new, WAIT_LINK) for item in waiters]
     gives_way = [edge for item in waiters for edge in board.between(item, new) if edge[2] == 'relates-to']
     edge_rules(board, waits, 'wait', removes=gives_way, actor=actor)
-    removes = [(a, b, kind) for a, b, kind in board.between(old, new) if kind not in ('parent-child', 'supersedes')]  # bd keeps one edge per pair
+    removes = [(a, b, kind) for a, b, kind in board.between(old, new)  # bd keeps one edge per ordered pair: bd's native link the other way stays
+               if kind not in ('parent-child', 'supersedes') and not (kind in NATIVE_LINKS and a != old)]
     edge_rules(board, [(old, new, 'supersedes')], 'ruling', removes=removes, actor=actor)
     force = issue['status'] == 'decided' and bool(board.open_blockers(old))
     if issue['status'] != 'closed':

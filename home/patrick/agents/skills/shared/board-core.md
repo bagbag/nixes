@@ -144,7 +144,8 @@ On a shared board (`.beads/board-shared.json` exists):
   generate every id; confirm creation before creating dependents. A found
   record carries `--found-in <id>` (bd's discovered-from link; none when the id is its parent).
 - When an open item becomes redundant, move its leftover work into the owning
-  item's `--acceptance`, then close it `--outcome dropped --reason "<owner> covers it: …"`; an
+  item's `--acceptance`; then `agents board link <id> <owner> --type relates-to` and
+  `agents board close <id> --outcome dropped --reason "<owner> covers it: …"`; an
   exact duplicate closes with `agents board close <id> --duplicate-of <owner> --reason "<why>"`, which links it to the original.
 
 ### Questions and rulings

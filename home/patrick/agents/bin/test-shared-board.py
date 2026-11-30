@@ -1535,7 +1535,7 @@ def t_migrate() -> None:
     check('outcome' not in meta_of('reopened'), 'migrate: an open record carries no outcome', meta_of('reopened'))
     check((ids['target'], 'blocks') in deps('waits') and (ids['target'], 'blocks') in deps('cond') and not {'waits-for', 'conditional-blocks'} & {kind for _, kind in deps('waits') | deps('cond')},
           'migrate: waits-for and conditional-blocks become waits', (deps('waits'), deps('cond')))
-    check((ids['target'], 'discovered-from') in deps('found') and (ids['target'], 'discovered-from') in deps('foundmeta') and 'found_in' not in meta_of('foundmeta')
+    check((ids['target'], 'discovered-from') in deps('found') and (ids['target'], 'discovered-from') in deps('foundmeta') and (ids['target'], 'discovered-from') in deps('foundclosed') and 'found_in' not in meta_of('foundclosed') and 'found_in' not in meta_of('foundmeta')
           and not any(kind == 'discovered-from' for _, kind in deps('foundparent')) and 'found_in' not in meta_of('foundparent'),
           'migrate: discovered-from stays; found_in becomes the link, none when the origin is the parent', (meta_of('foundmeta'), deps('foundmeta'), meta_of('foundparent'), deps('foundparent')))
     check((ids['target'], 'relates-to') in deps('related') and (ids['target'], 'duplicates') in deps('dup'), 'migrate: related becomes relates-to, bd\'s duplicates link stays', (deps('related'), deps('dup')))

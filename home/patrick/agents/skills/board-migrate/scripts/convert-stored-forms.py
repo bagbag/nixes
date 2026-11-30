@@ -470,18 +470,21 @@ def links(b: Board, left: list[str]) -> list[Step]:
                 steps.append((f'{item_id}: the {kind} link to {target} becomes a wait', Seq(note, Lines(item_id, f'dep remove {item_id} {target}', f'dep add {item_id} {target} blocks'))))
             elif kind in NOT_LINKS:
                 steps.append((f'{item_id}: {kind} {target} becomes relates-to', Lines(item_id, f'dep remove {item_id} {target}', f'dep add {item_id} {target} relates-to')))
-        if origin := meta(issue).get('found_in'):
-            steps_for, kinds = [], [kind for target, kind in edges(issue) if target == origin]
-            if origin in b.parents.get(item_id, []) or 'discovered-from' in kinds:
-                steps_for.append(update(item_id, '--unset-metadata', 'found_in'))  # the parent says it already, or the link is there
-            elif not kinds or kinds == ['relates-to']:
-                steps_for += [Lines(item_id, *([f'dep remove {item_id} {origin}'] if kinds else []), f'dep add {item_id} {origin} discovered-from'),
-                              update(item_id, '--unset-metadata', 'found_in')]  # the link first: a stop between them keeps the field to convert again
-            else:
-                left.append(Blocks(f'{item_id}: found in {origin}, but it already has a {", ".join(kinds)} link to it and bd keeps one link per pair: drop the link '
-                                   f'or wait on {origin} from its change request instead, then clear found_in'))
-            if steps_for:
-                steps.append((f'{item_id}: the found_in field {origin} becomes a discovered-from link', Seq(*steps_for)))
+    for issue in b.issues.values():  # closed records too: reopened, a leftover field would lose its origin
+        item_id = issue['id']
+        if not (origin := meta(issue).get('found_in')):
+            continue
+        kinds = [kind for target, kind in edges(issue) if target == origin]
+        if origin in b.parents.get(item_id, []) or 'discovered-from' in kinds:
+            steps.append((f'{item_id}: the found_in field {origin} is cleared (the parent or a discovered-from link says it)', update(item_id, '--unset-metadata', 'found_in')))
+        elif not kinds or kinds == ['relates-to']:
+            lines = Lines(item_id, *([f'dep remove {item_id} {origin}'] if kinds else []), f'dep add {item_id} {origin} discovered-from')
+            clear = update(item_id, '--unset-metadata', 'found_in')
+            # plain calls run in order, before the grouped writes: the field goes only once the link is committed
+            steps.append((f'{item_id}: the found_in field {origin} becomes a discovered-from link', Seq(lambda lines=lines: lines(), lambda clear=clear: clear())))
+        else:
+            left.append(Blocks(f'{item_id}: found in {origin}, but it already has a {", ".join(kinds)} link to it and bd keeps one link per pair: drop the link '
+                               f'or wait on {origin} from its change request instead, then clear found_in'))
     return steps
 
 
