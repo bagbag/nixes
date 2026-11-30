@@ -15,7 +15,7 @@ Parts not yet built are marked **planned** with their change request.
 
 ## Types
 
-No epic (topic labels and milestones group), no standalone review type or status, no work assigned to the user. One verb per shape files new records (nixes-fe4am; the shapes: [workflow.md Filing](workflow.md#filing)): `file` an item in its own new CR, `add` one in an existing CR, `task` standalone no-commit work, `ask` a question, `choose` a choice record. A plan graph (`create --graph`) files a planned set (and a milestone); none takes a status or holder except `choose`, which writes its record in force, held by the caller until the user's `ratify`.
+No epic (topic labels and milestones group), no standalone review type or status, no work assigned to the user. One verb per shape files new records (nixes-fe4am; the shapes: [workflow.md Filing](workflow.md#filing)): `file` an item in its own new CR, `add` one in an existing CR, `task` standalone no-commit work, `ask` a question, `choose` a choice record. A plan graph (`create --graph`) files a planned set (and a milestone); none takes a status or holder except `choose`, which writes its record in force and releases it (held only while it is written), awaiting the user's `ratify`.
 
 ## Lifecycles
 
@@ -160,7 +160,7 @@ An owner column names where the rule must run: a function, not a verb; a functio
 | | `held-record.wait` | Adding or removing a wait of a held record needs `ITEM_WAIT` read on the record (`ITEM_WRITE` plus `deciding`). An unheld record is free (nixes-7mt77). | `edge_rules` (`check_adds`, `check_removes`) | n/a | runs |
 | `title`, `priority`, `description`, `design`, `acceptance_criteria`, `notes`, `external_ref`, `spec_id`, `estimate` | `content.hold` | Writes to an item need `ITEM_WRITE` on its CR. | `write_fields` | n/a | runs |
 | | `content.size` | A work task's long fields stay within `FIELD_LIMIT` (2500) unless the write shrinks them or only changes paths; a return's finding counts as the item description it becomes. Decisions are exempt. | `create_plan` (new), `write_fields` (`field_values`, existing), `return_item` (a finding) | runs | runs |
-| | `content.choice` | A choice record's `description` and `design` (metadata `choice` set) are written only by `ruling record` and `choose` (which records through it): with `--unratified` it is a choice to judge again, a plain record makes it an ordinary ruling the user's release judges (nixes-rafx7); a field write would carry an approval over text the user never judged. | `field_values` (called by `write_fields`) | n/a | runs |
+| | `content.choice` | A choice record's `description` is written only by `ruling record` and `choose` (which records through it), and no field write changes its `description` or `design` (metadata `choice` set): with `--unratified` it is a choice to judge again, a plain record makes it an ordinary ruling the user's release judges (nixes-rafx7); a field write would carry an approval over text the user never judged. | `field_values` (called by `write_fields`) | n/a | runs |
 | | `content.export` | `field apply` refuses a field that moved since its export, or an empty file. | `field_apply_one` | n/a | runs |
 | `labels` | `labels.hold` | A label write to an item needs `ITEM_WRITE` on its CR. | `write_fields` | n/a | runs |
 | | `labels.form` | A label has a known prefix, a `kind:` from `KIND_LABELS`, and no status word. | `create_plan` (new), `write_fields` (`field_values`, existing) | runs | runs |
