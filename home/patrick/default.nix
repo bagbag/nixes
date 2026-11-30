@@ -100,10 +100,6 @@ in
 
     zsh.shellAliases.claude-full = "CLAUDE_CODE_AUTO_COMPACT_WINDOW=900000 claude";
 
-    # home.sessionVariables only reach POSIX shells; nushell reads its own
-    # environmentVariables, so PNPM_HOME must be declared in both.
-    nushell.environmentVariables.PNPM_HOME = pnpmHome;
-
     nushell.extraConfig = ''
       def --wrapped claude-full [...args] {
         with-env { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "900000" } { claude ...$args }
