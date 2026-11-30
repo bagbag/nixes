@@ -125,15 +125,18 @@ model change set is installed, not per intermediate landing.
      looks after would otherwise land it unasked), standalone `in_review` open,
      `released` in_force, a ruling at `needs_ratification` in_force as a choice
      record awaiting the user's `ratify`; a stored confirmation question whose
-     ruling is a decision in force or closed planned, and which is closed or
+     ruling is a decision in force or closed planned (a closed ruling that
+     no close reason maps and a confirmation question names counts as
+     planned: it was a verdict still pending), and which is closed or
      open and clear (unanswered, waited on by nothing, in no live record's
      `answers`), makes the ruling an unratified choice, and an open one then
      closes dropped, its reason naming `ratify` (a closed one stays as it is):
-     that clear shape is converted mechanically; a closed question whose
-     ruling is not convertible is left alone, and every other shape (an
-     answered, decided, waited-on or `answers`-named question, an open one
-     with a missing or unconverted ruling) is listed for your judgment and
-     blocks the mark; a
+     that clear shape is converted mechanically; a clear open question of a
+     ruling closed superseded or dropped closes dropped (nothing is left to
+     judge); a closed question whose ruling is not convertible is left alone,
+     and every other shape (an answered, decided, waited-on or
+     `answers`-named question, an open one with a missing or unconverted
+     ruling) is listed for your judgment and blocks the mark; a
      closed change request with a recorded landing gets outcome `landed`;
    - holds on items cleared (one held by the user stays held and is listed: its step is a human gate you make); legacy holders
      cleared; a deferred item of a deferred change request is open (the
@@ -176,16 +179,21 @@ model change set is installed, not per intermediate landing.
    - closed decisions get `planned` (a close reason starting "planned"; a
      supersedes link on it stays), `superseded` (a supersedes link, or a close
      reason starting "superseded" or "Answered by released") or `dropped`
-     (starting "dropped"); a closed decision
-     whose reason says none of these keeps no outcome (history is not
-     rewritten, model.md:10) and is counted in the summary, not listed or
-     guessed; closed gates
+     (starting "dropped"), or `planned` when a stored confirmation question
+     names it; any other closed decision keeps no outcome (history is not
+     rewritten, model.md:10) and is counted in the summary ("old decision(s)
+     kept without outcome"), not listed or guessed; closed gates
      `resolved`, closed milestones `accepted`; an open record carries no outcome;
    - an in-force ruling's waits on work (designs, spikes) become `relates-to`
      links, and the rulings are listed for planning, which makes the work wait
      on the design;
    - an open epic's children get its topic label, then the epic closes;
-   - an open design or landing ratification is listed, not converted;
+   - an open design or landing ratification of a landed change request
+     closes dropped, its reason naming `agents board landed` (the landed
+     review holds the user's look at it), and the converter sets the
+     migrating person's `custom.board.looked.<person>` marker to just before
+     the oldest such landing unless it is already earlier; one of a change
+     request not landed is listed, not converted;
    - an open gate that is not a human gate, and an item assigned to the user,
      become a human gate of the same title that the old record is superseded by;
      waiters move to it; on a shared board it is `for:` the board's person.
@@ -203,10 +211,11 @@ model change set is installed, not per intermediate landing.
    Ask the user where the choice is theirs:
    - a ruling taken without your judgment is a choice record awaiting the
      user's verdict (`agents board ratify <id> yes|no`): leave it for the user;
-   - an open design or landing ratification: for a landing, close it as
-     accepted or dropped with the user's word; for a design, make an ordinary
-     question (`-t decision`, sections Question and Decision) for the user, or
-     close it as dropped;
+   - an open design or landing ratification of a change request that is not
+     landed: for a landing, close it as accepted or dropped with the user's
+     word; for a design, make an ordinary question (`-t decision`, sections
+     Question and Decision) for the user, or close it as dropped (those of
+     landed change requests the converter moved to `agents board landed`);
    - a deferred blocker (a record waiting on a deferred one): undefer the
      blocker, or drop the wait;
    - a wait that would close a cycle: drop one edge;

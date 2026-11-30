@@ -357,6 +357,7 @@ def refuse_newer_board() -> None:
 CONFIRMATION = re.compile(r'^## Question\s*\nConfirm ruling (\S+) or revise it\?', re.MULTILINE)  # the text `ruling record --unratified` once gave its question
 ANSWERED = re.compile(r'^##\s+Decision\b', re.MULTILINE | re.IGNORECASE)
 DROPPED_CONFIRMATION = 'dropped: its ruling {rid} is a choice record; judge it with agents board ratify {rid} yes|no'
+REPLACED_CONFIRMATION = 'dropped: its ruling {rid} is closed {outcome}; nothing is left to judge'
 
 
 def confirmed_ruling(question: dict) -> str | None:
@@ -366,37 +367,47 @@ def confirmed_ruling(question: dict) -> str | None:
     return tag.removeprefix('confirms:') if tag.startswith('confirms:') else found.group(1) if found else None
 
 
-def convertible(ruling: dict | None) -> bool:
+def confirmed_rulings(b: Board) -> set[str]:
+    """The rulings a stored confirmation question names: each was a released ruling recorded unratified, a verdict still pending (nixes-yfmav)."""
+    return {rid for question in b.issues.values() if question.get('issue_type') == 'decision' and (rid := confirmed_ruling(question))}
+
+
+def convertible(ruling: dict | None, confirmed: set[str]) -> bool:
     """A decision in force or closed planned, as the earlier phases leave it (a dry run reads the board before them)."""
     return bool(ruling) and ruling.get('issue_type') == 'decision' and (
         ruling['status'] in ('in_force', 'released', 'needs_ratification')
-        or ruling['status'] == 'closed' and (meta(ruling).get('outcome') or decision_outcome(ruling)) == 'planned')
+        or ruling['status'] == 'closed' and (meta(ruling).get('outcome') or decision_outcome(ruling, confirmed)) == 'planned')
 
 
 def confirmations(b: Board, left: list[str]) -> list[Step]:
     """Every stored confirmation question, open or closed (nixes-0yilx). Its ruling R, when convertible, becomes a choice record awaiting the user's
     `ratify`; a question still open and clear (unanswered, waited on by nothing, in no live record's `answers`) then closes dropped, after R's
     write, so a stop between them leaves it open for the rerun. A closed question stays as it is (outcomes owns its outcome), and one whose ruling
-    is not convertible is left alone. Every other shape is listed for the migrating agent and blocks the mark; nothing of it is written."""
-    steps = []
+    is not convertible is left alone; a clear open one of a ruling closed superseded or dropped closes dropped. Every other shape is listed for the migrating agent and blocks the mark; nothing of it is written."""
+    steps, confirmed = [], confirmed_rulings(b)
     named = {one for other in b.live() if other.get('issue_type') == 'decision' for one in json.loads(meta(other).get('answers') or '[]')}
     for question in b.issues.values():
         rid = confirmed_ruling(question) if question.get('issue_type') == 'decision' else None
         if rid is None:
             continue
         qid, ruling = question['id'], b.issues.get(rid)
-        if not convertible(ruling):
-            if question['status'] == 'closed':
-                continue  # history, and its ruling holds nothing to judge (superseded, dropped or rejected)
-            state = 'missing' if ruling is None else 'no decision' if ruling.get('issue_type') != 'decision' else ruling['status'] + (
-                f" ({meta(ruling).get('outcome') or decision_outcome(ruling) or 'no outcome'})" if ruling['status'] == 'closed' else '')
-            left.append(Blocks(f'{qid}: a confirmation question of {rid}, which is {state}, not a ruling in force or planned: settle both by hand'))
-            continue
         shape = None if question['status'] == 'closed' else (
             'answered' if ANSWERED.search(str(question.get('description') or '')) else
             f"{question['status']}, not open" if question['status'] != 'open' else
             f"waited on by {', '.join(b.waiters[qid])}" if b.waiters.get(qid) else
             'named in a live record\'s answers' if qid in named else '')
+        if not convertible(ruling, confirmed):
+            if question['status'] == 'closed':
+                continue  # history, and its ruling holds nothing to judge (superseded, dropped or rejected)
+            replaced = meta(ruling).get('outcome') or decision_outcome(ruling, confirmed) if ruling and ruling.get('issue_type') == 'decision' and ruling['status'] == 'closed' else None
+            if replaced in ('superseded', 'dropped') and not shape:  # another ruling replaced the rule: a clear open question has nothing left to judge
+                steps.append((f'{qid}: the confirmation question of {rid}, closed {replaced}, closes dropped',
+                              Seq(lambda q=qid, r=rid, o=replaced: write('close', q, '--force', '--reason', REPLACED_CONFIRMATION.format(rid=r, outcome=o)), update(qid, '--set-metadata', 'outcome=dropped'))))
+                continue
+            state = 'missing' if ruling is None else 'no decision' if ruling.get('issue_type') != 'decision' else ruling['status'] + (
+                f" ({meta(ruling).get('outcome') or decision_outcome(ruling, confirmed) or 'no outcome'})" if ruling['status'] == 'closed' else '')
+            left.append(Blocks(f'{qid}: a confirmation question of {rid}, which is {state}, not a ruling in force or planned: settle both by hand'))
+            continue
         if shape:
             left.append(Blocks(f'{qid}: the confirmation question of {rid} is {shape}: judge it and its ruling by hand (close the question, or make it clear), then rerun'))
             continue
@@ -681,18 +692,21 @@ PLANNED_REASON = re.compile(r'\s*planned\b', re.IGNORECASE)  # "Planned in …",
 DROPPED_REASON = re.compile(r'\s*dropped\b', re.IGNORECASE)
 
 
-def decision_outcome(issue: dict) -> str | None:
-    """A closed decision's outcome from what the record says; None when it says none of the three (it stays without one, nothing is guessed)."""
+def decision_outcome(issue: dict, confirmed: set[str] = frozenset()) -> str | None:
+    """A closed decision's outcome from what the record says; a ruling a confirmation question names, with no other outcome, is planned (a choice
+    for `ratify`). None when it says none of these (it stays without one, nothing is guessed)."""
     why = str(issue.get('close_reason') or '')
     if PLANNED_REASON.match(why):
         return 'planned'  # a replaced planned ruling keeps its close and gets only the edge (model.md supersedes.row)
     if any(kind == 'supersedes' for _, kind in edges(issue)) or SUPERSEDED_REASON.match(why):
         return 'superseded'
-    return 'dropped' if DROPPED_REASON.match(why) else None
+    if DROPPED_REASON.match(why):
+        return 'dropped'
+    return 'planned' if issue['id'] in confirmed else None
 
 
 def outcomes(b: Board, left: list[str]) -> list[Step]:
-    steps, kept = [], 0
+    steps, kept, confirmed = [], 0, confirmed_rulings(b)
     for issue in b.issues.values():
         item_id, kind = issue['id'], issue.get('issue_type')
         if issue['status'] != 'closed':
@@ -703,12 +717,12 @@ def outcomes(b: Board, left: list[str]) -> list[Step]:
             if kind == 'change-request' and meta(issue).get('landing'):
                 outcome = 'landed'  # a landing the board recorded (its range): one to one, a change request closed by landing
             if kind == 'decision':
-                outcome = decision_outcome(issue)
+                outcome = decision_outcome(issue, confirmed)
                 kept += outcome is None  # history is not rewritten (model.md:10): an old ruling whose reason maps to none keeps none
             if outcome:
                 steps.append((f'{item_id}: closed {kind}, outcome {outcome}', update(item_id, '--set-metadata', f'outcome={outcome}')))
     if kept:
-        left.append(f'{kept} old ruling(s) kept without outcome (model.md:10)')
+        left.append(f'{kept} old decision(s) kept without outcome (model.md:10)')
     return steps
 
 
@@ -747,13 +761,29 @@ def shared_queue() -> list[str]:
 
 
 def ratifications(b: Board, left: list[str]) -> list[Step]:
-    """An open design or landing ratification has no place in the model (ratify is of choices): the agent resolves each before --mark."""
+    """An open design or landing ratification has no place in the model (ratify is of choices). Of a landed change request it is the user's look at
+    the landing, which `agents board landed` holds (nixes-265ou): it closes dropped, and the migrating person's marker moves to just before the
+    oldest such landing unless it is already earlier. One of a change request not landed blocks: the agent resolves it before --mark."""
+    steps, landed = [], []
     for old in b.live():
-        if old['status'] == 'needs_ratification' and old.get('issue_type') != 'decision':
-            cr = b.issues.get(b.cr_of(old['id']) or '', {})
-            form = meta(old).get('ratification') or ('landing' if 'landing' in old.get('title', '').lower() else 'design')
-            left.append(Blocks(f'{old["id"]}: an open {form} ratification of {cr.get("id", "a change request")} ("{old.get("title", "")}"); resolve it under the skill before --mark'))
-    return []
+        if old['status'] != 'needs_ratification' or old.get('issue_type') == 'decision':
+            continue
+        cr = b.issues.get(b.cr_of(old['id']) or '', {})
+        if cr.get('status') == 'closed' and (meta(cr).get('outcome') == 'landed' or meta(cr).get('landing')) and cr.get('closed_at'):  # as the outcomes phase leaves it
+            landed.append((old['id'], cr))
+            continue
+        form = meta(old).get('ratification') or ('landing' if 'landing' in old.get('title', '').lower() else 'design')
+        left.append(Blocks(f'{old["id"]}: an open {form} ratification of {cr.get("id", "a change request")} ("{old.get("title", "")}"); resolve it under the skill before --mark'))
+    if not landed:
+        return steps
+    oldest = min(cr['closed_at'] for _, cr in landed)
+    key = BOARD_MODULE.looked_key()
+    seen_at, _, seen_id = config_value(key).partition(' ')  # the marker is `<closed_at> <id>` (`landed`): one with no id is just before every landing of that instant
+    before = [] if seen_at and (seen_at, seen_id) <= (oldest, '') else [lambda: write('config', 'set', key, f'{oldest} ')]  # each close step carries it: none closes without the marker
+    for item_id, cr in landed:
+        steps.append((f'{item_id}: the open ratification of landed {cr["id"]} closes dropped, into agents board landed',
+                      Seq(*before, lambda i=item_id: write('close', i, '--force', '--reason', 'Moved to the landed review: agents board landed'), update(item_id, '--set-metadata', 'outcome=dropped'))))
+    return steps
 
 
 def human_gates(b: Board, left: list[str]) -> list[Step]:

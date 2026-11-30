@@ -1580,7 +1580,7 @@ def t_migrate() -> None:
     check(row('user_held')['assignee'] == 'user' and f"{ids['user_held']}: an item of {ids['cr1']} is held by you" in first_apply and ids['unmapped'] not in first_apply,
           'migrate: a user-held item of a change request keeps its hold until the agent made its gate and is listed; an unmapped closed ruling is not listed', first_apply[-900:])
     kept = [i['id'] for i in now.values() if i['issue_type'] == 'decision' and i['status'] == 'closed' and 'outcome' not in (i.get('metadata') or {})]
-    check(ids['unmapped'] in kept and f'for the user: {len(kept)} old ruling(s) kept without outcome (model.md:10)' in first_apply.splitlines(),
+    check(ids['unmapped'] in kept and f'for the user: {len(kept)} old decision(s) kept without outcome (model.md:10)' in first_apply.splitlines(),
           'migrate: the old closed rulings that map to no outcome are counted in the summary, no per-record line', (kept, first_apply[-900:]))
     check(raw(side, 'update', ids['user_held'], '--assignee', '')[0] == 0, 'migrate: the agent makes the gate and clears the hold (the check flags a user holder)')
     check(migrate('--apply')[0] == 0, 'migrate: a rerun clears the hold mark that the cleared holder left')
@@ -1668,8 +1668,6 @@ def t_migrate() -> None:
           'migrate: --mark refuses while forms listed for the agent remain, naming them', err + out)
     check(meta_of('cq_ruling').get('choice') == 'unratified' and row('cq_q')['status'] == 'closed' and 'outcome' not in meta_of('cq_q'),
           'migrate: a closed confirmation question whose close says nothing makes its ruling a choice and is left alone, no outcome guessed', (meta_of('cq_ruling'), meta_of('cq_q')))
-    for one, flags in ((ids['cq_q'], ('--set-metadata', 'outcome=superseded')),):  # the agent's resolution, a raw write
-        check(raw(side, 'update', one, *flags)[0] == 0, f'migrate: the agent settles {one}')
     check(ids['unmapped'] not in err and 'outcome' not in meta_of('unmapped'), 'migrate: --mark does not wait on an unmapped closed ruling, which stays without outcome', (err, meta_of('unmapped')))
     check(raw(side, 'close', timer, '--force', '--reason', 'the agent resolved the timer gate with the user')[0] == 0, 'migrate: the agent resolves the timer gate')
     for one in (ids['keep_q'], ids['dec_q']):  # the agent judges the answered ones with the user: the questions close, their rulings stay to ratify
@@ -1728,8 +1726,63 @@ def t_migrate() -> None:
     check(rc == 0 and (items(side)[planned].get('metadata') or {}).get('outcome') == 'planned'
           and {dep['type'] for dep in items(side)[planned].get('dependencies') or []} == {'relates-to'},
           'migrate: the rerun converts it and the ruling stays planned', (rc, err + out[-400:]))
+    def made(title: str, *flags: str) -> str:
+        rc, out, err, _ = raw(side, 'create', title, '--silent', *(flags if '--description' in flags else (*flags, '--description', 'x')))
+        if rc:
+            raise RuntimeError(f'create {title}: {err}{out}')
+        return out.strip().splitlines()[-1]
+
+    # Confirmed rulings (nixes-yfmav): one closed 'Already planned in' and named by an open clear question becomes a planned choice and the question closes;
+    # an open clear question of a superseded ruling closes; an unclear one of it blocks until the agent closes it.
+    cf_r = made('confirmed ruling', '--type', 'decision', '--description', '## Question\nWhich?\n## Decision\nThat.\n')
+    sp_r = made('superseded ruling', '--type', 'decision', '--description', '## Question\nWhich?\n## Decision\nThat.\n')
+    un_r = made('other superseded ruling', '--type', 'decision', '--description', '## Question\nWhich?\n## Decision\nThat.\n')
+    for one, why in ((cf_r, 'Already planned in nixes-abc'), (sp_r, 'Superseded by nixes-abd'), (un_r, 'Superseded by nixes-abe')):
+        raw(side, 'close', one, '--force', '--reason', why)
+    cf_q, sp_q, un_q = (made(f'Confirm or revise: {r}?', '--type', 'decision', '--description', f'## Question\nConfirm ruling {r} or revise it?\n\nUndo that.\n') for r in (cf_r, sp_r, un_r))
+    raw(side, 'update', un_q, '--description', f'## Question\nConfirm ruling {un_r} or revise it?\n## Decision\nKeep.\n')
     rc, out, err = migrate('--apply')
-    check(rc == 0 and out.startswith('0 conversion(s) applied') and 'old ruling(s) kept without outcome (model.md:10)' in out and 'outcome' not in (items(side)[ids['unmapped']].get('metadata') or {}),
+    now = items(side)
+    cf, sp = now[cf_r], now[sp_r]
+    check((cf.get('metadata') or {}).get('outcome') == 'planned' and (cf.get('metadata') or {}).get('choice') == 'unratified' and now[cf_q]['status'] == 'closed'
+          and (now[cf_q].get('metadata') or {}).get('outcome') == 'dropped'
+          and now[sp_q]['status'] == 'closed' and (now[sp_q].get('metadata') or {}).get('outcome') == 'dropped' and 'choice' not in (sp.get('metadata') or {})
+          and now[un_q]['status'] == 'open' and f'{un_q}: a confirmation question of {un_r}' in err + out,
+          'migrate: a ruling a confirmation names becomes planned and a choice, its clear question closes; a clear question of a superseded ruling closes; an unclear one blocks',
+          (cf.get('metadata'), now[cf_q]['status'], now[sp_q]['status'], now[un_q]['status'], err + out[-400:]))
+    rc, _, err, _ = raw(side, 'close', un_q, '--force', '--reason', 'the agent judged it with the user')
+    check(rc == 0, 'migrate: the agent closes the unclear question', err)
+
+    # Open ratifications of landed change requests (nixes-265ou) close into the landed review and the marker goes before the oldest landing, never forward.
+    marker_key = 'custom.board.looked.user'
+    statuses = setting(side, 'status.custom')
+
+    def landed_with_ratification(n: int) -> tuple[str, str]:
+        cr = made(f'landed cr {n}', '--type', 'change-request')
+        rat = made(f'Look at landed cr {n}', '--type', 'task', '--parent', cr)
+        raw(side, 'config', 'set', 'status.custom', f'{statuses},needs_ratification:wip')  # the earlier status, only while the fixture takes it
+        check(raw(side, 'update', rat, '--status', 'needs_ratification')[0] == 0, f'migrate: fixture sets {rat} to the earlier ratification status')
+        raw(side, 'config', 'set', 'status.custom', statuses)
+        raw(side, 'update', cr, '--set-metadata', 'landing=abc..def')
+        rc, _, err, _ = raw(side, 'close', cr, '--force', '--reason', 'landed in the old model')
+        check(rc == 0, f'migrate: fixture closes {cr}', err)
+        return cr, rat
+
+    landed = [landed_with_ratification(n) for n in (1, 2)]
+    oldest = items(side)[landed[0][0]]['closed_at']
+    rc, out, err = migrate('--apply')
+    now = items(side)
+    check(rc == 0 and all(now[rat]['status'] == 'closed' and (now[rat].get('metadata') or {}).get('outcome') == 'dropped' and 'agents board landed' in now[rat].get('close_reason', '') for _, rat in landed)
+          and setting(side, marker_key).split(' ')[0] == oldest,
+          'migrate: an open ratification of a landed change request closes dropped into the landed review; the marker is just before the oldest landing',
+          (setting(side, marker_key), oldest, [(now[r]['status'], now[r].get('close_reason')) for _, r in landed], err + out[-400:]))
+    marker = setting(side, marker_key)
+    _, rat3 = landed_with_ratification(3)
+    check(migrate('--apply')[0] == 0 and items(side)[rat3]['status'] == 'closed' and setting(side, marker_key) == marker,
+          'migrate: a later landing never moves the marker forward', (marker, setting(side, marker_key)))
+
+    rc, out, err = migrate('--apply')
+    check(rc == 0 and out.startswith('0 conversion(s) applied') and 'old decision(s) kept without outcome (model.md:10)' in out and 'outcome' not in (items(side)[ids['unmapped']].get('metadata') or {}),
           'migrate: a rerun is idempotent, still counts the old rulings kept without outcome and writes none', err + out)
     rc, out, err = migrate('--mark')
     check(rc == 0 and setting(side, 'custom.board.model') == '1', 'migrate: --mark writes the marker last', err + out)
