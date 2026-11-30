@@ -10331,7 +10331,7 @@ def choose_command(board: Board, args) -> int:
     if not board.is_cr(args.change_request):
         raise bad_input(f'{args.change_request}: not a change request: a choice record names the change request it shaped')
     text = read_text_arg(args.body_file)
-    if refusal := record_text_refusal(text, args.body_file, True):
+    if refusal := record_text_refusal(text, 'standard input' if args.body_file == '-' else args.body_file, True):
         raise bad_input(refusal)
     new = create_item(board, args.title, 'decision', deps=[('relates-to', args.change_request)], verb='choose', assignee=actor, description=text)
     with tempfile.NamedTemporaryFile('w', suffix='.md', encoding='utf-8', delete=False) as handle:
@@ -10340,7 +10340,7 @@ def choose_command(board: Board, args) -> int:
     try:
         record(Board.load('all'), argparse.Namespace(id=new, file=handle.name, unratified=True, replaces=None, answers=None, waits_on=[]), quiet=True)
     except BoardError as error:
-        raise combined([error], f'{new} created and linked to {args.change_request}, but not recorded: {error}; save the text and run agents board ruling record {new} <file> --unratified') from None
+        raise combined([error], f'{new} is created and linked to {args.change_request} with the text stored on it, and its record is not finished: {error}; finish it with agents board ruling record {new} <file> --unratified (rerunnable), the file holding that text') from None
     print(new)
     print(f'choice record in force: the user judges it with agents board ratify {new} yes|no')
     return 0
@@ -10847,7 +10847,7 @@ def build_parser():
     filing('add', 'add an item to an existing open change request, copying its labels except its queue and kind; prints the id', add_command, parent=True, kind=True, person=False)
     filing('task', 'file standalone work that commits nothing to this repository (a probe, research, an outside step); prints the id', task_command)
     filing('ask', 'ask a question: a decision record that holds the items named by --holds up; prints the id', ask_command, holds=True)
-    sub = add('choose', 'record a two-way choice you made, in force and awaiting the user\'s ratify, linked to the change request it shaped (the record text: Question, Alternatives Considered, Decision, Rationale, Rule owner, Reversal); prints the id', choose_command)
+    sub = add('choose', 'record a two-way choice you made, in force and awaiting the user\'s ratify, linked to the change request it shaped (the record text: ' + ', '.join(RECORD_SECTIONS + ('Reversal',)) + '); prints the id', choose_command)
     sub.epilog = f'{FIELD_RULE}\n{sub.epilog}'
     sub.add_argument('change_request', type=board_id, metavar='CHANGE_REQUEST', help='the change request the choice shaped')
     sub.add_argument('title', metavar='TITLE')

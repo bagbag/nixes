@@ -18345,6 +18345,12 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         nodes = [n for plan in fake.graphs.values() for n in plan["nodes"]]
         if [n["type"] for n in nodes] != ["decision"] or nodes[0].get("assignee") != lead or {"target": "r-cr", "type": "relates-to"} not in nodes[0].get("deps", []):
             raise ValueError(f"choose must create one held decision linked to its change request: {code} {err.strip()[-300:]!r} {nodes}")
+        def stops(*args, **kwargs):
+            raise board.fault("bd failed")
+        code, _, err, fake = run(["choose", "r-cr", "T", "--body-file", str(body)], None, lead, patches=((board, "record", stops),))
+        new = next((n for n in re.findall(r"\bagents board ruling record (\S+) <file> --unratified", err)), None)
+        if code == 0 or not fake.graphs or not new or f"{new} is created" not in err:
+            raise ValueError(f"a failing record step after the create must print the id and the command that finishes it: {code} {err.strip()[-400:]!r}")
 
     add("meta.choice", {("ratify", "yes"): wrote(["ratify", "r-choice", "yes"], update_has("r-choice", "choice=ratified"), actor=solo),
                         ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", str(body), "--unratified"], update_has("r-dec", "choice=unratified"), actor=lead),
