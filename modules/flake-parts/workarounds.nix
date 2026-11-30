@@ -9,9 +9,14 @@ let
   # symlink to /private/tmp on darwin; qui's partial-pool escape guard leaves the
   # root unresolved and rejects every propagation. Remove once nixpkgs resolves
   # TMPDIR on darwin.
-  quiDarwinTmpdirOverlay = _: prev: {
-    qui = prev.qui.overrideAttrs (_: {
+  # The patch: qui's case-folding test fakes a case-insensitive filesystem with
+  # an upper-case symlink, which already exists on APFS ("file exists"); it now
+  # uses the real folded path when the filesystem resolves it. Remove once a qui
+  # release fixes TestExecuteScan_KeepsFilesOfAPeerBehindASymlink on darwin.
+  quiDarwinTestsOverlay = _: prev: {
+    qui = prev.qui.overrideAttrs (old: {
       preCheck = "export TMPDIR=/private/tmp";
+      patches = (old.patches or [ ]) ++ [ ./qui-case-insensitive-fs-test.patch ];
     });
   };
 in
@@ -24,7 +29,7 @@ in
       {
         nixpkgs.overlays = [
           cachedNodejsOverlay
-          quiDarwinTmpdirOverlay
+          quiDarwinTestsOverlay
         ];
       }
     ];

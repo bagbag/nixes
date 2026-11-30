@@ -1,0 +1,24 @@
+--- a/internal/services/orphanscan/service_alias_test.go
++++ b/internal/services/orphanscan/service_alias_test.go
+@@ -595,13 +595,18 @@
+ 			}
+ 			save := path
+ 			if tc.fold {
+-				// A symlink stands in for a filesystem that ignores case.
+ 				root := filepath.Dir(f.orphan)
+ 				parent := filepath.Dir(root)
+ 				foldedParent := filepath.Join(filepath.Dir(parent), strings.ToUpper(filepath.Base(parent)))
+ 				require.NotEqual(t, parent, foldedParent)
+-				require.NoError(t, os.Symlink(parent, foldedParent))
+-				t.Cleanup(func() { _ = os.Remove(foldedParent) })
++				parentInfo, err := os.Stat(parent)
++				require.NoError(t, err)
++				// A filesystem that ignores case already resolves the folded
++				// spelling; elsewhere a symlink stands in for one.
++				if foldedInfo, err := os.Stat(foldedParent); err != nil || !os.SameFile(parentInfo, foldedInfo) {
++					require.NoError(t, os.Symlink(parent, foldedParent))
++					t.Cleanup(func() { _ = os.Remove(foldedParent) })
++				}
+ 				folded := filepath.Join(foldedParent, filepath.Base(root))
+ 				save = func(p string) string { return strings.Replace(p, root, folded, 1) }
+ 			}
