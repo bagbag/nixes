@@ -18044,6 +18044,13 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                            ("link", "any"): refused(["link", "r-t", "r-t2", "--type", "blocks"], "not a link word", actor=None)})
     add("blocks.pair", {("wait", form): wrote(["wait", waiter, "--on", target, "--for", "x"], batch_has(f"dep remove {waiter} {target}"), issues=W((waiter, target, "relates-to")), actor=solo)
                         for form, waiter, target in (("same-cr", "r-item", "r-item2"), ("other-cr", "r-cr-item", "r-t"), ("cr", "r-cr", "r-cr2"))})
+    # nixes-49fy1: on a new record only relates-to gives way; any other link of a waited pair is refused and nothing is created
+    add("blocks.pair", {("create", "graph"): every(
+        refused(["create", "--graph", plan_file([node("p", "milestone"), node("c", "change-request", deps=[{"target": "p", "type": "parent-child"}], waits_on=[{"on": "p", "for": "x"}])])], "one edge per pair", actor=None),
+        refused(["create", "--graph", plan_file([node("p", "milestone"), node("c", "change-request", waits_on=[{"on": "p", "for": "x"}])], [{"from_key": "c", "to_key": "p", "type": "parent-child"}])], "one edge per pair", actor=None),
+        wrote(["create", "--graph", plan_file([node("p", no_commit=True), node("c", no_commit=True, deps=[{"target": "p", "type": "relates-to"}], waits_on=[{"on": "p", "for": "x"}])])],
+              graph_has(lambda plan: plan["nodes"][1]["deps"] == [{"target": "p", "type": "blocks"}]), actor=None)),
+        ("ask", "holds"): wrote([*ASK, "--deps", "relates-to:r-q", "--holds", "r-q"], graph_has(lambda plan: not plan["nodes"][0].get("deps") and plan["edges"] == [{"from_id": "r-q", "to_key": "item", "type": "blocks"}]), actor=None)})
     closes = lambda *ids, outcome="outcome=dropped": lambda writes, fake: all(update_has(item, "--status closed", outcome)(writes, fake) for item in ids)
     add("blocks.no-dropped-close", {("close", "one-id"): every(refused(["close", "r-t2", "--reason", "dropped while it is waited on", "--outcome", "dropped"], "r-t", issues=W(("r-t", "r-t2", "blocks")), actor=None),
                                                                # a duplicate closes dropped, naming the original: the original stays open and the relates-to link stays
@@ -18071,7 +18078,9 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                              })
     add("relates-to.pair", {("link", "any"): refused(["link", "r-t", "r-t2", "--type", "relates-to"], "linked already", issues=W(("r-t", "r-t2", "blocks")), actor=None)})
     replaced = wrote(["ruling", "record", "r-dec", "--body-file", str(body), "--unratified", "--replaces", "r-rule"], superseded("r-rule", "r-dec"), actor=lead)  # record --replaces supersedes only once in force
-    add("supersedes.ruling-only", {("ask", "deps-type"): refused([*ASK, "--holds", "none", "--deps", "supersedes:r-rule"], "rulings", actor=None),
+    add("supersedes.ruling-only", {("ask", "deps-type"): every(refused([*ASK, "--holds", "none", "--deps", "supersedes:r-rule"], "rulings", actor=None),
+                                                  # nixes-49fy1: beside a wait on the same pair the link meets its own refusal, not a silent drop
+                                                  refused([*ASK, "--holds", "r-rule", "--deps", "supersedes:r-rule"], "rulings", actor=None)),
                                    ("link", "any"): refused(["link", "r-q", "r-rule", "--type", "supersedes"], "rulings", actor=None),
                                    ("unlink", "any"): refused(["unlink", "r-ruleold", "r-rule"], "rulings", actor=None),
                                    ("ruling record", "replaces"): replaced, ("ruling record", "unratified"): replaced,
