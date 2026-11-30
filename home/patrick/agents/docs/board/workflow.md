@@ -16,8 +16,8 @@ One verb per shape, so the right shape is the only path (nixes-fe4am, nixes-2xcz
 - `add <cr> "<title>" --kind <kind>`: an item in an existing CR, which must be open and which the caller may file into (`ITEM_CREATE`); the item copies the CR's labels except its queue and its kind (`--kind` is the item's own). Handover then refuses until the item is closed or moved.
 - `task "<title>"`: standalone work that commits nothing to this repository (a probe, research, an outside step).
 - `ask "<title>" --holds <ids>|none`: a question; `--holds` is required and names the items it holds up.
-- `file`, `add`, `task` and `ask` take the title, `--priority`, `--label`, the description, design and acceptance files, `--deps`, `--found-in` and `--dry-run`; `file`, `task` and `ask` take `--for <person>` (a find for another person; `add` joins a CR and takes its queue).
-- `choose <cr> "<title>" --body-file <file|->`: a choice record, linked to the change request it shaped and recorded in force awaiting the user's `ratify`; it takes only the CR, the title and `--body-file`, and prints the id. A stop after its creation and before the record's last step (the unclaim) leaves the held decision, finished by `ruling record <id> <file> --unratified`.
+- `file`, `add`, `task` and `ask` take the title, `--priority`, `--label`, the description (`--body-file`, `-` reads stdin, as on `choose`, `ruling record` and `update`), design and acceptance files, `--deps`, `--found-in` and `--dry-run`; `file`, `task` and `ask` take `--for <person>` (a find for another person; `add` joins a CR and takes its queue).
+- `choose <cr> "<title>" --body-file <file|->`: a choice record, linked to the change request it shaped and recorded in force awaiting the user's `ratify`; it takes only the CR, the title and `--body-file`, and prints the id. A stop after its creation and before the record's last step (the unclaim) leaves the held decision, finished by `ruling record <id> --body-file <file> --unratified`.
 - `create --graph <plan.json>` files a planned set, and is the one way to make a milestone.
 
 ## Ranking

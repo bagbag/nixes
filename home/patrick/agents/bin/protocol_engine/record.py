@@ -436,7 +436,7 @@ def record_accept(ctx: Context, report: dict) -> str:
             waits_on = list(dict.fromkeys([*inherited_open, *unsettled]))
             if not (away and away_done(ctx, item)):  # else a rerun after the board call: only the engine's own steps are left
                 ctx.board.checked('claim', item)  # a rerun's own hold: board claim keeps it ("already held"), and the record resumes on it
-                ctx.board.checked('ruling', 'record', item, str(path), *(['--unratified'] if away else []),
+                ctx.board.checked('ruling', 'record', item, '--body-file', str(path), *(['--unratified'] if away else []),
                                   *(['--replaces', ','.join(replaces)] if replaces else []), *(['--waits-on', ','.join(waits_on)] if waits_on else []),
                                   *(['--answers', ','.join(answers)] if answers else []))
             link_record(ctx, q)

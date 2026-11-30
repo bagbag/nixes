@@ -66,10 +66,10 @@ COMMENT_LIMIT = 1000  # characters a comment a session writes may hold (refused 
 # filing_names names verbs where no command is meant.
 # filing-forms begin
 FILING_FORMS = {
-    'file': 'agents board file "<title>" --kind <kind> --description-file <file>',
-    'add': 'agents board add <change request> "<title>" --kind <kind> --description-file <file>',
-    'task': 'agents board task "<title>" --description-file <file>',
-    'ask': 'agents board ask "<title>" --description-file <file> --holds <ids>|none',
+    'file': 'agents board file "<title>" --kind <kind> --body-file <file>',
+    'add': 'agents board add <change request> "<title>" --kind <kind> --body-file <file>',
+    'task': 'agents board task "<title>" --body-file <file>',
+    'ask': 'agents board ask "<title>" --body-file <file> --holds <ids>|none',
     'choose': 'agents board choose <change request> "<title>" --body-file <file>',
 }
 
@@ -880,7 +880,7 @@ def field_values(board: 'Board', ids: list[str], pairs: list[tuple[str, str]], c
             texts[LONG_FIELD_FLAGS[flag]] = read_text_arg(value) if flag in FILE_FLAGS else value
     for item_id in ids if texts else ():
         if set(texts) & {'description', 'design'} and meta(board.by_id[item_id]).get(CHOICE):
-            raise refuse('content.choice', f'{item_id}: a choice record\'s text is written only by agents board ruling record {item_id} <file>: '
+            raise refuse('content.choice', f'{item_id}: a choice record\'s text is written only by agents board ruling record {item_id} --body-file <file>: '
                                            'with --unratified it is a choice to judge again; without, an ordinary ruling the user\'s release judges')
         if refusal := size_refusal(board.by_id[item_id], texts):
             raise refuse('content.size', refusal)
@@ -947,7 +947,7 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
         if (rivals := board.replacer(old)))),
     'not-rejected': ('meta.choice', lambda issue, board, reason, outcome, together, who: meta(issue).get('outcome') == 'rejected' and (
         f"it is a choice the user rejected, which is final: its reversal is {tagged(reversal_tag(issue['id'])) or 'not filed yet (agents board ratify ' + issue['id'] + ' no files it)'}; "
-        'record a new choice instead (agents board ruling record <new id> <file> --unratified)')),
+        'record a new choice instead (agents board ruling record <new id> --body-file <file> --unratified)')),
     'not-superseded': ('supersedes.row', lambda issue, board, reason, outcome, together, who: f'it is superseded by {", ".join(found)}: record a revision to put it back in force (agents board ruling revise {issue["id"]})' if board and (found := superseding(board, issue['id'])) else None),
     'release-done': ('status.release-done', lambda issue, board, reason, outcome, together, who: board and issue['status'] == 'in_force' and (left := board.release_left(issue['id'])) and
                      f"its release is not done ({', '.join(write['id'] for write in left)} left): finish it first: agents board ruling release {issue['id']}"),
@@ -2704,7 +2704,7 @@ STEPS = {
                     ('agents board return {id} "<findings>"', 'leaves'), ('agents board cr reject {id} "<reason>"', 'one-way')),
                    ('walk the user through it (accept protocol)', "on the user's go", 'agents board cr land {id} --tip <tip> --base <base>'),
                    person=('agents board review open {id}', ("on the user's go", 'agents board cr land {id} --tip <tip> --base <base>'))),
-    'question': Step('agents board claim {id}', (), ('ask the user (decide protocol)', 'agents board ruling record {id} <file>')),
+    'question': Step('agents board claim {id}', (), ('ask the user (decide protocol)', 'agents board ruling record {id} --body-file <file>')),
     'decided': Step("confirm the user's go on it (decide protocol)", (), ('agents board ruling release {id}',)),
     'milestone': Step('agents board claim {id}', (),
                       ('accept it with the user', 'agents board close {id} --reason "<what was accepted>"'), (('agents board unclaim {id}', 'hands back'),),
@@ -8301,7 +8301,7 @@ def validate_plan(plan: object, name: str = 'the plan', fields: set[str] = PLAN_
         if unknown := sorted(set(node) - fields):
             raise bad_input(f"{name}: node {node['key']} has unknown field {', '.join(unknown)}; fields: {', '.join(sorted(fields))}")
         if not isinstance(node.get('description'), str) or not node['description'].strip():  # bd's create.require-description does not apply to --graph
-            raise bad_input(f"{name}: node {node['key']} needs a description (what and why; --description-file, or the node's \"description\")")
+            raise bad_input(f"{name}: node {node['key']} needs a description (what and why; --body-file, or the node's \"description\")")
         labels = node.get('labels', [])
         if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
             raise bad_input(f"{name}: node {node['key']}: labels is a list of strings")
@@ -8654,7 +8654,7 @@ def record_text_refusal(text: str, name: str, choice: bool) -> str | None:
 
 
 def record(board: Board, args, quiet: bool = False) -> int:
-    """`ruling record <id> <file> [--unratified] [--replaces <ids>|none] [--waits-on <ids>] [--answers <ids>|none]` (model.md Rulings): the
+    """`ruling record <id> --body-file <file|-> [--unratified] [--replaces <ids>|none] [--waits-on <ids>] [--answers <ids>|none]` (model.md Rulings): the
     waits on its premises first, while it is open (no other session sees it before they stand, nixes-ymay1); one compare-and-set of its
     text, status, holder and sets; then each decided draft it replaces hands its waiters on, closes superseded and gets its `supersedes`
     edge, so no draft outlives its replacement. `--unratified` writes a choice record: in force at once with its release's writes, awaiting
@@ -8666,11 +8666,8 @@ def record(board: Board, args, quiet: bool = False) -> int:
         raise bad_input(f'{args.id}: {issue.get("issue_type")}, not a decision')
     command = 'ruling record --unratified' if args.unratified else 'ruling record'
     status = 'in_force' if args.unratified else 'decided'
-    try:
-        text = Path(args.file).read_text(encoding='utf-8')
-    except (OSError, UnicodeDecodeError) as error:
-        raise bad_input(f'cannot read {args.file}: {error}') from None
-    if refusal := record_text_refusal(text, args.file, args.unratified):
+    text = read_text_arg(args.body_file)
+    if refusal := record_text_refusal(text, 'standard input' if args.body_file == '-' else args.body_file, args.unratified):
         raise bad_input(refusal)
     named = given_ids(args.replaces, board.revises(args.id))
     if args.id in named:
@@ -8711,7 +8708,7 @@ def record(board: Board, args, quiet: bool = False) -> int:
         if not reason_optional(issue, board.by_id[target]) and wait_comment(target, PREMISE_FOR) not in [c.get('text') for c in issue.get('comments') or []]:
             comment(args.id, wait_comment(target, PREMISE_FOR))
     # nixes-rafx7: --unratified makes changed text a new choice to judge; a plain record makes the record an ordinary ruling the user's release judges
-    move(issue, command, board=board, text=args.file, fields={REPLACES: ids_value(replaces), ANSWERS: ids_value(answers), CHOICE: UNRATIFIED}
+    move(issue, command, board=board, text=text_file(text) if args.body_file == '-' else args.body_file, fields={REPLACES: ids_value(replaces), ANSWERS: ids_value(answers), CHOICE: UNRATIFIED}
          if args.unratified else {REPLACES: ids_value(replaces), ANSWERS: ids_value(answers), **({CHOICE: None} if CHOICE in meta(issue) else {})})
     for draft in drafts:
         replace_draft(Board.load('all'), draft, args.id, actor)  # the writes before it are what its guards read
@@ -9444,10 +9441,7 @@ def apply_release(plan: dict, ids: list[str], actor: str) -> None:
         if write['write'] == 'inputs':
             path = None
             if plan['texts'][write['id']] != (issue.get('description') or ''):
-                with tempfile.NamedTemporaryFile('w', suffix='.md', encoding='utf-8', delete=False) as handle:
-                    handle.write(plan['texts'][write['id']])
-                atexit.register(os.unlink, handle.name)
-                path = handle.name
+                path = text_file(plan['texts'][write['id']])
             staged = plan['sets'][write['id']]
             move(issue, 'ruling record', board=board, text=path, fields={REPLACES: ids_value(staged[0]), ANSWERS: ids_value(staged[1])})
             print(f"wrote the approved inputs of {write['id']}")
@@ -10154,6 +10148,14 @@ def send(board: Board, args) -> int:
     return 0
 
 
+def text_file(text: str) -> str:
+    """A temporary file holding `text` (removed at exit): bd reads a record's text from a path."""
+    with tempfile.NamedTemporaryFile('w', suffix='.md', encoding='utf-8', delete=False) as handle:
+        handle.write(text)
+    atexit.register(os.unlink, handle.name)
+    return handle.name
+
+
 def read_text_arg(path: str) -> str:
     """The text of a `--…-file` argument; `-` reads stdin."""
     try:
@@ -10169,7 +10171,7 @@ def item_node(args, key: str, type_: str, labels: list[str]) -> dict:
     node: dict = {'key': key, 'title': args.title, 'type': type_}
     if args.priority is not None:
         node['priority'] = args.priority
-    for flag, field in (('description_file', 'description'), ('design_file', 'design'), ('acceptance_file', 'acceptance_criteria')):
+    for flag, field in (('body_file', 'description'), ('design_file', 'design'), ('acceptance_file', 'acceptance_criteria')):
         if getattr(args, flag) is not None:
             node[field] = read_text_arg(getattr(args, flag))
     if labels:
@@ -10321,7 +10323,7 @@ def choose_command(board: Board, args) -> int:
     """`board choose <change request> "<title>" --body-file <file|->`: a choice record in one call (model.md Lifecycles). Its text is checked as
     `ruling record --unratified` checks it, and the change request is known, before any write; then the decision is created held by the caller with its
     relates-to link to the change request (one `bd create --graph`) and recorded in force awaiting the user's `ratify`. A stop after the creation leaves
-    the held decision, finished by `ruling record <id> <file> --unratified`."""
+    the held decision, finished by `ruling record <id> --body-file <file> --unratified`."""
     actor = caller()
     known_items(board, [args.change_request])
     if not board.is_cr(args.change_request):
@@ -10330,13 +10332,10 @@ def choose_command(board: Board, args) -> int:
     if refusal := record_text_refusal(text, 'standard input' if args.body_file == '-' else args.body_file, True):
         raise bad_input(refusal)
     new = create_item(board, args.title, 'decision', deps=[('relates-to', args.change_request)], verb='choose', assignee=actor, description=text)
-    with tempfile.NamedTemporaryFile('w', suffix='.md', encoding='utf-8', delete=False) as handle:
-        handle.write(text)
-    atexit.register(os.unlink, handle.name)
     try:
-        record(Board.load('all'), argparse.Namespace(id=new, file=handle.name, unratified=True, replaces=None, answers=None, waits_on=[]), quiet=True)
+        record(Board.load('all'), argparse.Namespace(id=new, body_file=text_file(text), unratified=True, replaces=None, answers=None, waits_on=[]), quiet=True)
     except BoardError as error:
-        raise combined([error], f'{new} is created and linked to {args.change_request} with the text stored on it, and its record is not finished: {error}; finish it with agents board ruling record {new} <file> --unratified (rerunnable), the file holding that text') from None
+        raise combined([error], f'{new} is created and linked to {args.change_request} with the text stored on it, and its record is not finished: {error}; finish it with agents board ruling record {new} --body-file <file> --unratified (rerunnable), the file holding that text') from None
     print(new)
     print(f'choice record in force: the user judges it with agents board ratify {new} yes|no')
     return 0
@@ -10364,10 +10363,10 @@ VERBS = {
     'route': Verb('agents board route ben <id> <id>'),
     'send': Verb('agents board send ben <id>'),
     'create': Verb('agents board create --graph plan.json [--dry-run]', refusal_exit=2),
-    'file': Verb('agents board file "Login fails on Safari" --kind bug --description-file report.md [--label topic:x] [--for ben] [--dry-run]', refusal_exit=2),
-    'add': Verb('agents board add <change request> "Login fails on Safari" --kind bug --description-file report.md [--label a,b] [--dry-run]', refusal_exit=2),
-    'task': Verb('agents board task "Run the migration probe" --description-file brief.md [--found-in <id>] [--dry-run]', refusal_exit=2),
-    'ask': Verb('agents board ask "Which cache?" --description-file packet.md --holds <id>,<id>|none [--dry-run]', refusal_exit=2),
+    'file': Verb('agents board file "Login fails on Safari" --kind bug --body-file report.md [--label topic:x] [--for ben] [--dry-run]', refusal_exit=2),
+    'add': Verb('agents board add <change request> "Login fails on Safari" --kind bug --body-file report.md [--label a,b] [--dry-run]', refusal_exit=2),
+    'task': Verb('agents board task "Run the migration probe" --body-file brief.md [--found-in <id>] [--dry-run]', refusal_exit=2),
+    'ask': Verb('agents board ask "Which cache?" --body-file packet.md --holds <id>,<id>|none [--dry-run]', refusal_exit=2),
     'choose': Verb('agents board choose <change request> "Use a file lock, not a socket" --body-file choice.md', refusal_exit=2),
     'health': Verb('agents board health --items ready,blocked', reads=True, git_reader=True, json_view=health_json),
     'position': Verb('agents board position --limit 20  (--limit 0: every row)', reads=True, git_reader=True, json_view=position_json),
@@ -10386,7 +10385,7 @@ VERBS = {
     'comment': Verb('agents board comment <id> <id> -m "tests green: 412 passed"  |  agents board comment <id> -f note.txt', refusal_exit=2),
     'close': Verb('agents board close <id> <id> --reason "superseded by the cache ruling" [--force: a blocked item]', refusal_exit=2),
     'claim': Verb('agents board claim <id> [<id>]', cr_aware=True),
-    'ruling record': Verb('agents board ruling record <id> record.md [--unratified] [--replaces <old>,<old>|none] [--waits-on <id>,<id>] [--answers <question>,<question>|none]'),
+    'ruling record': Verb('agents board ruling record <id> --body-file record.md [--unratified] [--replaces <old>,<old>|none] [--waits-on <id>,<id>] [--answers <question>,<question>|none]'),
     'ratify': Verb('agents board ratify <choice> <choice> yes|no'),
     'ruling check-replaces': Verb('agents board ruling check-replaces <old> [<old>]'),
     'update': Verb('agents board update <id> <id> --title "New title" --priority 1 --label topic:x --unlabel topic:y', refusal_exit=2),
@@ -10413,7 +10412,7 @@ VERBS = {
     'ruling release': Verb('agents board ruling release <id> <id> [--inputs go-inputs.json] [--dry-run [--json]]'),
     'ruling supersede': Verb('agents board ruling supersede <old> --with <new>'),
     'cr': Verb('agents board cr land <cr> --tip <sha> --base <sha>'),
-    'ruling': Verb('agents board ruling record <id> record.md'),
+    'ruling': Verb('agents board ruling record <id> --body-file record.md'),
     'bd': Verb('agents board bd list --status open --json  (bd runs read-only: writes have board verbs; agents board bd --raw --yes <args> when none does)'),
     'handover': Verb('agents board handover <id> "pnpm test: exit 0, 412 passed; typecheck exit 0" [--no-agent-review "changelog only"]', cr_aware=True),
     'return': Verb('agents board return <id> "test x fails: <finding>"', cr_aware=True),
@@ -10666,7 +10665,7 @@ def build_parser():
                      help="the user's word that you review your own hand-over, or one your worker made: what they said (commented on the item)")
     sub = add('record', 'write the decision record you hold from a file and set it decided, or release it with --unratified', record, group='ruling')
     sub.add_argument('id', type=board_id)
-    sub.add_argument('file')
+    sub.add_argument('--body-file', metavar='FILE', required=True, help='the record text (- reads stdin)')
     record_mode = sub.add_mutually_exclusive_group()
     record_mode.add_argument('--unratified', action='store_true',
                              help="write a choice record: an agent's two-way choice (or an autopilot ruling) brought into force at once, requiring ## Reversal, for the user's `ratify` to judge")
@@ -10819,7 +10818,7 @@ def build_parser():
             sub.add_argument('--kind', required=True, choices=KIND_LABELS, help='what sort of work: stored as the label kind:<kind>')
         sub.add_argument('-l', '--label', action=Values, default=[], metavar='LABEL[,LABEL...]', help='repeatable')
         sub.add_argument('-p', '--priority', type=priority, help='0-4 or P0-P4 (0 highest)')
-        sub.add_argument('--description-file', metavar='FILE', help='the description (- reads stdin)')
+        sub.add_argument('--body-file', metavar='FILE', help='the description (- reads stdin)')
         sub.add_argument('--design-file', metavar='FILE')
         sub.add_argument('--acceptance-file', metavar='FILE')
         sub.add_argument('--deps', action=Values, default=[], metavar='TYPE:ID[,TYPE:ID...]',

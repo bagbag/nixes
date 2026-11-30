@@ -1007,7 +1007,7 @@ def owners_intro(round_id: str, files: bool = False) -> str:
         f"Release {round_id} · Owner writes (decide.md Release 5): write each rule into its one owner, replacing the text it supersedes. "
         "A rule a topic's design-target doc or a project's convention owner (coding style, module authoring) states is written now, not pending; "
         'only READMEs, other skills and source may be pending.',
-        "Name each path, with its anchor, in the record's `## Rule owner` (rewrite the record with `agents board ruling record <id> <file>`)."
+        "Name each path, with its anchor, in the record's `## Rule owner` (rewrite the record with `agents board ruling record <id> --body-file <file>`)."
         if not files else
         "Name each path, with its anchor, in the record file's `## Rule owner`. Relative paths start at the directory the release "
         'started in. Owner writes stay uncommitted for the user: no commit by the engine or the session. A `pending` item needs a board.',

@@ -406,7 +406,7 @@ session's records`), one run per session, on a board only:
   record from the set (its reason shows at the next round's Stage); spreads
   stops the run (nothing releases, the records stay decided and held, the
   close names the round for them). Contained + own keeps the record
-  `revised`: the engine runs `agents board ruling record <id> <file>` (a failure refuses
+  `revised`: the engine runs `agents board ruling record <id> --body-file <file>` (a failure refuses
   the report), and before the go one
   scoped `step-back` then one scoped `ground` pass run on the revised ids
   whose `## Decision` text changed

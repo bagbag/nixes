@@ -4371,13 +4371,18 @@ def test_board(root: Path, board_env, part: str) -> None:
                     draft = Path(directory, "record.md")
                     draft.write_text("## Question\nq\n## Decision\nd\n## Rationale\nr (user, 2026-10-31)\n", encoding="utf-8")
                     fake = Fake(fixture)
-                    code, _, errors = invoke(["ruling", "record", question, str(draft)], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft)], fake, "lead0001")
                     if code != 1 or "## Alternatives Considered" not in errors or "## Rule owner" not in errors or fake.writes():
                         raise ValueError(f"board ruling record accepted a file missing sections: {errors}")
+                    parse_errors = io.StringIO()
+                    with contextlib.redirect_stderr(parse_errors), contextlib.suppress(SystemExit):
+                        board.build_parser()[0].parse_args(["ruling", "record", question, str(draft)])
+                    if "--body-file" not in parse_errors.getvalue():
+                        raise ValueError(f"board ruling record must refuse a positional file, naming --body-file: {parse_errors.getvalue()!r}")
                     draft.write_text("## Question\nq\n## Alternatives Considered\n- b: rejected\n## Decision\nd\n"
                                      "## Rationale\nr (user, 2026-10-31)\n## Rule owner\ndocs/x.md\n", encoding="utf-8")
                     fake = Fake(fixture)
-                    code, output, _ = invoke(["ruling", "record", question, str(draft)], fake, "lead0001", now="2026-10-31T10:00:00+00:00")
+                    code, output, _ = invoke(["ruling", "record", question, "--body-file", str(draft)], fake, "lead0001", now="2026-10-31T10:00:00+00:00")
                     cas = ["update", question, "--status", "decided", "--if-assignee", "lead0001", "--if-status", "open",
                            "--unset-metadata", "replaces", "--unset-metadata", "answers", "--body-file", str(draft), "--json"]
                     if code or fake.writes() != [cas] or any(args[:1] == ["lint"] for args, _ in fake.calls) \
@@ -4389,21 +4394,25 @@ def test_board(root: Path, board_env, part: str) -> None:
                     rewrite = Path(directory, "rewrite.md")
                     rewrite.write_text(draft.read_text(encoding="utf-8").replace("## Decision\nd\n", "## Decision\nnew decision\n"), encoding="utf-8")
                     fake = Fake(recorded)
-                    code, output, _ = invoke(["ruling", "record", question, str(rewrite)], fake, "lead0001", now="2026-10-31T10:00:00+00:00")
+                    with patch.object(board.sys, "stdin", io.StringIO(rewrite.read_text(encoding="utf-8"))):  # `-` reads stdin, stored through a temporary file
+                        code, output, _ = invoke(["ruling", "record", question, "--body-file", "-"], Fake(recorded), "lead0001", now="2026-10-31T10:00:00+00:00")
+                    if code:
+                        raise ValueError(f"board ruling record --body-file - must read the record from stdin: {code} {output!r}")
+                    code, output, _ = invoke(["ruling", "record", question, "--body-file", str(rewrite)], fake, "lead0001", now="2026-10-31T10:00:00+00:00")
                     if code or [w[0] for w in fake.writes()] != ["update"] or "Decision kept" in output:
                         raise ValueError(f"board ruling record must not copy a replaced Decision into a comment: {fake.writes()} {output}")
                     for refused, actor in ((ids["Ready task"], "lead0001"), (question, "aaaa1111")):
                         fake = Fake(fixture)
-                        if invoke(["ruling", "record", refused, str(draft)], fake, actor)[0] != 1 or fake.writes():
+                        if invoke(["ruling", "record", refused, "--body-file", str(draft)], fake, actor)[0] != 1 or fake.writes():
                             raise ValueError(f"board ruling record wrote {refused} for {actor}")
                     # An unratified ruling is a choice record: released at once, its choice marked unratified, no other record made.
                     fake = Fake(fixture)
-                    if invoke(["ruling", "record", question, str(draft), "--unratified"], fake, "lead0001")[0] != 1 \
+                    if invoke(["ruling", "record", question, "--body-file", str(draft), "--unratified"], fake, "lead0001")[0] != 1 \
                             or fake.writes():
                         raise ValueError("board ruling record --unratified accepted a record without ## Reversal")
                     draft.write_text(draft.read_text(encoding="utf-8") + "## Reversal\nrevert x\n", encoding="utf-8")
                     fake = Fake(fixture)
-                    code, output, errors = invoke(["ruling", "record", question, str(draft), "--unratified"], fake, "lead0001")
+                    code, output, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--unratified"], fake, "lead0001")
                     if code or any(args[0] == "batch" for args, _ in fake.calls) or fake.graphs \
                             or ["update", question, "--status", "in_force", "--if-assignee", "lead0001", "--if-status", "open", "--unset-metadata", "replaces",
                                 "--unset-metadata", "answers", "--set-metadata", "choice=unratified", "--body-file", str(draft), "--json"] not in fake.writes() \
@@ -4423,13 +4432,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                         raise ValueError(f"a ruling whose release is not done must not be ready for planning: {baseline_plan} -> {unfinished_plan}")
                     kept = variant(**{"Open cache question": {"status": "in_force", "description": draft.read_text(encoding="utf-8"), "metadata": {"choice": "ratified"}}})
                     fake = Fake(kept)
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--unratified"], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--unratified"], fake, "lead0001")
                     if code or fake.graphs or not any("choice=unratified" in " ".join(args) for args in fake.writes()):
                         raise ValueError(f"board ruling record --unratified on a choice already ratified must reset it: changed text is a new choice to judge: {fake.calls} {errors}")
                     parser_out, parser_errors = io.StringIO(), io.StringIO()
                     with contextlib.redirect_stdout(parser_out), contextlib.redirect_stderr(parser_errors):
                         try:
-                            board.main(["ruling", "record", question, str(draft), "--help"])
+                            board.main(["ruling", "record", question, "--body-file", str(draft), "--help"])
                         except SystemExit:
                             pass
                     if "--status" in parser_out.getvalue():
@@ -4439,13 +4448,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                     released, older = ids["Released ruling"], ids["Old store ruling"]
                     sets_in = lambda writes, item, value: any(w[:2] == ["update", item] and f"replaces={value}" in w for w in writes)
                     fake = Fake(fixture)
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", f"{released},{older}"], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", f"{released},{older}"], fake, "lead0001")
                     if code or any(args[0] == "batch" for args, _ in fake.calls) or not sets_in(fake.writes(), question, json.dumps([released, older])) \
                             or [w[:2] for w in fake.writes()] != [["update", question]]:
                         raise ValueError(f"board ruling record --replaces writes the record's replaces in its compare-and-set: {code} {errors!r} {fake.calls}")
                     for bad, word in ((ids["Ready task"], "not another decision ruling"), (question, "not another decision ruling"), ("fx-nope", "--replaces fx-nope: unknown")):
                         fake = Fake(fixture)
-                        code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", bad], fake, "lead0001")
+                        code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", bad], fake, "lead0001")
                         if code != 1 or word not in errors or fake.writes():
                             raise ValueError(f"board ruling record --replaces {bad} must be refused before any write ({word}): {code} {errors!r} {fake.writes()}")
                     planned_record = {"id": "fx-planned", "title": "Planned ruling", "status": "closed", "issue_type": "decision", "metadata": {"outcome": "planned"},
@@ -4457,12 +4466,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                     preview = json.loads(output) if code == 0 else {}
                     if preview != {"replaces": [], "revises": "fx-planned", "titles": {"fx-planned": "Planned ruling"}} or fake.writes():
                         raise ValueError(f"board ruling check-replaces must accept a complete planned ruling without Reversal: {code} {preview} {errors!r}")
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-planned"], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-planned"], fake, "lead0001")
                     if code or any(args[0] == "batch" for args, _ in fake.calls) or not sets_in(fake.writes(), question, '["fx-planned"]'):
                         raise ValueError(f"board ruling record --replaces must accept a closed planned ruling: {code} {errors!r} {fake.calls}")
                     withdrawn = {**planned_record, "id": "fx-withdrawn", "description": "## Question\nWithdrawn\n", "metadata": {"outcome": "dropped"}}
                     fake = Fake([*fixture, withdrawn])
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-withdrawn"], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-withdrawn"], fake, "lead0001")
                     if code != 1 or "closed dropped, not a planned ruling" not in errors or fake.writes():
                         raise ValueError(f"board ruling record --replaces must refuse a closed non-ruling: {code} {errors!r} {fake.writes()}")
                     # Omitting the flags keeps the stored sets; `none` clears them; ids set them exactly.
@@ -4473,7 +4482,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                                                                  (["--replaces", "none", "--answers", "none"], None, None),
                                                                  (["--replaces", older], json.dumps([older]), json.dumps([ids["Loose item"]]))):
                         fake = Fake(stored)
-                        code, _, errors = invoke(["ruling", "record", question, str(draft), *flags], fake, "lead0001")
+                        code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), *flags], fake, "lead0001")
                         update = next((w for w in fake.writes() if w[:2] == ["update", question]), [])
                         written = {pair.partition("=")[0]: pair.partition("=")[2] for flag, pair in zip(update, update[1:]) if flag == "--set-metadata"}
                         unset = {pair for flag, pair in zip(update, update[1:]) if flag == "--unset-metadata"}
@@ -4494,7 +4503,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     edges_of = lambda fake: [stdin for args, stdin in fake.calls if args[0] == "batch"]
                     closed = lambda fake: [w[1] for w in fake.writes() if w[0] == "close"]
                     fake = Fake(replacing(dec("fx-d1", "decided")))
-                    code, output, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1"], fake, "lead0001")
+                    code, output, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-d1"], fake, "lead0001")
                     if code or [w[0] for w in fake.writes()] != ["update", "update", "close", "batch"] or closed(fake) != ["fx-d1"] \
                             or edges_of(fake) != [f"dep add fx-d1 {question} supersedes\n"]:
                         raise ValueError(f"board ruling record --replaces must supersede a decided record at once: {code} {errors!r} {fake.calls}")
@@ -4502,12 +4511,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                     # before any close; the waiter is never skipped (its premise would be dropped).
                     fake = Fake(replacing(dec("fx-d1", "decided"), dec("fx-w", "open", ("fx-w", "fx-d1", "blocks")),
                                           **{"Open cache question": {"dependencies": [{"issue_id": question, "depends_on_id": "fx-w", "type": "blocks"}]}}))
-                    code, output, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1"], fake, "lead0001")
+                    code, output, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-d1"], fake, "lead0001")
                     if code != 1 or "cycle" not in errors or closed(fake):
                         raise ValueError(f"a draft's waiter the replacement waits on must refuse the replacement, not be skipped: {code} {errors!r} {fake.writes()}")
                     away = ["--unratified"]
                     fake = Fake(replacing(dec("fx-d1", "decided")))
-                    code, output, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1", *away], fake, "lead0001")
+                    code, output, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-d1", *away], fake, "lead0001")
                     if code or [w[0] for w in fake.writes() if w[0] != "create"] != ["update", "update", "close", "batch", "update"] \
                             or edges_of(fake) != [f"dep add fx-d1 {question} supersedes\n"]:
                         raise ValueError(f"an away board ruling record --replaces must close the decided record, add its edge and unclaim last: {code} {errors!r} {fake.calls}")
@@ -4519,14 +4528,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                     if invoke(["ruling", "release", "fx-d1"], fake, "lead0001")[0] != 1 or fake.writes():
                         raise ValueError(f"a draft a stopped Record replaces must not be released: {fake.writes()}")
                     fake = Fake(after_cas)
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), *away], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), *away], fake, "lead0001")
                     if code or closed(fake) != ["fx-d1"] or edges_of(fake) != [f"dep add fx-d1 {question} supersedes\n"]:
                         raise ValueError(f"board ruling record must finish a record whose compare-and-set is written: {code} {errors!r} {fake.calls}")
                     # A stop after the draft's close: closed superseded without its edge; the rerun (the owner) adds the edge, a rival is refused.
                     after_close = replacing(dec("fx-d1", "closed", metadata={"outcome": "superseded"}),
                                             **{"Open cache question": {"status": "decided", "assignee": "lead0001", "metadata": {"replaces": '["fx-d1"]'}}})
                     fake = Fake(after_close)
-                    code, _, errors = invoke(["ruling", "record", question, str(draft)], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft)], fake, "lead0001")
                     if code or closed(fake) or edges_of(fake) != [f"dep add fx-d1 {question} supersedes\n"]:
                         raise ValueError(f"the owner's rerun must add the edge of a draft closed without it: {code} {errors!r} {fake.calls}")
                     fake = Fake(replacing(dec("fx-d1", "closed", metadata={"outcome": "superseded"}),
@@ -4538,13 +4547,13 @@ def test_board(root: Path, board_env, part: str) -> None:
                     # A stop after the first of two drafts: the one superseded by this record is done, the other closes.
                     stopped = replacing(dec("fx-d1", "closed", ("fx-d1", question, "supersedes"), metadata={"outcome": "superseded"}), dec("fx-d2", "decided"))
                     fake = Fake(stopped)
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1,fx-d2", *away], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-d1,fx-d2", *away], fake, "lead0001")
                     if code or closed(fake) != ["fx-d2"]:
                         raise ValueError(f"board ruling record --replaces must skip a record closed by this one and close the rest: {code} {errors!r} {fake.writes()}")
                     done = replacing(dec("fx-d1", "closed", ("fx-d1", question, "supersedes"), metadata={"outcome": "superseded"}),
                                      dec("fx-d2", "closed", ("fx-d2", question, "supersedes"), metadata={"outcome": "superseded"}))
                     fake = Fake(done)
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1,fx-d2", *away], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-d1,fx-d2", *away], fake, "lead0001")
                     if code or closed(fake) or edges_of(fake) or any(w[0] == "take" for w in fake.writes()):
                         raise ValueError(f"board ruling record --replaces over records closed already must close nothing again: {code} {errors!r} {fake.writes()}")
                     # Refused before any write: a closed record this one did not supersede, a record in another status, a live session's hold, a
@@ -4555,18 +4564,18 @@ def test_board(root: Path, board_env, part: str) -> None:
                                               ([live], ["fx-live"], "held by other001, another live session"),
                                               ([dec("fx-xr", "in_force"), dec("fx-y", "open", metadata={"replaces": '["fx-xr"]'})], ["fx-xr"], "already replaced by fx-y")):
                         fake = Fake(replacing(*extra))
-                        code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", ",".join(olds), *away], fake, "lead0001")
+                        code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", ",".join(olds), *away], fake, "lead0001")
                         if code != 1 or word not in errors or fake.writes():
                             raise ValueError(f"board ruling record --replaces {olds} must be refused before any write ({word}): {code} {errors!r} {fake.writes()}")
                     # One refused record among several refuses the whole call, the closable ones stay open.
                     fake = Fake(replacing(dec("fx-d1", "decided"), live))
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1,fx-live", *away], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-d1,fx-live", *away], fake, "lead0001")
                     if code != 1 or fake.writes():
                         raise ValueError(f"board ruling record --replaces must write nothing when one record is refused: {code} {errors!r} {fake.writes()}")
                     # A gone session's hold is taken, just before that record closes; the same session's own hold needs no take.
                     with patch.object(board.Board, "ended", lambda self: {"gone0001"}):
                         fake = Fake(replacing(dec("fx-g", "decided", assignee="gone0001"), dec("fx-m", "decided", assignee="lead0001")))
-                        code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-g,fx-m", *away], fake, "lead0001")
+                        code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-g,fx-m", *away], fake, "lead0001")
                         if code or [w for w in fake.writes() if w[:3] == ["update", "fx-g", "--assignee"]][:1] != [["update", "fx-g", "--assignee", "lead0001", "--if-assignee", "gone0001", "--if-status", "decided", "--json"]] \
                                 or closed(fake) != ["fx-g", "fx-m"] \
                                 or any(w[:2] == ["update", "fx-m"] and "--status" not in w for w in fake.writes()) \
@@ -4574,7 +4583,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             raise ValueError(f"board ruling record --replaces must take a gone session's hold before it closes the record: {code} {errors!r} {fake.writes()}")
                     # A link of another kind on a closing record's pair gives way to the supersedes edge in its batch (bd keeps one edge per pair).
                     fake = Fake(replacing(dec("fx-d1", "decided", (question, "fx-d1", "relates-to"))))
-                    code, _, errors = invoke(["ruling", "record", question, str(draft), "--replaces", "fx-d1", *away], fake, "lead0001")
+                    code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-d1", *away], fake, "lead0001")
                     if code or edges_of(fake)[:1] != [f"dep remove {question} fx-d1\ndep add fx-d1 {question} supersedes\n"]:
                         raise ValueError(f"board ruling record --replaces must replace another link on a closing record's pair: {code} {errors!r} {fake.calls}")
 
@@ -4919,7 +4928,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     with patch.object(board.subprocess, "run", fake_bd), patch.object(board, "has_board", lambda: True), patch.object(board, "ensure_server", lambda *a: None), \
                             patch.dict(os.environ, {"BEADS_ACTOR": "lead0001", "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), \
                             contextlib.redirect_stdout(out_bd), contextlib.redirect_stderr(err_bd):
-                        code_bd = board.main(["ask", "t", "--description-file", str(description_file), *extra])
+                        code_bd = board.main(["ask", "t", "--body-file", str(description_file), *extra])
                     return code_bd, out_bd.getvalue(), err_bd.getvalue(), fake_bd
                 code, output, errors, fake = bd_create("--holds", f"{ready},{ready}")
                 created_bd = [a for a, _ in fake.calls if a[0] == "create"]
@@ -5043,7 +5052,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     with patch.object(board.subprocess, "run", fake_bd), patch.object(board, "has_board", lambda: True), patch.object(board, "ensure_server", lambda *a: None), \
                             patch.dict(os.environ, {"BEADS_ACTOR": "lead0001", "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), \
                             contextlib.redirect_stdout(out_bd), contextlib.redirect_stderr(err_bd):
-                        code_bd = board.main(["task", "T", "--description-file", str(description_file), *argv])
+                        code_bd = board.main(["task", "T", "--body-file", str(description_file), *argv])
                     return code_bd, out_bd.getvalue(), err_bd.getvalue(), fake_bd
                 def without_request():
                     return Creating([{**row, "dependencies": [d for d in row.get("dependencies") or [] if d["type"] != "parent-child"]}
@@ -9591,8 +9600,8 @@ else:
         env.update(PATH=f"{fake_bin}:{env['PATH']}", CLAUDE_CODE_SESSION_ID="c-9999aaaa")
 
         def run_fake(*args, stdin="", described=True):
-            if described and args[:1] in (("file",), ("add",), ("task",), ("ask",)) and not {"--description-file", "-h", "--help"} & set(args):
-                args = (*args, "--description-file", str(Path(repo, "desc.md")))  # a node needs a description; the tests that are not about it give one
+            if described and args[:1] in (("file",), ("add",), ("task",), ("ask",)) and not {"--body-file", "-h", "--help"} & set(args):
+                args = (*args, "--body-file", str(Path(repo, "desc.md")))  # a node needs a description; the tests that are not about it give one
             log.unlink(missing_ok=True)
             result = subprocess.run([sys.executable, str(root / "bin" / "board"), *args], cwd=repo, text=True, input=stdin,
                                     capture_output=True, env=env)
@@ -9605,7 +9614,7 @@ else:
         for name, text in (("desc.md", "What and where.\n"), ("design.md", "The design.\n"), ("accept.md", "Done when it works.\n"), ("long.md", "x" * (board.FIELD_LIMIT + 1))):
             files[name].write_text(text, encoding="utf-8")
         # ask: the flags describe one decision node; --deps waits-on: (or a bare id) makes the new item wait on that one
-        result, calls = run_fake("ask", "Login fails", "-p", "1", "--label", "topic:a,topic:b", "-l", "topic:c", "--description-file", str(files["desc.md"]),
+        result, calls = run_fake("ask", "Login fails", "-p", "1", "--label", "topic:a,topic:b", "-l", "topic:c", "--body-file", str(files["desc.md"]),
                                  "--design-file", str(files["design.md"]), "--acceptance-file", str(files["accept.md"]), "--deps", "relates-to:fx-x",
                                  "--deps", "waits-on:fx-d,waits-on:fx-e", "--holds", "none")
         made = writes_of(calls, "create")
@@ -9617,6 +9626,15 @@ else:
         if result.returncode != 0 or len(made) != 1 or made[0]["args"][:2] != ["create", "--graph"] or "--json" not in made[0]["args"] or node != want \
                 or plan.get("edges") or result.stdout != "fx-item-new\nfx-item-new waits on fx-d\nfx-item-new waits on fx-e\n":
             raise ValueError(f"board ask must build one decision node from the flags and print its id: {result.returncode} {result.stdout!r} {result.stderr!r} {plan}")
+        # --body-file is the one text flag: `-` reads stdin on every filing verb, and the old spelling is refused by the parser (q149: no legacy)
+        for verb_args in (("file", "T", "--kind", "bug"), ("add", "fx-cr", "T", "--kind", "bug"), ("task", "T"), ("ask", "T", "--holds", "none")):
+            result, calls = run_fake(*verb_args, "--body-file", "-", stdin="From stdin.\n", described=False)
+            nodes = [n for call in writes_of(calls, "create") for n in call["plan"]["nodes"]] if result.returncode == 0 else []
+            if verb_args[0] != "add" and (result.returncode != 0 or not nodes or nodes[-1].get("description") != "From stdin.\n"):
+                raise ValueError(f"board {verb_args[0]} --body-file - must read the description from stdin: {result.returncode} {result.stderr!r} {calls}")
+            result, calls = run_fake(*verb_args, "--description-file", str(files["desc.md"]), described=False)
+            if result.returncode == 0 or "--description-file" not in result.stderr or writes_of(calls, "create"):
+                raise ValueError(f"board {verb_args[0]} must refuse the old --description-file spelling: {result.returncode} {result.stderr!r}")
         # file: one plan makes the change request and its item, the kind a label of the item, the other labels and the look on the request
         result, calls = run_fake("file", "Login fails", "--kind", "bug", "-l", "topic:a", "--look", "after", "--view", "result", "-p", "1")
         made = writes_of(calls, "create")
@@ -9642,7 +9660,7 @@ else:
         for verb, form in board.FILING_FORMS.items():
             words = shlex.split(form.replace("<change request>", "fx-cr").replace("<kind>", "bug").replace("<file>", "x.md").replace("<ids>|none", "none").replace("<title>", "T"))
             args = parser.parse_args(words[2:])
-            if args.command != verb or not (args.body_file if verb == "choose" else args.description_file) or (verb in ("file", "add") and not args.kind) or (verb == "ask" and not args.holds):
+            if args.command != verb or not args.body_file or (verb in ("file", "add") and not args.kind) or (verb == "ask" and not args.holds):
                 raise ValueError(f"the printable form of {verb} must set the arguments the verb needs: {form!r} {args}")
         source = (root / "bin" / "board").read_text(encoding="utf-8")
         owner = re.sub(r"# filing-forms begin.*?# filing-forms end", "", source, flags=re.S)
@@ -9708,12 +9726,12 @@ else:
                              (("task", "T", "-l", "kind:nonsense"), "a kind is one of"), (("file", "T", "--kind", "nonsense"), "invalid choice"),
                              (("task", "T", "--metadata", "k=v"), "unrecognized arguments"), (("task", "T", "--look", "after"), "unrecognized arguments"),
                              (("file", "T", "--kind", "bug", "--look", "before"), "project default"), (("task", "T", "--assignee", "user"), "unrecognized arguments"),
-                             (("task", "T", "--description-file", "/nonexistent/d.md"), "cannot read"), (("add", "fx-nope", "T", "--kind", "bug"), "unknown parent"),
+                             (("task", "T", "--body-file", "/nonexistent/d.md"), "cannot read"), (("add", "fx-nope", "T", "--kind", "bug"), "unknown parent"),
                              (("task", "T", "--for", "ben"), "not shared"), (("add", "fx-p", "T", "--kind", "bug", "--for", "ben"), "unrecognized arguments"),
                              (("task", "T", "--holds", "fx-a"), "unrecognized arguments"), (("task", "T", "--parent", "fx-cr"), "unrecognized arguments"),
                              (("task", "T", "--no-commit"), "unrecognized arguments"),
-                             (("ask", "T", "--holds", "none", "--description-file", str(files["long.md"]), "--no-commit"), "unrecognized arguments"),
-                             (("task", "T", "--description-file", str(files["long.md"])), f"description is {board.FIELD_LIMIT + 1} characters"),
+                             (("ask", "T", "--holds", "none", "--body-file", str(files["long.md"]), "--no-commit"), "unrecognized arguments"),
+                             (("task", "T", "--body-file", str(files["long.md"])), f"description is {board.FIELD_LIMIT + 1} characters"),
                              (("task", "T", "--priority", "9"), "invalid priority")):
             result, calls = run_fake(*args)
             if result.returncode == 0 or needle not in result.stderr or writes_of(calls, "create"):
@@ -9751,13 +9769,13 @@ else:
                                   ("Plain.\nThe look is before: it opens a one-way door.\n", False), ("Set `look` to `before`: the migration is one-way.\n", False)):
                 files["why.md"] = Path(repo, "why.md")
                 files["why.md"].write_text(text, encoding="utf-8")
-                result, calls = run_fake("file", "T", "--kind", "bug", "--look", "before", "--description-file", str(files["why.md"]))
+                result, calls = run_fake("file", "T", "--kind", "bug", "--look", "before", "--body-file", str(files["why.md"]))
                 if (result.returncode != 0) != refused or refused != ("needs its reason" in result.stderr) or bool(writes_of(calls, "create")) == refused:
                     raise ValueError(f"file --look before over a look-after default needs a reason line naming the value ({text!r}): {result.returncode} {result.stderr!r}")
         finally:
             del env["FAKE_LOOK"]
         # a decision names what it holds up; a long description is a decision's record, not a work item's
-        result, calls = run_fake("ask", "Q?", "--description-file", str(files["long.md"]), "--holds", "none")
+        result, calls = run_fake("ask", "Q?", "--body-file", str(files["long.md"]), "--holds", "none")
         if result.returncode != 0 or not writes_of(calls, "create") or writes_of(calls, "export"):
             raise ValueError(f"board ask --holds none: {result.returncode} {result.stderr!r} {calls}")
         result, calls = run_fake("ask", "Q?", "--holds", "fx-a", "--holds", "fx-b,fx-nope")
@@ -10438,7 +10456,7 @@ elif args[:1] == ["record"]:
             items.setdefault(q, {})["status"] = "closed"
     json.dump(config, open(os.environ["FAKE_BOARD_CONFIG"], "w"))
     with open(config["log"] + ".records", "a") as out:
-        out.write(open(args[2]).read())
+        out.write(open(args[args.index("--body-file") + 1]).read())
     print("recorded " + args[1])
     if bad:
         print("board: replaced, but items waiting on it are not blocked", file=sys.stderr)
@@ -13345,7 +13363,7 @@ def test_protocol(root: Path, part: str) -> None:
                     needle="fx-p already holds a decision record, which this one revises in place: give `decision`", cwd=repo)
             calls()
             proto("step", stdin={"records": {qid: {"decision": "Accept, six choices; ratified.", "rationale": "Ratified.", "ruleOwner": "docs/x.md"}}}, cwd=repo)
-            written = next(Path(c["args"][3]).read_text() for c in calls() if c["args"][:3] == ["ruling", "record", "fx-p"])
+            written = next(Path(c["args"][4]).read_text() for c in calls() if c["args"][:3] == ["ruling", "record", "fx-p"])
             if not written.startswith("## Question\nAccept the grid design with six choices?\n\n## Alternatives Considered\n- Hold it\n\n"
                                       "## Decision\nAccept, six choices; ratified.\n"):
                 raise ValueError(f"a record revised in place keeps the old Question and Alternatives:\n{written}")
@@ -13491,7 +13509,7 @@ def test_protocol(root: Path, part: str) -> None:
                                   ({"written": {"path": "docs/x.md", "anchor": "not-a-heading"}}, "has no heading or anchor #not-a-heading"),
                                   ({"written": {"path": "docs/x.md", "anchor": "x"}, "none": {"reason": "r"}}, "one of"),
                                   ({"written": {"path": "docs/flat.md", "anchor": "a"}}, "docs/flat.md has no headings: give the path without an anchor"),
-                                  ({"written": {"path": "docs/y.md"}}, "does not name docs/y.md; fix the record text and run `agents board ruling record fx-r1 <file>`"),
+                                  ({"written": {"path": "docs/y.md"}}, "does not name docs/y.md; fix the record text and run `agents board ruling record fx-r1 --body-file <file>`"),
                                   ({"pending": {"item": "fx-done"}}, "pending item fx-done is closed, not open")):
                 refused("step", stdin={"owners": {"fx-r1": [entry]}}, needle=needle, cwd=repo)
             # Owner paths git ignores are refused; untracked (docs/x.md below) and installed paths are not.
@@ -13729,13 +13747,13 @@ def test_protocol(root: Path, part: str) -> None:
             refused("step", stdin={"records": {"fx-s1": "unchanged", "fx-s2": {**own, "file": None}}}, needle="`file` must be a non-empty string", cwd=repo)
             calls()
             refused("step", stdin={"records": {"fx-s1": "unchanged", "fx-s2": {**own, "file": "missing-s2.md"}}},
-                    needle="`agents board ruling record fx-s2 missing-s2.md` exited", cwd=repo)
+                    needle="`agents board ruling record fx-s2 --body-file missing-s2.md` exited", cwd=repo)
             if shown(cwd=repo)["step"] != "recheck":
                 raise ValueError("a failed board ruling record must leave the re-check where it was")
             calls()
             proto("step", stdin={"records": {"fx-s1": "unchanged", "fx-s2": own}}, cwd=repo)
             view = shown(cwd=repo)
-            if ["ruling", "record", "fx-s2", "fixed-s2.md"] not in [c["args"] for c in calls()] \
+            if ["ruling", "record", "fx-s2", "--body-file", "fixed-s2.md"] not in [c["args"] for c in calls()] \
                     or {r["id"]: r["state"] for r in view["records"]} != {"fx-s1": "set", "fx-s2": "revised"} \
                     or view["records"][1]["reason"] != f"changed (contained, own): {own['change']}" \
                     or not any(line["text"].startswith("revised fx-s2:") for line in view["log"]):
@@ -16595,7 +16613,7 @@ def test_protocol(root: Path, part: str) -> None:
             out = proto("step", stdin={"records": {q1: {"rationale": "Took fx-a.", "ruleOwner": "docs/x.md", "reversal": "board bd reopen fx-a"}}}, **away).stdout
             recorded = records_file.read_text(encoding="utf-8")
             made = [c["args"] for c in calls()]
-            if not any(args[:3] == ["ruling", "record", "fx-a"] and args[4:] == ["--unratified"] for args in made) \
+            if not any(args[:3] == ["ruling", "record", "fx-a"] and args[5:] == ["--unratified"] for args in made) \
                     or "\n## Reversal\nboard bd reopen fx-a\n" not in recorded or "\nAway round (autopilot took the recommendation; no person answered), " not in recorded \
                     or "User (" in recorded or "Round r" not in out or f"- {q2} parked → fx-b: open and unassigned for the person" not in out:
                 raise ValueError(f"an away answer is released with its reversal through --unratified, from an away round:\n{recorded}\n{made}\n{out}")
@@ -17723,7 +17741,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         code, _, err, fake = run(["claim", "r-chr"], [*world(), {**reopened, "status": "open", "metadata": {"choice": "ratified"}}], actor=lead)
         if code or not update_has("r-chr", "--assignee", "lead0001")(fake.writes(), fake):
             raise ValueError(f"claim of the reopened choice must take it: {code} {err} {fake.writes()}")
-        code, _, err, fake = run(["ruling", "record", "r-chr", str(body)], [*world(), {**reopened, "status": "open", "assignee": "lead0001", "metadata": {"choice": "ratified"}}], actor=lead)
+        code, _, err, fake = run(["ruling", "record", "r-chr", "--body-file", str(body)], [*world(), {**reopened, "status": "open", "assignee": "lead0001", "metadata": {"choice": "ratified"}}], actor=lead)
         if code or not update_has("r-chr", "--status", "decided", "--unset-metadata", "choice")(fake.writes(), fake) \
                 or any("choice=" in " ".join(w) for w in fake.writes()):
             raise ValueError(f"a plain record of a choice record must unset its choice in the compare-and-set: {code} {err} {fake.writes()}")
@@ -17742,7 +17760,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     def record_stops_on_failed_transfer():
         def broken(*args, **kwargs):
             raise board.fault("bd failed")
-        code, _, _, fake = run(["ruling", "record", "r-dec", str(body), "--unratified", "--replaces", "r-rule"], W(("r-t", "r-rule", "blocks")), lead, patches=((board, "wait_one", broken),))
+        code, _, _, fake = run(["ruling", "record", "r-dec", "--body-file", str(body), "--unratified", "--replaces", "r-rule"], W(("r-t", "r-rule", "blocks")), lead, patches=((board, "wait_one", broken),))
         if code == 0 or any(x[:2] == ["update", "r-rule"] or x[:2] == ["update", "r-dec"] and "--assignee" in x and "in_force" not in x for x in fake.writes()):
             raise ValueError(f"a failed wait transfer must stop the record before it supersedes or releases: {code} {fake.writes()}")
 
@@ -17761,7 +17779,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         fake = Stops(W(("r-q", "r-rule", "blocks"), ("r-t", "r-q", "blocks")))
         by_id = {issue["id"]: issue for issue in fake.issues}
         waits_on = lambda item: {d["depends_on_id"] for d in by_id[item]["dependencies"] if d["type"] == "blocks"}
-        argv = ["ruling", "record", "r-dec", str(body), "--unratified", "--waits-on", "r-rule", "--answers", "r-q"]
+        argv = ["ruling", "record", "r-dec", "--body-file", str(body), "--unratified", "--waits-on", "r-rule", "--answers", "r-q"]
 
         def call(args):
             fake.error, fake.built = None, []
@@ -17805,10 +17823,10 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     desc.write_text("d\n", encoding="utf-8")
     long_file = Path(tempfile.mkdtemp(dir=tmp_path)) / "long.md"
     long_file.write_text(long_text, encoding="utf-8")
-    FILE = ["file", "T", "--kind", "bug", "--description-file", str(desc)]
-    TASK = ["task", "T", "--description-file", str(desc)]
-    ASK = ["ask", "T", "--description-file", str(desc)]
-    ADD = lambda cr, *more: ["add", cr, "T", "--kind", "bug", "--description-file", str(desc), *more]
+    FILE = ["file", "T", "--kind", "bug", "--body-file", str(desc)]
+    TASK = ["task", "T", "--body-file", str(desc)]
+    ASK = ["ask", "T", "--body-file", str(desc)]
+    ADD = lambda cr, *more: ["add", cr, "T", "--kind", "bug", "--body-file", str(desc), *more]
     stub = types.SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: None)
     graph_has = lambda test: lambda writes, fake: any(test(plan) for plan in fake.graphs.values())
     batch_has = lambda text: lambda writes, fake: any(args[:1] == ["batch"] and text in (stdin or "") for args, stdin in fake.calls)
@@ -18035,7 +18053,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                              ("link", "any"): refused(["link", "r-t", "r-t2", "--type", "discovered-from"], "found-in", actor=None),
                              })
     add("relates-to.pair", {("link", "any"): refused(["link", "r-t", "r-t2", "--type", "relates-to"], "linked already", issues=W(("r-t", "r-t2", "blocks")), actor=None)})
-    replaced = wrote(["ruling", "record", "r-dec", str(body), "--unratified", "--replaces", "r-rule"], superseded("r-rule", "r-dec"), actor=lead)  # record --replaces supersedes only once in force
+    replaced = wrote(["ruling", "record", "r-dec", "--body-file", str(body), "--unratified", "--replaces", "r-rule"], superseded("r-rule", "r-dec"), actor=lead)  # record --replaces supersedes only once in force
     add("supersedes.ruling-only", {("ask", "deps-type"): refused([*ASK, "--holds", "none", "--deps", "supersedes:r-rule"], "rulings", actor=None),
                                    ("link", "any"): refused(["link", "r-q", "r-rule", "--type", "supersedes"], "rulings", actor=None),
                                    ("unlink", "any"): refused(["unlink", "r-ruleold", "r-rule"], "rulings", actor=None),
@@ -18043,19 +18061,19 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                    ("ruling release", "any"): wrote(RELEASE, superseded("r-rule", "r-dec"), issues=revises(("r-dec", "r-rule")), actor=lead),
                                    ("ruling supersede", "any"): wrote(SUPERSEDE, superseded("r-rule", "r-rule2"), issues=W(**held_new), actor=solo)})
     # meta.rulings: the sets are written with the ruling rows' compare-and-set, and at a revision's creation.
-    add("meta.rulings", {("ruling record", "replaces"): wrote(["ruling", "record", "r-dec", str(body), "--replaces", "r-rule"], update_has("r-dec", 'replaces=["r-rule"]'), actor=lead),
-                         ("ruling record", "answers"): wrote(["ruling", "record", "r-dec", str(body), "--answers", "r-q"], update_has("r-dec", 'answers=["r-q"]'), actor=lead),
+    add("meta.rulings", {("ruling record", "replaces"): wrote(["ruling", "record", "r-dec", "--body-file", str(body), "--replaces", "r-rule"], update_has("r-dec", 'replaces=["r-rule"]'), actor=lead),
+                         ("ruling record", "answers"): wrote(["ruling", "record", "r-dec", "--body-file", str(body), "--answers", "r-q"], update_has("r-dec", 'answers=["r-q"]'), actor=lead),
                          ("ruling revise", "any"): wrote(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"],
                                                         graph_has(lambda plan: (plan["nodes"][0].get("metadata") or {}).get("replaces") == '["r-rule"]'), actor=lead),
                          ("ruling release", "any"): wrote([*RELEASE, "--inputs", inputs({"r-dec": {"replaces": ["r-rule"]}})], update_has("r-dec", 'replaces=["r-rule"]'), actor=lead),
                          ("ruling supersede", "any"): wrote(SUPERSEDE, update_has("r-rule2", 'replaces=["r-rule"]'), issues=W(**held_new), actor=solo)})
     rule_held = W(r_rule={"assignee": planner})
-    add("supersedes.who", {("ruling record", "replaces"): refused(["ruling", "record", "r-qheld", str(body), "--unratified", "--replaces", "r-rule"], "deciding", actor=agent),
-                           ("ruling record", "unratified"): refused(["ruling", "record", "r-qheld", str(body), "--unratified", "--replaces", "r-rule"], "deciding", actor=agent),
+    add("supersedes.who", {("ruling record", "replaces"): refused(["ruling", "record", "r-qheld", "--body-file", str(body), "--unratified", "--replaces", "r-rule"], "deciding", actor=agent),
+                           ("ruling record", "unratified"): refused(["ruling", "record", "r-qheld", "--body-file", str(body), "--unratified", "--replaces", "r-rule"], "deciding", actor=agent),
                            ("ruling supersede", "any"): refused(["ruling", "supersede", "r-rule", "--with", "r-rule2"], "deciding", issues=W(r_rule2={"assignee": agent}), actor=agent),
                            ("ruling release", "any"): refused(["ruling", "release", "r-rule2"], "deciding", issues=revises(("r-rule2", "r-rule")), actor=agent)})
-    add("supersedes.hold", {("ruling record", "replaces"): refused(["ruling", "record", "r-dec", str(body), "--unratified", "--replaces", "r-rule"], "plan0001", issues=rule_held, actor=lead),
-                            ("ruling record", "unratified"): refused(["ruling", "record", "r-dec", str(body), "--unratified", "--replaces", "r-rule"], "plan0001", issues=rule_held, actor=lead),
+    add("supersedes.hold", {("ruling record", "replaces"): refused(["ruling", "record", "r-dec", "--body-file", str(body), "--unratified", "--replaces", "r-rule"], "plan0001", issues=rule_held, actor=lead),
+                            ("ruling record", "unratified"): refused(["ruling", "record", "r-dec", "--body-file", str(body), "--unratified", "--replaces", "r-rule"], "plan0001", issues=rule_held, actor=lead),
                             ("ruling release", "any"): refused(RELEASE, "plan0001", issues=revises(("r-dec", "r-rule"), r_rule={"assignee": planner}), actor=lead),
                             ("ruling supersede", "any"): refused(["ruling", "supersede", "r-rule", "--with", "r-rule2"], "plan0001", issues=W(r_rule={"assignee": planner}, **held_new), actor=solo)})
     add("supersedes.row", {("reopen", "any", kind): refused(["reopen", "r-ruleold"], "superseded", actor=None) if kind == "decision" else None for kind in ("task", "decision", "gate", "milestone")})
@@ -18086,7 +18104,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                        ("unclaim", "any"): refused(["unclaim", "r-gate"], "does not apply", issues=W(r_gate={"assignee": solo}), actor=agent),
                        ("cr reject", "any"): refused(["cr", "reject", "r-cr", "the approach fails"], None, actor=agent),
                        ("gate resolve", "any"): refused(["gate", "resolve", "r-gate", "--reason", "it shipped"], None, actor=agent),
-                       ("ruling record", "any"): wrote(["ruling", "record", "r-dec", str(body)], update_has("r-dec", "--status", "decided"), actor=lead),
+                       ("ruling record", "any"): wrote(["ruling", "record", "r-dec", "--body-file", str(body)], update_has("r-dec", "--status", "decided"), actor=lead),
                        ("ruling release", "any"): refused(["ruling", "release", "r-dec"], None, actor=agent),
                        ("return", "ruling"): refused(["return", "r-ir", "x", "--ruling", "r-rule"], None, actor=agent),
                        ("handover", "any"): every(handover_case(["handover", "r-held", "evidence"], update_has("r-held", "--status", "in_review"), solo, W(**items_closed)),
@@ -18126,8 +18144,8 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                          ("unclaim", "any"): wrote(["unclaim", "r-theld", "--agreed", "the user frees it"], lambda w, f: any(x[:2] == ["update", "r-theld"] and x[x.index("--assignee") + 1] == "" for x in w if "--assignee" in x), actor=solo),
                          ("return", "ruling"): wrote(["return", "r-ir", "x", "--ruling", "r-rule"], update_has("r-ir", "--assignee", planner),
                                                      issues=W(("r-ir-item", "r-rule", "blocks"), r_ir_item={"status": "open", "metadata": {}}, r_rule={"assignee": planner}), actor=planner),
-                         ("ruling record", "any"): wrote(["ruling", "record", "r-dec", str(body)], lambda w, f: any(x[:2] == ["update", "r-dec"] and "--status" in x and "--if-assignee" in x and "--assignee" not in x for x in w), actor=lead),
-                         ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", str(body), "--unratified"], update_has("r-dec", "--assignee", "--if-assignee", "lead0001"), actor=lead),
+                         ("ruling record", "any"): wrote(["ruling", "record", "r-dec", "--body-file", str(body)], lambda w, f: any(x[:2] == ["update", "r-dec"] and "--status" in x and "--if-assignee" in x and "--assignee" not in x for x in w), actor=lead),
+                         ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", "--body-file", str(body), "--unratified"], update_has("r-dec", "--assignee", "--if-assignee", "lead0001"), actor=lead),
                          ("ruling release", "any"): wrote(RELEASE, update_has("r-dec", "--status in_force --assignee  --if-assignee lead0001"), actor=lead)})
     add("assignee.ready", {("claim", "any"): every(refused(["claim", "r-q"], "waits on r-t", issues=W(("r-q", "r-t", "blocks")), actor=agent),
                                                    refused(["claim", "r-t"], "waits on r-cr", issues=W(("r-t", "r-cr-item", "blocks"), r_cr_item={"status": "closed",  # nixes-dl0ru F4
@@ -18136,8 +18154,8 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("assignee.work-needs-cr", {("claim", "any"): refused(["claim", "r-loose"], "change request", actor=agent)})
     add("issue_type.types", {("create", "graph"): refused(["create", "--graph", plan_file([node(kind="gate")])], "gate create", actor=None),
                              ("gate create", "any"): wrote(["gate", "create", "--blocks", "r-t", "--reason", "a person signs"], lambda w, f: any(x[:3] == ["gate", "create", "--type=human"] for x in w), actor=None)})
-    add("content.size", {("file", "any"): refused(["file", "T", "--kind", "bug", "--description-file", str(long_file)], f"{board.FIELD_LIMIT + 1} characters", actor=None),
-                         ("task", "any"): refused(["task", "T", "--description-file", str(long_file)], f"{board.FIELD_LIMIT + 1} characters", actor=None),
+    add("content.size", {("file", "any"): refused(["file", "T", "--kind", "bug", "--body-file", str(long_file)], f"{board.FIELD_LIMIT + 1} characters", actor=None),
+                         ("task", "any"): refused(["task", "T", "--body-file", str(long_file)], f"{board.FIELD_LIMIT + 1} characters", actor=None),
                          ("create", "graph"): refused(["create", "--graph", plan_file([node(no_commit=True, description=long_text)])], f"{board.FIELD_LIMIT + 1} characters", actor=None),
                          ("return", "any"): refused(["return", "r-ir", long_text], "characters", issues=W(r_ir={"assignee": agent}), actor=agent),  # a finding is held to the field limit
                          ("field apply", "any"): None})
@@ -18255,11 +18273,11 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("comments.owner", {("comment", "any"): wrote(["comment", "r-t", "-m", "tests green"], lambda w, f: ["comments", "add", "r-t", "tests green"] in w, actor=None)})
     # The verbs' own preconditions (nixes-h1igl sweep) and the cells it split from status.row.
     add("status.release-holds", {
-        ("ruling record", "unratified"): every(refused(["ruling", "record", "r-dec", str(body), "--unratified"], "waits on r-t", issues=W(("r-dec", "r-t", "blocks")), actor=lead),
-                                               refused(["ruling", "record", "r-dec", str(body), "--unratified"], "replaces it", issues=revises(("r-q", "r-dec")), actor=lead)),
+        ("ruling record", "unratified"): every(refused(["ruling", "record", "r-dec", "--body-file", str(body), "--unratified"], "waits on r-t", issues=W(("r-dec", "r-t", "blocks")), actor=lead),
+                                               refused(["ruling", "record", "r-dec", "--body-file", str(body), "--unratified"], "replaces it", issues=revises(("r-q", "r-dec")), actor=lead)),
         ("ruling release", "any"): every(refused(["ruling", "release", "r-dec"], "waits on r-q", issues=W(("r-dec", "r-q", "blocks")), actor=lead),
                                          refused(["ruling", "release", "r-dec"], "replaces it", issues=revises(("r-q", "r-dec")), actor=lead))})
-    RECORD = ["ruling", "record", "r-dec", str(body)]  # nixes-ymay1: the record's premises and the questions it answers, in the one call
+    RECORD = ["ruling", "record", "r-dec", "--body-file", str(body)]  # nixes-ymay1: the record's premises and the questions it answers, in the one call
     add("status.release", {("ruling release", "any"): every(refused(RELEASE, "hand it off", issues=answering(("r-dec", "r-qheld")), actor=lead),
                                                             # rule 5: a question closed otherwise (a drop) answers nothing
                                                             refused(RELEASE, "something other than this release", issues=answering(("r-dec", "r-q2x")), actor=lead)),
@@ -18276,7 +18294,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("status.release-closes", {("ruling release", "any"): refused(RELEASE, "neither releases", issues=answering(("r-dec", "r-q"), edges=(("r-q", "r-t", "blocks"),)), actor=lead)})
     add("status.release-holds", {("ruling record", "waits-on"): refused([*RECORD, "--unratified", "--waits-on", "r-q"], "r-q", actor=lead)})
     # Rule 1: one live replacer per record; through Go's inputs a set conflict, refused before any write.
-    add("replaces.one-replacer", {("ruling record", "replaces"): refused(["ruling", "record", "r-dec", str(body), "--replaces", "r-rule"], "already replaced by r-q", issues=revises(("r-q", "r-rule")), actor=lead),
+    add("replaces.one-replacer", {("ruling record", "replaces"): refused(["ruling", "record", "r-dec", "--body-file", str(body), "--replaces", "r-rule"], "already replaced by r-q", issues=revises(("r-q", "r-rule")), actor=lead),
                                   ("ruling revise", "any"): refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"], "already replaced by r-q",
                                                                    issues=revises(("r-q", "r-rule")), actor=lead),
                                   ("ruling release", "any"): refused([*RELEASE, "--inputs", inputs({"r-dec": {"replaces": ["r-rule"]}})], "replaced by", issues=revises(("r-q", "r-rule")), actor=lead),
@@ -18309,9 +18327,9 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("replaces.revisable", {("ruling revise", "any"): refused(["ruling", "revise", "r-q", "--title", "t", "--body-file", str(body), "--holds", "none"], "not yet a ruling", actor=lead),
                                ("ruling release", "any"): refused(RELEASE, "closed dropped", issues=revises(("r-dec", "r-q2x")), actor=lead),
                                ("ruling supersede", "any"): refused(["ruling", "supersede", "r-q", "--with", "r-rule2"], "not decided or released", issues=W(**held_new), actor=solo),
-                             ("ruling record", "replaces"): every(refused(["ruling", "record", "r-dec", str(body), "--replaces", "r-q"], "not decided or released", actor=lead),
+                             ("ruling record", "replaces"): every(refused(["ruling", "record", "r-dec", "--body-file", str(body), "--replaces", "r-q"], "not decided or released", actor=lead),
                                                                   # a dropped decision is no ruling, though its text has every section
-                                                                  refused(["ruling", "record", "r-dec", str(body), "--replaces", "r-q2x"], "closed dropped, not a planned ruling",
+                                                                  refused(["ruling", "record", "r-dec", "--body-file", str(body), "--replaces", "r-q2x"], "closed dropped, not a planned ruling",
                                                                           issues=W(r_q2x={"description": body.read_text(encoding="utf-8")}), actor=lead))})
     add("status.items-closed", {("handover", "any"): refused(["handover", "r-held", "evidence"], "items still open", actor=solo),
                                 ("cr reject", "any"): refused(["cr", "reject", "r-cr", "the approach fails here"], "items still open", actor=None),
@@ -18349,12 +18367,12 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         def stops(*args, **kwargs):
             raise board.fault("bd failed")
         code, _, err, fake = run(["choose", "r-cr", "T", "--body-file", str(body)], None, lead, patches=((board, "record", stops),))
-        new = next((n for n in re.findall(r"\bagents board ruling record (\S+) <file> --unratified", err)), None)
+        new = next((n for n in re.findall(r"\bagents board ruling record (\S+) --body-file <file> --unratified", err)), None)
         if code == 0 or not fake.graphs or not new or f"{new} is created" not in err:
             raise ValueError(f"a failing record step after the create must print the id and the command that finishes it: {code} {err.strip()[-400:]!r}")
 
     add("meta.choice", {("ratify", "yes"): wrote(["ratify", "r-choice", "yes"], update_has("r-choice", "choice=ratified"), actor=solo),
-                        ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", str(body), "--unratified"], update_has("r-dec", "choice=unratified"), actor=lead),
+                        ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", "--body-file", str(body), "--unratified"], update_has("r-dec", "choice=unratified"), actor=lead),
                         ("ruling record", "any"): plain_record_clears_choice,
                         ("choose", "any"): lambda case_cell=None: choose_creates_held_linked(),
                         ("reopen", "any"): refused(["reopen", "r-rej2"], "record a new choice", actor=lead, issues=[*world(), record(
@@ -18378,7 +18396,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                   "cr land": ["cr", "land", "r-cr", "--tip", "abc", "--base", "def"], "cr reject": ["cr", "reject", "r-cr", "x"],
                   "cr prune": ["cr", "prune", "r-cr"],
                   "gate create": ["gate", "create", "--blocks", "r-t", "--reason", "x"], "gate resolve": ["gate", "resolve", "r-gate", "--reason", "x"],
-                  "ruling record": ["ruling", "record", "r-dec", str(body)], "ruling revise": ["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"],
+                  "ruling record": ["ruling", "record", "r-dec", "--body-file", str(body)], "ruling revise": ["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "none"],
                   "ratify": ["ratify", "r-choice", "yes"], "ruling release": ["ruling", "release", "r-dec"], "ruling supersede": ["ruling", "supersede", "r-rule", "--with", "r-rule2"]}
     # Rule cases still static (review-deep-pzbhv F8: outside the fix pass nixes-7mj0n); any other rule cell's case must run the verb.
     static_left = {("bd", "any", "raw.door"), ("close", "conflict", "blocks.no-dropped-close"), ("cr request-review", "any", "comments.size"),
@@ -18623,7 +18641,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                     "r-bare", "decision", status="in_force", metadata={"choice": "unratified"}, description="## Question\nq\n## Reversal\n")]),
                 "ratify refuses a worker on an id already rejected, and writes nothing": refused(["ratify", "r-rej", "no"], "lead or solo", cell="status.row", actor=agent, issues=[*world(), record(
                     "r-rej", "decision", status="closed", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)]),
-                "a bare Reversal is refused at record time": refused(["ruling", "record", "r-dec", str(bare_body), "--unratified"], "Reversal has no steps", cell=None, actor=lead),
+                "a bare Reversal is refused at record time": refused(["ruling", "record", "r-dec", "--body-file", str(bare_body), "--unratified"], "Reversal has no steps", cell=None, actor=lead),
                 "ratify yes writes every choice of the list": wrote(["ratify", "r-choice", "r-choice2", "yes"], lambda w, f: all(update_has(one, "choice=ratified")(w, f) for one in ("r-choice", "r-choice2")), actor=solo),
                 "ratify no files one change request per choice of the list and closes each rejected": lambda case_cell=None: ratify_no_list(),
                 "ratify no on a closed planned choice sets outcome rejected and files its reversal; a rerun changes nothing": lambda case_cell=None: ratify_no_planned(),
@@ -18644,7 +18662,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                     issues=[*answering(("r-dec", "r-q2"), edges=(("r-t", "r-q2", "blocks"),)), record("r-q2", "decision", waits=["r-q"])]),
                 # P3: the premise and the carried wait are one edge check (R waits on P, which waits on the question R answers: a cycle)
                 "P3 record refuses a premise that waits on the question it answers": refused(
-                    ["ruling", "record", "r-dec", str(body), "--unratified", "--waits-on", "r-rule", "--answers", "r-q"], "cycle", cell="blocks.cycle", actor=lead, issues=W(("r-rule", "r-q", "blocks"))),
+                    ["ruling", "record", "r-dec", "--body-file", str(body), "--unratified", "--waits-on", "r-rule", "--answers", "r-q"], "cycle", cell="blocks.cycle", actor=lead, issues=W(("r-rule", "r-q", "blocks"))),
                 # P5: a reopen meets every wait class (a deferred target), as check reports them
                 "P5 reopen refuses a record that waits on a deferred one": refused(["reopen", "r-tdone"], "deferred", cell="blocks.reopen", actor=None, issues=W(("r-tdone", "r-tdef", "blocks"))),
                 # P7: a ruling released with the premise it waits on, named after it

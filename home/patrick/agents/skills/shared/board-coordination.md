@@ -62,7 +62,7 @@ milestones, recorded rulings and deferrals. The board model is
 
 ### Rulings
 
-- At decision time, write the record with `agents board ruling record <id> <file>`:
+- At decision time, write the record with `agents board ruling record <id> --body-file <file|->`:
   it replaces the packet and sets status `decided`; an autopilot ruling or a
   two-way choice (a choice record: the option taken, the one not taken, why,
   how to reverse it) uses `--unratified`, which brings it into force at once

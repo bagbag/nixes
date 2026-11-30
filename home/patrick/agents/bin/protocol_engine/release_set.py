@@ -304,9 +304,9 @@ def apply_changes(ctx: Context, raw, where: str, every: bool, scope: list[str] |
                 copy.write_text(text, encoding='utf-8')
                 ctx.round.setdefault('staged', {})[rid] = str(copy)
                 continue
-            result = ctx.board.run('ruling', 'record', rid, value['file'].strip())
+            result = ctx.board.run('ruling', 'record', rid, '--body-file', value['file'].strip())
             if result.returncode != 0:
-                fail(f"{where}.{rid}: `agents board ruling record {rid} {value['file']}` exited {result.returncode}: "
+                fail(f"{where}.{rid}: `agents board ruling record {rid} --body-file {value['file']}` exited {result.returncode}: "
                      + (result.stderr.strip() or result.stdout.strip()) + '; fix the file and report again')
             (ctx.round.get('staged') or {}).pop(rid, None)  # the text written now holds the staged correction (it was read through it)
     for rid, value in contained:

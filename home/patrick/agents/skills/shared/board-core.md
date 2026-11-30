@@ -140,7 +140,7 @@ On a shared board (`.beads/board-shared.json` exists):
 - Before creating an item or question, search with
   `agents board related --like <draft>` (or `agents board related <terms>`); extend an open
   item on the same decision, files or migration instead.
-- Create items with one `agents board create --graph <plan.json>` per wave (one item: `agents board file "<title>" --kind <kind>` in its own new CR, `agents board add <cr> "<title>" --kind <kind>` in an existing one, `agents board task "<title>"` standalone no-commit work, `agents board ask "<title>" --holds <ids>|none` a question; each takes `--description-file …`). Let Beads
+- Create items with one `agents board create --graph <plan.json>` per wave (one item: `agents board file "<title>" --kind <kind>` in its own new CR, `agents board add <cr> "<title>" --kind <kind>` in an existing one, `agents board task "<title>"` standalone no-commit work, `agents board ask "<title>" --holds <ids>|none` a question; each takes `--body-file <file|->` for its text). Let Beads
   generate every id; confirm creation before creating dependents. A found
   record carries `--found-in <id>` (bd's discovered-from link; none when the id is its parent).
 - When an open item becomes redundant, move its leftover work into the owning
