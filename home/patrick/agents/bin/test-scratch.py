@@ -1654,13 +1654,16 @@ elif args[0] == 'show':
     print(json.dumps({{i: full(items[i]) for i in args[2:]}}))
 elif raw and args[3] == 'update':
     item, flags = items[args[4]], args[5:]
-    if flags[:1] == ['--unset-metadata']:
-        if state.get('fail_clear'):
+    if flags[-1:] == ['--json'] and len(flags) % 2 == 1 and all(flag in ('--status', '--assignee', '--unset-metadata') for flag in flags[:-1:2]):
+        pairs = list(zip(flags[:-1:2], flags[1:-1:2]))
+        if ('--unset-metadata', 'checkpoint') in pairs and state.get('fail_clear'):
             state['fail_clear'] -= 1
             fail('update refused')
-        item['metadata'].pop(flags[1], None)
-    elif flags[:1] == ['--status']:
-        item['status'], item['assignee'] = flags[1], None
+        for flag, value in pairs:
+            if flag == '--unset-metadata':
+                item['metadata'].pop(value, None)
+            else:
+                item[flag[2:]] = value or None
     else:
         fail('unexpected raw update ' + repr(flags))
 elif raw and args[3] == 'comments':
@@ -1756,10 +1759,14 @@ def checkpoint_board(e: Env, folder: str = 'proj') -> Convert:
     c.item('d-scratch', 'design', 'open', 'cp-scratch', design=f'Body: {scratch}')
     c.item('cp-noprov', 'change-request', 'passed', metadata={'checkpoint': 'user'})
     c.item('d-noprov', 'design', 'open', 'cp-noprov', design=body)
-    c.item('cp-held', 'change-request', 'open', assignee='someone', metadata={'checkpoint': 'agent'})
+    c.item('cp-held', 'change-request', 'open', assignee='someone', metadata={'checkpoint': 'agent'})  # no hold key: none is unset
+    c.item('cp-heldrev', 'change-request', 'in_review', assignee='someone', metadata={'checkpoint': 'agent', 'review_tip': 'abc', 'hold': 'work'})
+    c.item('d-heldrev', 'design', 'open', 'cp-heldrev', design=body)
     c.item('d-held', 'design', 'open', 'cp-held', design=body)
     c.item('cp-review', 'change-request', 'in_review', metadata={'checkpoint': 'agent', 'review_tip': 'abc'})
     c.item('d-review', 'design', 'open', 'cp-review', design=body)
+    c.item('cp-deferred', 'change-request', 'deferred', metadata={'checkpoint': 'agent'})
+    c.item('d-deferred', 'design', 'open', 'cp-deferred', design=body)
     c.item('passed', 'change-request', 'open')  # a change request with a design item and no checkpoint metadata is no checkpoint
     c.item('d-passed', 'design', 'closed', 'passed', design=body, close_reason='passed: accepted design checkpoint')
     c.item('impl', 'task', 'open', 'passed')
@@ -1774,7 +1781,7 @@ def checkpoint_board(e: Env, folder: str = 'proj') -> Convert:
     c.item('x-src', 'task', 'open', 'other')
     c.wait('x-src', 'd-passed')
     c.wait('impl', 'x-src')
-    for cr in ('cp-user', 'cp-agent', 'cp-ret', 'cp-scratch', 'cp-noprov', 'cp-held', 'cp-review', 'passed'):
+    for cr in ('cp-user', 'cp-agent', 'cp-ret', 'cp-scratch', 'cp-noprov', 'cp-held', 'cp-heldrev', 'cp-review', 'cp-deferred', 'passed'):
         c.branch(cr)
     return c
 
@@ -1787,18 +1794,21 @@ def convert_checkpoints_inventories_without_writing(e: Env):
     text = out.stdout
     check('live checkpoint with outstanding design: back to open' in text.split('cp-user')[1].split('cp-')[0], f'a user checkpoint at Accept goes back to open:\n{text}')
     for cr, kind in (('cp-agent', 'clear the marker'), ('cp-ret', 'clear the marker'), ('cp-scratch', 'clear the marker'),
-                     ('cp-noprov', 'hold'), ('cp-held', 'hold'), ('cp-review', 'hold')):
+                     ('cp-noprov', 'hold'), ('cp-held', 'clear the marker'), ('cp-review', 'back to open'), ('cp-deferred', 'clear the marker')):
         section = text.split(f'\n{cr}  ')[1].split('\n  transition: ')[1].splitlines()[0]
         check(kind in section, f'{cr} maps to {kind}: {section}')
     check('\npassed  ' not in text and not text.startswith('passed  '), f'a change request without checkpoint metadata is no checkpoint:\n{text}')
-    check('missing provenance' in text and 'held by someone' in text and 'in review' in text, f'hold reasons are listed:\n{text}')
+    check('missing provenance' in text, f'hold reasons are listed:\n{text}')
+    check("ends: someone's hold" in text.split('\ncp-held  ')[1].split('\ncp-')[0], f'a hold from before the switch is ended by apply, not a hold reason:\n{text}')
     check('w-design waits on d-user (unsatisfied delivery wait' in text and 'w-cr waits on cp-user (the change request' in text
-          and 'x-src waits on d-passed, a closed design in unlanded passed: met under the old runtime' in text and 'w-held waits on d-agent' in text and 'held by someone: quiesce' in text,
+          and 'x-src waits on d-passed, a closed design in unlanded passed: met under the old runtime' in text and 'w-held waits on d-agent' in text and 'held by someone: once its holder releases' in text,
           f'edge directions and kinds are listed:\n{text}')
     check('body held in scratch' in text and 'sha256' in text, f'manual steps are listed, not done:\n{text}')
     check(c.writes() == 0, 'inventory writes nothing')
     mapping = json.loads(Path(c.mapping).read_text())
-    check(sorted(r['cr'] for r in mapping['records'] if r['kind'] == 'hold') == ['cp-held', 'cp-noprov', 'cp-review'], str(mapping['records']))
+    check(sorted(r['cr'] for r in mapping['records'] if r['kind'] == 'hold') == ['cp-noprov'], str(mapping['records']))
+    check(next(r for r in mapping['records'] if r['cr'] == 'cp-held')['steps'] == ['release', 'clear']
+          and next(r for r in mapping['records'] if r['cr'] == 'cp-heldrev')['steps'] == ['release', 'return', 'clear'], str(mapping['records']))
     refused = c.run('apply', c.mapping)
     check(refused.returncode and 'approved_by' in refused.stderr, f'an unapproved mapping is refused: {refused.stderr}')
 
@@ -1860,10 +1870,15 @@ def convert_checkpoints_applies_reruns_and_refuses_divergence(e: Env):
     items = c.load()
     check(done.returncode == 0, done.stderr)
     check(sum(call[3:5] == ['update', 'cp-user'] and '--status' in call for call in c.state['calls']) == returns, 'the rerun does not return again')
-    for cr in ('cp-user', 'cp-agent', 'cp-ret', 'cp-scratch'):
+    for cr in ('cp-user', 'cp-agent', 'cp-ret', 'cp-scratch', 'cp-review', 'cp-deferred', 'cp-held'):
         check(not items[cr]['metadata'].get('checkpoint'), f'{cr} has no checkpoint marker')
-    for cr in ('cp-noprov', 'cp-held', 'cp-review'):
-        check(items[cr]['metadata'].get('checkpoint'), f'{cr} stays as it was (a hold)')
+    for cr in ('cp-held', 'cp-heldrev'):
+        check(items[cr]['status'] == 'open' and not items[cr].get('assignee') and 'hold' not in items[cr]['metadata']
+              and any("ended someone's hold" in text for text in items[cr].get('comments', [])),
+              f'{cr}: a hold from before the switch is ended (and its hold key), with a comment naming its holder, and the record is open')
+    check(items['cp-review']['status'] == 'open' and items['cp-deferred']['status'] == 'deferred',
+          'an unheld in-review checkpoint returns to open; a deferred one stays deferred')
+    check(items['cp-noprov']['metadata'].get('checkpoint'), 'cp-noprov stays as it was (a hold)')
     check({'issue_id': 'w-design', 'depends_on_id': 'cp-user', 'type': 'blocks'} in c.state['deps']
           and {'issue_id': 'w-design', 'depends_on_id': 'd-user', 'type': 'blocks'} in c.state['deps'],
           'the unsatisfied waiter also waits on the design CR and keeps its old edge')
@@ -1879,8 +1894,7 @@ def convert_checkpoints_applies_reruns_and_refuses_divergence(e: Env):
     left = c.run('verify')
     check(left.returncode == 1 and 'cp-noprov' in left.stdout and 'cp-user' not in left.stdout, f'verify names what is left:\n{left.stdout}')
     items = c.load()
-    for cr in ('cp-noprov', 'cp-held', 'cp-review'):
-        items[cr]['metadata'].pop('checkpoint')
+    items['cp-noprov']['metadata'].pop('checkpoint')
     clean = c.run('verify')
     check(clean.returncode == 0 and 'conversion complete' in clean.stdout, f'a converted board verifies: {clean.stdout}{clean.stderr}')
 

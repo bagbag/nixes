@@ -1,10 +1,10 @@
 ---
 name: board-migrate
 description: >-
-  Bring a project onto the current model: an older board's stored forms and its
-  model marker, trackers and TODO/REVIEW files onto the board, an older board to
-  change requests, live design checkpoints to ordinary design change requests,
-  in-repo `.scratch` folders out of the repository.
+  Brings a project onto the current model: an older board's stored forms and
+  its model marker, trackers and TODO/REVIEW files onto the board, an older
+  board to change requests, live design checkpoints to ordinary design change
+  requests, in-repo `.scratch` folders out of the repository.
 argument-hint: "[project or arc] [focus, e.g. scratch]"
 disable-model-invocation: true
 ---
@@ -17,15 +17,17 @@ only findings and stops.
 
 ## Start
 
-Parts: [Model](#model), **Tracker** (Target through Exit), [Upgrade](#upgrade),
-[Checkpoints](#checkpoints) and [Scratch](#scratch).
+Parts: [Model](#model), [Tracker](#tracker) (with Stop and Exit),
+[Upgrade](#upgrade), [Checkpoints](#checkpoints) and [Scratch](#scratch);
+Target and Invariants apply to every part.
 
 1. **Scan.** Read-only, a few commands:
    - trackers: `TODO.md`, `REVIEW.md`, Markdown boards, `docs/` backlogs;
    - board: `.beads/`, the model marker (`agents board bd config get
-     custom.board.model`: the current model version, else Model is open), `agents board check --limit 0`
-     classes with counts, `board holders`, stored settings (`agents board bd
-     config list`), live change requests with `checkpoint` metadata or an open
+     custom.board.model`: Model is open unless it is `MODEL` in
+     `$HOME/.agents/bin/board`), `agents board check --limit 0` classes with
+     counts, `agents board holders`, stored settings (`agents board bd config
+     list`), live change requests with `checkpoint` metadata or an open
      design ratification;
    - scratch: in-repo `.scratch` folders (count, size);
    - dirty main-tree paths.
@@ -33,9 +35,8 @@ Parts: [Model](#model), **Tracker** (Target through Exit), [Upgrade](#upgrade),
 2. **Ask.** One dialog: a question per part with open work, with its scan
    line and a recommendation (the argument's focus recommended), plus each
    finding that changes a part's scope (an unclassifiable file, a running
-   hold). Run only the picked parts, in the order Model, Tracker, Upgrade,
-   Checkpoints, Scratch; a board without the marker refuses every board write
-   verb, so Model comes first and its pick is not optional.
+   hold). Model's pick is not optional. Run the picked parts in the order
+   Model (Checkpoints inside it), Tracker, Upgrade, Scratch.
    Output: the picks, quoted.
 
 ## Target
@@ -62,13 +63,12 @@ Parts: [Model](#model), **Tracker** (Target through Exit), [Upgrade](#upgrade),
   on a closed record is the `outcome` field of a closed decision, gate or
   milestone (Model). Write a rule
   still in force that lives only in a closed record into its owner and link the
-  record; never edit it. Add missing
+  record. Add missing
   `supersedes` edges on closed rulings when a release check meets them, not
   as a sweep.
 - **Triage before migrating.** Close a live item whose outcome is moot
-  (superseded, done elsewhere, no longer wanted) with that reason instead of
-  migrating it. Candidates: a superseded linked ruling, an in-force ruling
-  whose linked work is all closed, duplicates.
+  with that reason instead of migrating it. Candidates: a superseded linked
+  ruling, an in-force ruling whose linked work is all closed, duplicates.
 - **Open findings are questions.** A finding needing a decision (possible
   supersession, conflicting rulings) becomes a question blocking the affected
   items; reports list its id.
@@ -89,159 +89,51 @@ Parts: [Model](#model), **Tracker** (Target through Exit), [Upgrade](#upgrade),
 
 ## Model
 
-Per board, first whenever the marker (`custom.board.model`, the model version) is not the current one (`MODEL` in `bin/board`): every
-board write verb refuses such a board, naming this skill; reads, `agents board
-setup`, `agents board check` and `agents board bd --raw` still work. Scripts:
+Per board whose marker is not the current model version, once the model
+change set is installed (not per intermediate landing). Until the marker is
+written, every board write verb but `agents board setup` and `agents board join` refuses: write
+through `agents board bd --raw --yes`, also where `check` or the converter
+names an `agents board` verb as the fix. Scripts:
 `$HOME/.agents/skills/board-migrate/scripts/`, run from the project checkout.
-`convert-stored-forms.py` writes only through raw bd and ends with the marker,
-which `agents board setup` writes on a board it creates and never on an existing
-one. A change request that changes stored forms raises `MODEL` and adds its
-conversions to the converter, which refuses a board whose marker is higher
-than its own. The converter keeps every conversion while any shipped bundle
-(setup tarball) predates it: another person's older board still needs it; a
-conversion goes only once no shipped bundle predates it. Run this once after a
-model change set is installed, not per intermediate landing.
 
-1. **Inspect.** The user pauses every session that writes the board. Run
-   `agents board check --limit 0` and `agents board holders`; save one
+1. **Inspect.** Ask the user to pause every session that writes the board.
+   Run `agents board check --limit 0` and `agents board holders`; save one
    `agents board bd export` as `board-baseline.jsonl` in `agents scratch dir
    --shared board-migrate`.
-   Output: deviation classes with counts, holds, the baseline path.
-2. **Setup.** `agents board setup` brings the settings and the status list to
-   the current model (decided, in_force, in_review, passed).
+   Output: the user's pause, deviation classes with counts, holds, the
+   baseline path.
+2. **Setup.** Run `agents board setup`.
    Output: the settings it changed.
-3. **Preview.** To see the whole outcome first, run `python3 -u
-   <scripts>/convert-stored-forms.py --rehearse` (a large board takes many
-   minutes): it imports this board's export into a temporary board and takes
-   the copy through steps 2 to 6 below as a person works them (setup, the
-   conversion, the checkpoint conversion, `check`, the mark). It prints a summary first (conversions per kind, deviations
-   per class, what blocks the mark, the `for the user:` lines), then each
-   step's log. This board is only read. The copy has the branches this
-   checkout has for live change requests, and a worktree for each that has one. Then
-   `python3 <scripts>/convert-stored-forms.py` is a dry run on this board: one
-   `would:` line per conversion, then the `for the user:` lines. Conversions:
-   - statuses: `in_progress` open (a held change request keeps its holder, its
-     hold is work), `needs_acceptance` passed with look before (a project that
-     looks after would otherwise land it unasked), standalone `in_review` open,
-     `released` in_force, a ruling at `needs_ratification` in_force as a choice
-     record awaiting the user's `ratify`; a stored confirmation question whose
-     ruling is a decision in force or closed planned (a closed ruling that
-     no close reason maps and a confirmation question names counts as
-     planned: it was a verdict still pending), and which is closed or
-     open and clear (unanswered, waited on by nothing, in no live record's
-     `answers`), makes the ruling an unratified choice, and an open one then
-     closes dropped, its reason naming `ratify` (a closed one stays as it is):
-     that clear shape is converted mechanically; a clear open question of a
-     ruling closed superseded or dropped closes dropped (nothing is left to
-     judge); a closed question whose ruling is not convertible is left alone,
-     and every other shape (an answered, decided, waited-on or
-     `answers`-named question, an open one with a missing or unconverted
-     ruling) is listed for your judgment and blocks the mark; a
-     closed change request with a recorded landing gets outcome `landed`;
-   - holds on items cleared (one held by the user stays held and is listed: its step is a human gate you make); legacy holders
-     cleared; a deferred item of a deferred change request is open (the
-     deferral holds it), a deferred item of a live one leaves it as the only
-     item of a deferred change request of its own, `relates-to` the old one;
-   - a work item outside any change request (not no-commit, deferred or
-     waiting on a question) becomes the only item of a change request of its
-     own, marked `plan_first` with its reason, listed for planning;
-   - retired metadata (`no_code` becomes `no_commit` on work items outside
-     any change request; a no-code task inside one is listed to settle with
-     the user: close it and file a task, or drop the mark;
-     `triaged_tip` and `triaged_base_tip` are dropped, `replan` becomes
-     `plan_first` with the same reason);
-   - types bug, design, feature, chore (kind `cleanup`) and spike become
-     `task`, with a `kind:` label except for spike;
-   - an in-review change request gets its `author` from the hand-over comment,
-     else bd's status history, else its holder;
-   - links: `waits-for` and `conditional-blocks` become waits, with a comment
-     naming the earlier link (reason not recorded), `related` `relates-to`, a milestone's wait on a change
-     request that change request's membership; `discovered-from` and `duplicates` stay
-     (bd's own), and a `found_in` field becomes a `discovered-from` link (none when the origin is the parent);
-   - `defer_until` becomes the `revisit` day and leaves bd; a deferral whose
-     reason names a condition (after, until, when, once, waits on, blocked by)
-     reopens only when it already waits (a `blocks` link) on an open record
-     and `undefer` would accept it (nothing it waits on is deferred); no wait
-     is guessed from the reason's text, and any other such deferral stays
-     deferred with its links and is listed with its candidate ids, links and
-     the conflict;
-   - a partial supersede (its new record carries `board.revises_rule`, or the
-     old one the comment naming the rule) becomes `relates-to`, its comment
-     kept, and `board.revises_rule` goes; a pending partial revision is listed
-     to restate as a whole ruling before the mark; a supersedes link with no
-     partial mark on a planned ruling stays a whole replacement and is listed
-     with its relink command;
-   - a pending revision (a `tracks` link from the new decision to the record it
-     replaces) becomes the new decision's `replaces` metadata, merged before the
-     link goes; a `tracks` link between other than two decisions is listed;
-   - a decided record's questions that an older engine's session state
-     settles (`settles`) and that are still open join its `answers`;
-   - closed decisions get `planned` (a close reason starting "planned"; a
-     supersedes link on it stays), `superseded` (a supersedes link, or a close
-     reason starting "superseded" or "Answered by released") or `dropped`
-     (starting "dropped"), or `planned` when a stored confirmation question
-     names it; any other closed decision keeps no outcome (history is not
-     rewritten, model.md:10) and is counted in the summary ("old decision(s)
-     kept without outcome"), not listed or guessed; closed gates
-     `resolved`, closed milestones `accepted`; an open record carries no outcome;
-   - an in-force ruling's waits on work (designs, spikes) become `relates-to`
-     links, and the rulings are listed for planning, which makes the work wait
-     on the design;
-   - an open epic's children get its topic label, then the epic closes;
-   - an open design or landing ratification of a landed change request
-     closes dropped, its reason naming `agents board landed` (the landed
-     review holds the user's look at it), and the converter sets the
-     migrating person's `custom.board.looked.<person>` marker to just before
-     the oldest such landing unless it is already earlier; one of a change
-     request not landed is listed, not converted;
-   - an open gate that is not a human gate, and an item assigned to the user,
-     become a human gate of the same title that the old record is superseded by;
-     waiters move to it; on a shared board it is `for:` the board's person.
-   The converter writes no interim form and marks no record it made: grouped
-   writes go out as one multi-id `bd update` and one `bd batch` per phase, and
-   a rerun finds a filed change request through its item's parent.
-   Output: the conversion count; the listed forms.
-4. **Convert.** `convert-stored-forms.py --apply`, then rerun it until it
-   reports `0 conversion(s)`. An interruption needs no cleanup. On a board with
-   live design checkpoints run [Checkpoints](#checkpoints) now.
+3. **Preview.** Run `python3 -u <scripts>/convert-stored-forms.py --rehearse`
+   (many minutes on a large board). Then run
+   `python3 <scripts>/convert-stored-forms.py`, the dry run on this board.
+   Leave the decisions it counts as `kept without outcome` as they are.
+   Output: the rehearsal summary and the dry run's conversion count, shown to
+   the user.
+4. **Convert.** Run `convert-stored-forms.py --apply`, and rerun it until it
+   reports `0 conversion(s) applied`. A `not converted` line names why a
+   write failed: fix that cause, then rerun. On a board with live design
+   checkpoints, run [Checkpoints](#checkpoints) now.
    Output: the apply log.
-5. **Settle.** Resolve each `for the user:` line and each deviation `agents
-   board check --limit 0` reports before the mark. The board's write verbs
-   refuse until the marker, so write through `agents board bd --raw --yes`.
-   Ask the user where the choice is theirs:
-   - a ruling taken without your judgment is a choice record awaiting the
-     user's verdict (`agents board ratify <id> yes|no`): leave it for the user;
+5. **Settle.** Run `convert-stored-forms.py --mark` until it prints the
+   marker. While forms remain it refuses and lists each: settle each as its
+   line says, with the user where the choice is theirs, then rerun `--apply`
+   and `--mark`. Forms whose line leaves the fix to this skill:
    - an open design or landing ratification of a change request that is not
-     landed: for a landing, close it as accepted or dropped with the user's
-     word; for a design, make an ordinary question (`-t decision`, sections
-     Question and Decision) for the user, or close it as dropped (those of
-     landed change requests the converter moved to `agents board landed`);
-   - a deferred blocker (a record waiting on a deferred one): undefer the
-     blocker, or drop the wait;
-   - a wait that would close a cycle: drop one edge;
-   - a change request in review without an author: another session reviews
-     it, or the user passes it;
-   - a timer or CI gate, a milestone waiting on something that is no change
-     request, a work item outside a change request under a live parent, a
-     `defer_until` that is no date, an item of a change request held by the
-     user (make its human gate with `gate create --type=human --blocks <change
-     request>` through `agents board bd --raw --yes`, then clear the hold), a
-     pending partial revision (restate the whole ruling in its record, then drop
-     `board.revises_rule`): resolve or drop it;
-   - a checkpoint hold: [Checkpoints](#checkpoints) step 3.
-   The rulings the converter lists for planning stay in force, related to
-   their designs.
-   Rerun `--apply` after the raw writes: a settled form can leave a conversion of its own (a closed gate's outcome, a cleared hold's mark).
-   Output: each form's resolution; `agents board check --limit 0` reports no
-   deviation.
-6. **Mark.** `convert-stored-forms.py --mark` writes the marker only with
-   nothing left to convert, none of the step 5 forms left (it lists each that
-   remains), and `agents board check` clean. Tell the user sessions
-   may resume. A deferral with a condition that the converter listed is a
-   valid someday record and does not block the mark: right after it, decide
-   each with the user: `agents board wait <id> --on <target> --for "<input>"`,
-   then `agents board undefer <id>`, or leave it deferred.
-   Output: `custom.board.model = <MODEL>`.
+     landed: for a landing, close it dropped, quoting the user's verdict in
+     the reason; for a design, make an ordinary question (`-t decision`, sections
+     Question and Decision) for the user, or close it as dropped;
+   - an `unknown-metadata` deviation for `checkpoint`:
+     [Checkpoints](#checkpoints) (its holds: step 3), never a manual unset.
+   `for the user:` lines `--mark` does not list need no write before the
+   mark: a choice record awaits the user's `agents board ratify` after it;
+   the rulings listed for planning stay in force, related to their designs.
+   Output: each form's resolution; `custom.board.model = <MODEL>`.
+6. **Resume.** Tell the user sessions may resume. Then decide with the user
+   each deferral with a condition the converter listed: `agents board wait
+   <id> --on <target> --for "<input>"`, then `agents board undefer <id>`, or
+   leave it deferred.
+   Output: each deferral's decision.
 
 ## Tracker
 
@@ -284,8 +176,8 @@ model change set is installed, not per intermediate landing.
 4. **Apply.** Before the first write, ask the user to pause sessions that
    write the board or the sources; re-check every source hash and diff a
    fresh `agents board bd export` against `board-baseline.jsonl` (no board: hashes
-   only), and stop on drift; report when they may resume. Run `agents board setup`, which creates or
-   updates the board, and act on the exclude lines it reports
+   only), and stop on drift; report when they may resume. Run `agents board
+   setup` and act on the exclude lines it reports
    (`$HOME/.agents/skills/shared/beads-setup.md`).
    Apply only from the change set, directly, or for large boards through
    outcome-sized tasks under Cut work in
@@ -304,7 +196,7 @@ model change set is installed, not per intermediate landing.
    instructions and docs that named the retired trackers.
    Output: moved files, final counts, milestone ids.
 
-## Stop
+### Stop
 
 - Counts don't reconcile or `agents board check` still reports deviations: stop
   before Retire and report the gap.
@@ -313,7 +205,7 @@ model change set is installed, not per intermediate landing.
 - A source can't be classified as live or history: list it in the plan as a
   question for the user.
 
-## Exit
+### Exit
 
 The target holds every live entry, history holds the rest, counts reconcile,
 replaced trackers sit in `history/`, and sessions are told to enter with
@@ -322,22 +214,21 @@ replaced trackers sit in `history/`, and sessions are told to enter with
 ## Upgrade
 
 Per project (model:
-[Change requests](../shared/change-requests.md#change-requests)); every git
+[Change requests](../shared/change-requests.md#change-requests),
+`$HOME/.agents/skills/shared/change-requests.md`); every git
 step goes in a change set and runs on the user's confirmation.
 
 1. **Inspect.** `agents board check --limit 0`, `agents board holders`, items in review, dirty
    main-tree paths. A project whose tests share one database needs
    per-checkout test databases landed first.
    Output: holds by holder, in-review items, dirty path count.
-2. **Drain.** The user stops starting pull sessions; holds and agent reviews
-   of in-review tasks finish (`agents board mine` per session) before the board
-   switches: the standalone review is retired, so one left over is not reviewed;
-   the conversion files it as a `plan_first` CR (a no-commit task stays a task) for planning to cut.
-   Stop no holder. Designs waiting for the user's
-   accept stay; step 5 wraps them. Holds left from before the board switched
-   (no drain first) cannot hand over: their edits stay in the main tree for
-   the start, their holders `agents board unclaim` them, and planning cuts them into
-   CRs with the rest.
+2. **Drain.** The user stops starting pull sessions. [Model](#model) has
+   already cleared item holds and filed each leftover standalone review as a
+   `plan_first` CR (a no-commit task stays a task). A hold left from before the
+   switch cannot hand over: its edits stay in the main tree for the start, its
+   holder runs `agents board unclaim`, and planning cuts the work into CRs
+   with the rest. Stop no holder. Designs waiting for the user's accept stay;
+   step 5 wraps them.
    Output: `no holds`, or the holders still working.
 3. **Start.** The user finishes and commits the main tree; that commit is the
    start (no baseline CR); a red project needs no green first.
@@ -356,50 +247,43 @@ step goes in a change set and runs on the user's confirmation.
    CR under its topic: the design its child, its text in the topic document
    on the CR's branch for ordinary review. `agents board check --limit 0` clean but for user-accepted
    deviations; one `agents board claim <cr>` works end to end. Defer each open
-   backlog work item; a plan pass groups the rest into CRs as they become due.
+   backlog work item.
    Tell the user pulls may start.
    Output: check result.
 
 ## Checkpoints
 
-Per board with live design checkpoints, inside [Model](#model) after its
-Convert step and before its Mark step: a live checkpoint is a deviation that
-holds the marker back (a design checkpoint becomes an ordinary design change request,
-`agents board help` lists the rows it passes through). The script runs from the project checkout:
+Inside [Model](#model), between its Convert and Settle steps, on a board with
+live design checkpoints: each becomes an ordinary design change request. Run
+the script from the project checkout, in a registered lead or solo session:
 `python3 "$HOME/.agents/skills/board-migrate/scripts/convert-design-checkpoints.py"`.
-It writes only through raw bd (a change request back to open, the wait on it,
-`relates-to`, the cleared marker); everything else it lists as a manual step.
 
 1. **Inventory.** `convert-design-checkpoints.py inventory --mapping <file>`
-   (read-only; the file goes in `agents scratch dir --shared board-migrate`):
-   one row per live checkpoint (a change request with `checkpoint`
-   metadata) and met design wait.
+   (the file goes in `agents scratch dir --shared board-migrate`).
    Output: the rows; the draft mapping path.
-2. **Approve.** Show the owner the rows, the manual steps and each `hold`; the
-   owner approves the mapping, an `agents board bd export` backup and any live
-   review exits, and has writers paused. A scratch
+2. **Approve.** Save an `agents board bd export` backup beside the mapping.
+   Show the user the rows, the `manual:` lines, each `ends:` line (a hold
+   from before the switch, which apply ends: its holder cannot unclaim before
+   the marker) and each `hold`; the user approves the mapping, the backup and any live review exits. A scratch
    reference or a missing provenance line alone approves no text: bring each
-   to the owner. The owner sets `approved_by` in the mapping and removes or
+   to the user. The user sets `approved_by` in the mapping and removes or
    edits rows.
-   Output: the owner's approval, quoted.
-3. **Resolve holds.** Per reason, in a lead or solo session: end a review or
-   hold through its workflow, record the user's edits, then rerun step 1 and re-approve
-   the changed rows. Block work behind missing bodies on a question to the
-   owner.
+   Output: the user's approval, quoted.
+3. **Resolve holds.** Per `reason:` line: the user ends an open review and
+   their edits are recorded, and a dirty worktree's edits are recorded or
+   dropped; then rerun step 1 and
+   have the user re-approve the changed rows. Block work behind missing bodies on a
+   question to the user.
    Output: each hold resolved, or its question.
 4. **Convert.** `convert-design-checkpoints.py apply <mapping>` (dry run), then
    with `--apply`. After an interruption, rerun it; on a divergence, return
    the record to step 1.
    Output: the apply log.
-5. **Manual steps.** Do each listed step through its owner: place the design
-   text in the topic document on the branch (compare it with the reviewed
-   range), move
-   implementation items into a dependent CR, add waits for held waiters.
-   Output: each step done, or the owner it waits on.
-6. **Verify.** `convert-design-checkpoints.py verify` exits 0 only with no
-   live checkpoint metadata or met design wait left;
-   then the owner resumes writers. Keep the backup until the owner's
-   transition smoke passes.
+5. **Manual steps.** Do each `manual:` line of the inventory, and each
+   `edge:` line naming a held waiter.
+   Output: each step done, or who it waits on.
+6. **Verify.** Run `convert-design-checkpoints.py verify` until it reports
+   the conversion complete. Keep the backup until the marker is written.
    Output: the verify result.
 
 ## Scratch
@@ -428,7 +312,7 @@ log in `agents scratch dir`.
 
 ## Tool facts (bd 1.3.1)
 
-- Comments are permanent (no edit or delete). Read them as JSON with
+- Comments are permanent. Read them as JSON with
   `agents board show <id> --json --field comments`.
 - Merge duplicates after import as [Work items](../shared/board-core.md#work-items) says for redundant items.
 - `agents board bd --raw --yes import --dry-run <file>` first; it must report every issue as new,

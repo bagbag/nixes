@@ -471,14 +471,14 @@ export const canUpdateCr = (cr: ConsoleCr, isDeciding: boolean, pulls: readonly 
 /** Your review edits a press carries: the worktree and the tip the review was opened at, which they are against. */
 export type ReviewEditsRef = { tree: string; tip: string }
 
-/** The line the session runs to read the edits; Accept adds `--commit -m "<msg>" <gate>` (decide.md step 4). */
+/** The line the session runs to read the edits; Accept adds `--commit -m "<msg>" <gate>` (accept.md step 4). */
 export const editsLine = (cr: ConsoleCr, edits: ReviewEditsRef): string => `agents board cr edits ${cr.id} --tip ${edits.tip}`
 
-/** The Accept request for the lead (decide.md Accept), naming the tip it was looked at in so a moved branch is refused, and the edits you made in the review. */
+/** The Accept request for the lead (accept.md), naming the tip it was looked at in so a moved branch is refused, and the edits you made in the review. */
 export function acceptText(cr: ConsoleCr, tip: string | null, baseTip: string | null, edits: ReviewEditsRef | null = null): string {
   const land = `agents board cr land ${cr.id} --tip ${short(tip ?? '')} --base ${short(baseTip ?? '')}`
   if (edits === null) return `Accept ${cr.id} (${cr.title}): land the exact tip/base pair shown on this row with \`${land}\`.`
-  return `Accept ${cr.id} (${cr.title}) at ${short(edits.tip)}: I edited it in the review folder ${edits.tree}: read my edits with \`${editsLine(cr, edits)}\`, check and commit them (\`--commit -m "<msg>"\` with a gate) as decide.md says, then use the current row's tip/base pair to land it.`
+  return `Accept ${cr.id} (${cr.title}) at ${short(edits.tip)}: I edited it in the review folder ${edits.tree}: read my edits with \`${editsLine(cr, edits)}\`, check and commit them (\`--commit -m "<msg>"\` with a gate) as accept.md says, then use the current row's tip/base pair to land it.`
 }
 export const returnText = (cr: ConsoleCr, edits: ReviewEditsRef | null = null): string =>
   edits === null ? `Return ${cr.id} (${cr.title}): ` : `Return ${cr.id} (${cr.title}) with my edits from the review folder ${edits.tree}, which you commit without a check (\`${editsLine(cr, edits)} --commit -m "<msg>" --no-gate "returned"\`): `

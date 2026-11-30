@@ -2,14 +2,41 @@
 """Convert the board's stored old forms to the current model, then write the model marker.
 
     convert-stored-forms.py            dry run: every change, and every form left for the user
-    convert-stored-forms.py --apply    write the changes; it ends by planning again and exits 0 only when nothing is left to convert
-    convert-stored-forms.py --mark     with nothing left to convert and `agents board check` clean: write the model marker
+    convert-stored-forms.py --apply    write the changes, then dry-run again; exits 0 only when nothing is left to convert
+    convert-stored-forms.py --mark     with nothing left to convert, no listed form blocking and `agents board check` clean: write the model marker
     convert-stored-forms.py --rehearse run the whole conversion on a copy of this board's export in a temporary board; this board is only read
 
-Every write is a raw bd write, because the board's own write verbs refuse a board without the marker. A rerun finds
-what is left, so an interruption needs no cleanup. The converter writes only what the model maps one to one: a case that
-needs a choice is listed ("for the user:") and left for the agent to settle under the skill before --mark.
-Identical writes of a phase go out as one multi-id `bd update` and one `bd batch`, and a phase reads the board again only after one that wrote.
+Every write is a raw bd write, because the board's own write verbs refuse a board without the marker. A rerun finds what is left, so an
+interruption needs no cleanup. The converter writes only what the model maps one to one: a case that needs a choice is listed ("for the
+user:") and left for the agent to settle under the skill before --mark. It writes no interim form and marks no record it made; a rerun finds a
+filed change request through its item's parent. Identical writes of a phase go out as one multi-id `bd update` and one `bd batch`, and a phase
+reads the board again only after one that wrote.
+
+A change request that changes stored forms raises `MODEL` and adds its conversions here. A conversion stays while any shipped bundle (setup
+tarball) predates it, because another person's older board still needs it.
+
+What it converts, by phase (`PHASES` holds the order; a phase's docstring, where it has one, the details). A dry run prints one `would:` line per conversion;
+a form it cannot map is a `for the user:` line, and a `Blocks` one holds back --mark.
+- `statuses`: `in_progress` open (the holder stays), `needs_acceptance` passed with look before (so a project that looks after does not land
+  it unasked), standalone `in_review` open, `released` in_force, a ruling at `needs_ratification` an unratified choice in force; a deferred
+  item of a live change request leaves it as the only item of a deferred one of its own (of a deferred one, it opens).
+- `confirmations`: a stored confirmation question makes its ruling an unratified choice where the shape is clear.
+- `holds`: holds on items and legacy holders cleared; a hold by the user stays and is listed.
+- `files`: a work item outside any change request becomes the only item of a `plan_first` one of its own.
+- `retired_metadata`: `no_code`, `triaged_tip`, `triaged_base_tip`, `replan`.
+- `kinds`: types bug, design, feature, chore (kind `cleanup`) and spike become `task`, with a `kind:` label except for spike.
+- `authors`: an in-review change request's `author` from the hand-over comment, else bd's status history, else its holder.
+- `links`: `waits-for` and `conditional-blocks` become waits with a comment naming the earlier link, `related` becomes `relates-to`, a
+  milestone's wait on a change request becomes its membership, a `found_in` field a `discovered-from` link.
+- `dates`, `deferrals`: `defer_until` becomes the `revisit` day; a deferral on a condition reopens only when it already waits on an open record.
+- `partial_supersedes`, `revision_rules`, `revisions`: a partial supersede becomes `relates-to`; a `tracks` revision becomes `replaces`.
+- `legacy_settles`: a decided record's open questions that an older engine's session state settles join its `answers`.
+- `outcomes`: a closed change request with a landing gets `landed`, a closed decision what its record says (`decision_outcome`), a closed
+  gate `resolved`, a closed milestone `accepted`; any other old decision keeps none and is counted ("old decision(s) kept without outcome").
+- `rulings`: an in-force ruling's waits on work become `relates-to`.
+- `epics`: an open epic's children get its topic label, then the epic closes.
+- `ratifications`: an open design or landing ratification of a landed change request closes into `agents board landed`.
+- `human_gates`: an open gate that is not a human gate, and an item assigned to the user, become a human gate.
 """
 from __future__ import annotations
 
@@ -719,11 +746,11 @@ def outcomes(b: Board, left: list[str]) -> list[Step]:
                 outcome = 'landed'  # a landing the board recorded (its range): one to one, a change request closed by landing
             if kind == 'decision':
                 outcome = decision_outcome(issue, confirmed)
-                kept += outcome is None  # history is not rewritten (model.md:10): an old ruling whose reason maps to none keeps none
+                kept += outcome is None  # history is not rewritten (model.md Principles): an old ruling whose reason maps to none keeps none
             if outcome:
                 steps.append((f'{item_id}: closed {kind}, outcome {outcome}', update(item_id, '--set-metadata', f'outcome={outcome}')))
     if kept:
-        left.append(f'{kept} old decision(s) kept without outcome (model.md:10)')
+        left.append(f'{kept} old decision(s) kept without outcome (model.md Principles)')
     return steps
 
 

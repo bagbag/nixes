@@ -12,22 +12,23 @@ headless mode. Setup requires `claude`, Nix-provided `tsc`, and `timeout` on
 setup before the console check when working outside the board runner. It registers
 the `protocol` tool (`mcp__console__protocol`, stamping session and origin; it
 refuses the model the verbs the console relays,
-`pending` since the console runs the next pass (r8-q28), and `scope` since the console appends its line to a starting pass's text (r9-q36)), runs the
+`pending` since the console runs the next pass, and `scope` since the console appends its line to a starting pass's text), runs the
 engine's pending pass and the issued batch's question text (`/console-questions`) at each turn's end, gates and captures round dialogs,
 runs a built-in command sent during a turn (`/compact`, which Claude Code delivers to the model as text) when the turn ends,
 relays the person's chat messages, presses and a typed or pressed
 `/release-round` (the release's go), and keeps the round through
-compaction. Its round features act for lead, solo and autopilot. A `protocol` call reads as two rows in the chat: its arguments and
-the engine's headline. Every call may run up to ten minutes (`$.process.run`'s maximum); one that fails or is cut answers the model
+compaction. Its round features act for lead, solo and autopilot. A `protocol` call reads in the chat as its arguments and
+the engine's headline, or on a failed call its reason (`refused: <engine message>` on exit 1, `usage error: <argparse message>`
+on exit 2); the model receives the whole result, opening `protocol exited N.` on a failure. Every call may run up to ten minutes (`$.process.run`'s maximum); one that fails or is cut answers the model
 with the error and that it may have run in part (read `protocol show` before running it again; a Record step runs again safely).
 A press only claims its run: its engine, board, git and VS Code work runs after the press returns (the host cuts a
 press hook off after 10 s; a call can wait that long on an embedded board or the session lock a Record step holds).
-A change-request press acts on the request in the row you clicked, with no lookup of its own (land and your session re-check every consequence, and say when it no longer waits; r1-q5, r9-q29).
+A change-request press acts on the request in the row you clicked, with no lookup of its own (land and your session re-check every consequence, and say when it no longer waits).
 The one check command: `claude/mods/console/tests/check.sh` (plugin tests, `tsc --noEmit` from `PATH`, `claude plugin validate`; the tests folder is stripped from the installed mod).
 Esc at a turn end stops the pass loop; a successful compaction right after reruns the stopped pass once (not a skipped or precompute
-one; a pass given up as stuck is never rerun). `/console-continue` (r7-q24) runs the turn-end decision on demand: it queues the pending pass (a stopped, asked-for or noted
+one; a pass given up as stuck is never rerun). `/console-continue` runs the turn-end decision on demand: it queues the pending pass (a stopped, asked-for or noted
 run of it included) unless a run of it is queued already (a run the host refused counts as none), reopens the issued batch past the
-repeat guard, else wakes the model at the open step with `protocol status --line`; during a turn it runs at the turn's end (Esc drops it); logged as `nudged`. Only a console-started pass counts as the round's pass; invoking a Skill alone does not. A pass skill that starts (console-run or typed command; not a stale queued run, nor a subagent's) gets the engine's scope and first-time report instructions appended to its expanded text; an engine failure leaves the text as it is (r9-q36). The Console pane (`/console` shows it as text;
+repeat guard, else wakes the model at the open step with `protocol status --line`; during a turn it runs at the turn's end (Esc drops it); logged as `nudged`. Only a console-started pass counts as the round's pass; invoking a Skill alone does not. A pass skill that starts (console-run or typed command; not a stale queued run, nor a subagent's) gets the engine's scope and first-time report instructions appended to its expanded text; an engine failure leaves the text as it is. The Console pane (`/console` shows it as text;
 `/console-item <id>` prints an item's summary in the chat; `/console-questions` prints the issued batch's text) shows Board
 (counts, the ready items for you under `for you` (id, type, title; 3 show, the rest fold behind `+N more`), sessions with runtime and pull initials, `auto` for autopilot,
 this session's items under `this session holds`, stale holds, live workers; the counts split by who acts, `you` (for you: human gates and due deferrals, to accept, decided, questions, deferred: you undefer) then `agents` (to plan, to implement, to review: what a claim gives each pull, refresh work under review), zeros dim; in a project without a board, a dim `no board` beside the title and nothing else, while a failing board keeps its error), Change requests
@@ -61,8 +62,8 @@ lines with a `+N more` toggle for the whole round. Every press shows at once: a
 pressed command (Actions, Decide, Start, the pass and question buttons) reads `· starting…` after its label until
 its skill expands (`· queued` while a turn runs, which the host waits out); a change-request
 press draws its button inverse and its hover hint reads `<verb> · <step>…` (reading the board,
-opening it, opening VS Code) while it works, so no row gains a line (r7-q26), a press meanwhile toasts that one is at work (single flight; a press older than 3 minutes gives way), and a successful Open toasts `<id> is opening in
-VS Code (<path>)`, since `code` returns before its window shows; a refusal of `agents board review open` is the toast, as the board said it. The pane runs no git: Accept and Return read the row's `review` from the board JSON (the tip `review.opened` and `review.edited` for the edits), failing closed when the board showed a review it could not read (`edited` null); edits typed after the board's last read are caught by the board's own refusal of `land` and `return`; every press ends with a board refresh (r3-q14), never one before the action. A retired point (r3-q18) reads `→ my ruling: <ruling>` in the round, its reason in the hover. A click on an item id (board
+opening it, opening VS Code) while it works, so no row gains a line, a press meanwhile toasts that one is at work (single flight; a press older than 3 minutes gives way), and a successful Open toasts `<id> is opening in
+VS Code (<path>)`, since `code` returns before its window shows; a refusal of `agents board review open` is the toast, as the board said it. The pane runs no git: Accept and Return read the row's `review` from the board JSON (the tip `review.opened` and `review.edited` for the edits), failing closed when the board showed a review it could not read (`edited` null); edits typed after the board's last read are caught by the board's own refusal of `land` and `return`; every press ends with a board refresh, never one before the action. A retired point reads `→ my ruling: <ruling>` in the round, its reason in the hover. A click on an item id (board
 items, stale holds, release records) opens it inline below the row (`reading…`
 meanwhile, the error in the error color if the read fails): up to 4 lines of
 its `## Decision` (else the description's start, headings dropped), then a
@@ -76,7 +77,7 @@ person closed stays closed until `/console`. The band above the prompt shows
 the round during one (a release run the same way), with Solo beside the passes
 while autopilot (and alone, `Autopilot · away`, with no run open), and with no run open the
 recommended suggestion (the row's first line `·` with Start, `M records
-decided ·` with Release Round, or Compact), nothing when nothing is offered (an open dialog does not hide it, r2-q10). Start runs `/start-round <n>` (bare: row 1) without a
+decided ·` with Release Round, or Compact), nothing when nothing is offered (an open dialog does not hide it). Start runs `/start-round <n>` (bare: row 1) without a
 stamp: the press is the go-ahead (a release's go is `/release-round`, which is stamped). A row
 that compacts first compacts (keeping the proposal's title in the summary), then
 starts, whether pressed or typed (a `/start-round` hook answers the typed command
@@ -87,8 +88,5 @@ command.
 <summary> · type /start-round <n>`); the accept notification goes out once
 across consoles for a request that newly reaches to-accept (not those waiting when the console
 starts; an agent session gets none; its marker goes when the request leaves
-to-accept). The model's `protocol` tool reads as one transcript row: the engine's headline, or on a
-failed call its reason (`refused: <engine message>` on exit 1, `usage error: <argparse message>` on exit 2);
-the model receives the whole result, opening `protocol exited N.`. It idles without a registered role or a
-drawing surface and fails open except for recovery. Test it with `claude
-plugin test home/patrick/agents/claude/mods/console`.
+to-accept). It idles without a registered role or a
+drawing surface and fails open except for recovery.

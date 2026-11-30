@@ -292,7 +292,7 @@ export const ENGINE_CONTRACT = {
     "pending": {
       "id": "p5",
       "command": "challenge-rulings",
-      "args": "q1 and my rulings on them"
+      "args": "q1 and your own rulings on them"
     },
     "questions": [
       {

@@ -1,24 +1,24 @@
 ---
 name: ground
 description: >-
-  Ground open recommendations in verified facts until each is strong. Use
-  before presenting recommendations, or when the user asks "are you sure?" or
-  says "ground".
+  Grounds open recommendations in verified facts until each is strong. Use
+  when the user asks "are you sure?" or says "ground", or before planning,
+  building or presenting recommendations on premises not yet verified.
 argument-hint: "[lenses] [focus and follow-ups]"
 ---
 
 # Ground
 
-Lens names at the start of the argument select lenses (`/ground assumptions
-sources`); the rest of the argument is the focus.
+Lens names at the start of the argument select the lenses to treat deeply
+(`/ground assumptions sources`); without lens names, apply all four. The rest
+of the argument is the focus.
 
-Ground and think more on the open recommendations until each is strong; where
-none is, list the decisive trade-offs. Re-verify the premises of every
-recommendation you reversed.
+Ground the open recommendations and think further on them until each is strong
+(Recommendation strength in `$HOME/.agents/skills/shared/decision-protocol.md`);
+where none can be, list the decisive trade-offs. Re-verify the premises of
+every recommendation you reversed.
 
 ## Lenses
-
-Selected lenses become the deep focus of the pass.
 
 - **assumptions:** re-verify every premise in current source, decided items
   and prior rulings included.

@@ -21,14 +21,14 @@ steps 3-7.
 
 1. **Claim.** `agents board claim <id>`: a `review` row of `agents board next`, or the CR or task a
    prompt names. It prints `author <actor>` or `author unknown`. Review only with fresh context, never as a fork of the
-   author's session; review your own hand-over only on the user's explicit word (the claim's refusal names how). Review a CR
+   author's session; review your own hand-over only on the user's explicit word. Review a CR
    in its worktree as the author left it.
    Output: `claimed <id>; author <actor>; independent`, or
    `claimed <id>` for a challenge's review task.
 2. **Read.** The CR's acceptance and items, its brief, the released rulings
    it links and their owners, and the author's evidence comments. Read the
-   range-diff `agents board claim` prints (the full diff on a first review) and any
-   Return findings. Widen where the delta meets the rest. Current rulings and supersessions win over older briefs
+   range-diff `agents board claim` prints (on a first review, the CR range
+   base..tip read in its worktree) and any Return findings. Widen where the delta meets the rest. Current rulings and supersessions win over older briefs
    and verdicts.
    Output: ids and owners read.
 3. **Gate.** Select the gate under [Review policy](../../shared/acceptance.md#review-policy)
@@ -38,7 +38,8 @@ steps 3-7.
    required gate.
    Output: one line per gate: command, result, accepted or reproduced.
 5. **Assess.** Assess the artifact under the shared
-   [review method](../../shared/review-method.md). Verify the author applied
+   [review method](../../shared/review-method.md)
+   (`$HOME/.agents/skills/shared/review-method.md`). Verify the author applied
    [Convention changes](../../shared/change-requests.md#change-requests). Triage the author's
    disclosed judgment calls; classify scope growth under
    [Expansion findings](#expansion-findings).
@@ -47,8 +48,7 @@ steps 3-7.
 6. **Fix.** Unless the brief forbids assessor fixes, fix wording, doc,
    comment and local design findings yourself, and fix a code finding when
    the fix is the only clean option and stays within a few lines, as
-   commits on `cr/<id>` in its worktree; run the targeted tests the fix covers through `agents board slot -- <command>`
-   ([Evidence and gates](../../shared/acceptance.md#evidence-and-gates): the board's check runs once per tree).
+   commits on `cr/<id>` in its worktree; run the targeted tests the fix covers through `agents board slot -- <command>`.
    Return larger fixes, and every fix to a design that opens a one-way
    door, to the author.
    Output: each fix with its commit, or `no fixes`; the targeted tests run.
@@ -57,13 +57,13 @@ steps 3-7.
    `agents board handover <cr> "<verdict>"`; otherwise
    return it with verdict,
    confirmed defects, open questions, executed checks and next action:
-   `agents board return <cr> "<findings>"` (each finding becomes an open item
-   of the CR).
+   `agents board return <cr> "<finding>"…` (each finding argument becomes an
+   open item of the CR).
    Raise a choice that needs a decision as a question the affected items wait
    on under [Questions and rulings](../../shared/board-core.md#questions-and-rulings).
    For a code-review question, say in the findings that the follow-up item the
    Return adds waits on it: the Return releases the CR, and only a deciding
-   session or the user writes waits on the items of an unheld CR. A frame change against a released
+   session, a planner or the user writes waits on the items of an unheld CR. A frame change against a released
    ruling the CR applies correctly: pass the CR, then open the decision with
    `agents board ruling revise <ruling> --title <title> --body-file <packet> --holds
    none` and `agents board link <question> <cr> --type relates-to`. A
@@ -71,9 +71,7 @@ steps 3-7.
    Escalate instead of passing when a
    [hidden-and-costly](../../shared/acceptance.md#review-policy) path stays
    unsettled: comment your findings and evidence, then
-   `agents board unclaim <id> --deep-review "<the path>"`, which marks the CR under your
-   hold. Only the deep reviewer's pass (`handover`) clears the mark; `unclaim`, `return` and the author's
-   `handover` of the repair keep it, so the repair goes back to the deep reviewer.
+   `agents board unclaim <id> --deep-review "<the path>"`; the repair goes back to the deep reviewer.
    Output: `passed <cr> to <status>`, `returned <cr>`, `question <id>`,
    `escalated <id>`, plus the new ids for a filed idea.
 
@@ -104,23 +102,18 @@ on. It reviews decided records or a contract draft, before release.
    challenge (`--found-in <id>`) and make the record it concerns wait on it
    (`agents board wait <record> --on <question> --for "<finding>"`), then
    close the review task with the verdict (`agents board close <id> --reason "<verdict>"`);
-   the challenge question stays open for the answer that keeps or revises the rulings.
+   the challenge question stays open.
    Output: `closed <id>`, plus the question ids.
 
 ## Refresh
 
-Refresh work: [Change-request queue](../../shared/board-coordination.md#change-request-queue);
-its command: the `agents board cr refresh` row of
-[Change requests](../../shared/change-requests.md#change-requests).
-
-1. **Claim.** `agents board claim <cr>`: a `refresh` row of `agents board next`, or the
-   request a prompt names.
-   Output: `claimed <cr> (refresh)`.
-2. **Refresh.** `agents board cr refresh <cr>`; resolve a conflict in the worktree and
-   rerun.
-   Output: refreshed tip and check state.
-3. **Release.** If you still hold the CR, `agents board unclaim <cr>`.
-   Output: `refreshed <cr>: <state>` or `sent to agent review <cr>`.
+Refresh work ([Change-request queue](../../shared/board-coordination.md#change-request-queue),
+`$HOME/.agents/skills/shared/board-coordination.md`):
+claim the CR (a `refresh` row of `agents board next`, or the CR a prompt
+names) and run the steps the claim prints. When `agents board cr refresh`
+stops on a conflict, resolve it in the worktree and rerun it. A refresh that
+sends the CR to agent review frees the hold: unclaim only a CR you still hold.
+Output: `refreshed <cr>: <state>` or `sent to agent review <cr>`.
 
 ## Assessor conduct
 

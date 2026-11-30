@@ -43,7 +43,7 @@ if [[ -n "$role" ]]; then
   case "$role" in
     lead | solo | autopilot)
       if [[ ! -x "$protocol" ]] || ! "$protocol" --session "$session_id" compacted >/dev/null 2>&1; then
-        message+=" \`protocol compacted\` failed: run it, or the engine keeps its texts short."
+        message+=" \`protocol compacted\` failed: run it."
       fi ;;
   esac
 fi

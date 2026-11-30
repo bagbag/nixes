@@ -1,7 +1,7 @@
 ---
 name: staged-review
 description: >-
-  Review a staged or committed change set in rounds, each against the
+  Reviews a staged or committed change set in rounds, each against the
   previous snapshot and brief, with one authoritative verdict and brief per
   round. Use when the user asks to review, re-review or run "round N" of
   staged changes, or to review an implementation against a previous round's
@@ -27,29 +27,31 @@ agent implements; the user stages and commits.
 ## 1. Scope and snapshot
 
 1. Before round one, record the review base and target. Use the index as the
-   staged target. For committed work, name the base explicitly: a commit, a
-   merge-base or `HEAD`.
+   staged target. For committed work, name the base explicitly (a commit, a
+   merge-base or `HEAD`) and the target commit.
    Output: base and target.
 2. Capture the tree identity first, then create the snapshot from it:
 
    ```sh
-   tree=$(git write-tree)
+   tree=$(git write-tree)   # committed target: git rev-parse <commit>^{tree}
    idx=$(mktemp -u)
    GIT_INDEX_FILE=$idx git read-tree "$tree"
-   GIT_INDEX_FILE=$idx git checkout-index -a --prefix=/tmp/<repo>-r<N>-index/
+   GIT_INDEX_FILE=$idx git checkout-index -a --prefix=<round folder>/index/
    rm -f "$idx"
    ```
 
-   Use a directory that does not exist yet and record `$tree` in the verdict.
+   The round folder is `round<N>/` in the item's scratch folder (below); its
+   `index/` must not exist yet. Record `$tree` in the verdict.
    Output: $tree and the snapshot directory.
 3. Take the delta with `git diff --stat <previous-tree> <tree>` and
    `git diff <previous-tree> <tree>`. For round one, diff against the recorded
    base. If the previous tree is gone, diff against its snapshot directory. If
    both are gone, say so and review against the recorded base.
    Output: the delta stat.
-4. List worktree-only changes separately as pending staging: modified files
-   (`git status --porcelain`: ` M`, `MM`) and untracked files referenced by the
-   delta or brief. They cannot satisfy the brief.
+4. List worktree-only changes separately as pending staging: changed files
+   (`git status --porcelain`: any non-blank worktree status column) and
+   untracked files referenced by the delta or brief. They cannot satisfy the
+   brief.
    Output: the pending-staging list.
 
 ## 2. Adjudicate the brief
@@ -109,8 +111,7 @@ Output: withdrawn items; each open question as ruled or a user decision.
   the last reviewed tree first. Report anything staged after review and get the
   user's confirmation before committing it.
 - Report the verdict, blockers, decisions and recommendations, work the user
-  still owns (staging and committing), pending-staging list and whether another
-  round is needed.
+  still owns, pending-staging list and whether another round is needed.
 
 Output: the verdict path and the report.
 
@@ -126,9 +127,3 @@ Output: the verdict path and the report.
 - The one exception to leaving older files unchanged: give the previous entry
   point a one-line superseded banner pointing to the new verdict. Search the
   arc for `START HERE` and confirm exactly one active entry point.
-
-## Definitions
-
-- **Pin:** a test that locks a fix in place.
-- **Defeat probe:** a deliberate reversal of one fix site that proves its pin
-  fails without the fix.

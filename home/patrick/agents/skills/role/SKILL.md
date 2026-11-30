@@ -1,7 +1,7 @@
 ---
 name: role
 description: >-
-  Enter a workflow role: lead, agent, solo or autopilot.
+  Enters a workflow role: lead, agent, solo or autopilot.
 argument-hint: "[role] [pulls] [workers]"
 disable-model-invocation: true
 ---
@@ -22,8 +22,7 @@ and pulls include.
 | autopilot | Solo while the user is away, with unattended authority. | all three | decide, unattended |
 | agent | None. | none: any of the three, as chosen | per claimed CR or item (below) |
 
-A **deciding session** is one registered as `lead`, `solo` or `autopilot`;
-`unattended.md` limits autopilot's authority.
+A **deciding session** is one registered as `lead`, `solo` or `autopilot`.
 
 Protocol files:
 
@@ -90,7 +89,7 @@ Give each step's output as one line.
    words, or a loop command such as `/goal`). With
    pulls, loop: read `agents board next` (readiness, authority and the rank are the board's; the pick
    is your judgment: any row, the top one is advice) and dispatch its work to workers in parallel under the plan protocol's
-   [Dispatch](protocols/plan.md#dispatch), each running
+   Dispatch in `$HOME/.agents/skills/role/protocols/plan.md`, each running
    its protocol from the table above through its Exit; read `next` again as workers end.
    Without workers in the runtime, `agents board claim <id>` one row, run its protocol through its Exit,
    skipping its Claim step, and read `next` again. When `next` lists no step for you and no

@@ -1,9 +1,9 @@
 ---
 name: challenge-rulings
 description: >-
-  Test the rulings made along the way against their strongest alternatives:
-  yours, and the user's where the evidence points away. Use before an
-  approval request, or when the user asks whether the rulings hold.
+  Tests the rulings made along the way against their strongest alternatives:
+  the session's own, and the user's where the evidence points away. Use
+  before an approval request, or when the user asks whether the rulings hold.
 argument-hint: "[focus and follow-ups]"
 ---
 
@@ -18,17 +18,14 @@ argument-hint: "[focus and follow-ups]"
 2. **Own rulings and left choices.** Check that each is entailed (Decision
    authority in `$HOME/.agents/skills/shared/decision-protocol.md`); name its
    strongest alternative and its footguns. Make each that is not, or that you
-   are unsure of, a question with its alternatives; in a round, every one that
-   is not trivial.
+   are unsure of, a question with its alternatives.
    Output: per item, the test its alternative fails, or the question.
 3. **Strong recommendations.** Check each against the same protocol's
    Recommendation strength and its evidence; make it a lean where a criterion
    fails. For each decisive reason, say why it decides the choice. An answered
    question's recommendation stays as advised; after answers, check instead
    what open questions and your rulings take from them, and reopen only where
-   an answer breaks one of your rulings. A ruling of yours that would change
-   then is a new question, asked before Record; never an edit of the answered
-   question's rulings.
+   an answer breaks one of your rulings.
    Output: per recommendation, kept strong with its evidence re-derived this
    run, or made a lean.
 4. **Released rulings.** Say why each holds on its merits, or why it fails.

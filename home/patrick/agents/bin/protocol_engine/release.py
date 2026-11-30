@@ -14,7 +14,7 @@ from .boards import statuses
 from .engine import Context, PROTOCOLS, Protocol, Step, fail
 from .told import first_time, report_hint
 from .record import refresh_board, releasable
-from .release_files import release_files_enter
+from .release_files import is_released, release_files_enter
 from .away import away_guard
 from .release_set import (
     board_plan, recheck_accept, recheck_text, release_args, release_label, set_record, settle_submission, staged_text, start_release, stop
@@ -216,6 +216,7 @@ def owners_accept(ctx: Context, report: dict) -> str:
             section = rule_owner_text(texts[rid])
             problems += [f'{rid}: its ## Rule owner does not name {shown}; fix the record text and run '
                          + (f'`agents board ruling record {rid} --body-file <file>`' if ctx.board else f'edit {set_record(ctx, rid)["file"]}')
+                         + ' (it voids the go and asks it again)'
                          for shown, _ in paths if shown not in section]
     if problems:
         fail('owner writes: ' + '; '.join(problems))
@@ -275,6 +276,20 @@ def release_enter(ctx: Context) -> str | None:
     return 'closed'
 
 
+def abandon_split(ctx: Context) -> tuple[list[str], list[str]]:
+    """(released, left) among the records the release submitted: a board's `in_force` status, a record file's Released block."""
+    ids = ctx.round.get('submitted') or []  # an older version's open release has none: it takes only abandon (r62-q151)
+    try:  # abandon finishes either way: an unreadable status is named and the plain text follows
+        if ctx.board is None:
+            done = {rid: is_released(Path(set_record(ctx, rid)['file']).read_text(encoding='utf-8')) for rid in ids}
+        else:
+            done = {rid: status == 'in_force' for rid, status in statuses(ctx, ids).items()}
+    except (ProtocolError, OSError) as error:
+        ctx.messages.append(words.abandon_unread(error))
+        return [], ids
+    return [rid for rid in ids if done[rid]], [rid for rid in ids if not done[rid]]
+
+
 def release_text(ctx: Context) -> str:
     return words.release_waiting(ctx.round['id'])
 
@@ -327,9 +342,9 @@ def stamp_release(ctx: Context, origin: str, args: str = '', quote: str | None =
         fail("release-round: origin model-reported needs `quote`, the user's exact words")
     ids = named_ids(args)
     if origin == 'model-reported':  # the quote is the user's word, the args the model's: the quote names the set
-        quoted = re.match(r'\s*/release-round(?=\s|$)(.*)', quote, re.S)
+        quoted = re.match(r'\s*[/$]release-round(?=\s|$)(.*)', quote, re.S)
         if not quoted:
-            fail("release-round: origin model-reported needs a `quote` beginning with the user's typed /release-round (the ids after it), not other words")
+            fail("release-round: origin model-reported needs a `quote` beginning with the user's typed $release-round or /release-round (the ids after it), not other words")
         quoted_ids = named_ids(quoted.group(1))
         if ids and sorted(ids) != sorted(quoted_ids):
             fail(f"release-round: args name {', '.join(ids)} but the quoted words name {', '.join(quoted_ids) or 'no ids'}")

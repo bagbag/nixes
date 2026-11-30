@@ -7,7 +7,7 @@ engine of deciding sessions: it owns each session's protocol state in
 `<state dir>/<session>.protocol/` (with an append-only `history.jsonl`) and
 prints the next step, one call per step. The state file and `show --json` each carry their own version
 (`STATE_VERSION` in `store.py`, `CONTRACT_VERSION` in `views.py`, which the console's matches); a change one
-of them cannot be read across raises that one (r62-q151). A state of an older version is read as current while no
+of them cannot be read across raises that one. A state of an older version is read as current while no
 round is open in it; an open round an older engine saved takes only `protocol abandon` (it cannot resume:
 resuming could write in a form it no longer means), and a newer version is refused. No runtime code converts
 old forms; `/board-migrate` settles the board's. `run_cli()` (in `cli.py`) is the same
@@ -23,10 +23,10 @@ they are raised or defined. Its protocols are `round` (the decide protocol's
 Round from the pre-pass to Record) and `release` (its Release).
 A reversal is a revision record: a superseded ruling is put back only by recording a new revision (`agents board ruling revise <id>`); `agents board reopen` refuses a superseded ruling and says so. A question whose Related outcome supersedes a record names it in its record's `replaces`
 (`agents board ruling record --replaces`, [model.md Rulings](board/model.md#ruling-verbs-and-the-queue) owns the rules): a decided old record is superseded at Record (a draft never outlives its replacement, so no
-chain of drafts forms; its own `replaces` and `answers` move to the new record), a released or planned one when the new ruling comes into force (r9-q33): at release, or at Record for an away
+chain of drafts forms; its own `replaces` and `answers` move to the new record), a released or planned one when the new ruling comes into force: at release, or at Record for an away
 ruling written with `--unratified`. Waiting items move to the new record; the dialog names it by id and title. Stage asks `agents board ruling check-replaces` to validate and classify these hits (a record another live record replaces already is refused, rule 1); the board owns its record sections and status checks. `## Reversal` is required only for an unratified record. Related may mark any decided record this way,
 a hit or not, by naming its id under `outcomes` (only a recorded ruling; a
-record another live session holds is refused). The engine's Record makes one `agents board ruling record` call with every record the question replaces and the released one it revises (the flags set the sets exactly, so for a record that existed before the question it adds the stored ones); a rerun after a stop derives what is done from the board alone. `agents board ruling supersede` stays for hand repairs. A change to one rule of a ruling is a whole replacement: its record restates the ruling with that rule changed. The board's history (`agents board bd history`) keeps earlier versions (r16-q95).
+record another live session holds is refused). The engine's Record makes one `agents board ruling record` call with every record the question replaces and the released one it revises (the flags set the sets exactly, so for a record that existed before the question it adds the stored ones); a rerun after a stop derives what is done from the board alone. `agents board ruling supersede` stays for hand repairs. A change to one rule of a ruling is a whole replacement: its record restates the ruling with that rule changed. The board's history (`agents board bd history`) keeps earlier versions.
 A round:
 
 - Collect classifies every pasted point and the board items in the round's
@@ -71,24 +71,24 @@ A round:
   shape choice carries an `example`, printed as a code block under its For/Against before the
   dialog, never in it; a `preview` is
   refused with a pointer to `example`, so a question staged with one waits until a pass renames
-  it (r10-q37, q38; no engine check that examples are present, r10-q39). `cases` (the cases that must and must not work), `premises`
+  it (no engine check that examples are present). `cases` (the cases that must and must not work), `premises`
   (what it rests on), `rulings` (the lead's own rulings, each with a release's four fields) and `note`
-  are optional and print only when present (r27-q123); an engine-built cap question
+  are optional and print only when present; an engine-built cap question
   carries no parts. The round
   description may carry one `overview` line (at most 240 characters; warned over 160). A refused
   Stage report, or a new question in a pass report, lists every error at once;
   an update that touches `problem`, `cases`, `premises`, `options` or `rulings` repeats the checks for
   them (`note` is presentation: it re-issues the batch without a loop).
-- The text before a dialog (r24-q99, r30-q141) is rendered by the engine into the batch's
+- The text before a dialog is rendered by the engine into the batch's
   `notice` (`show --json`): per question, numbered like the dialog, its
   title and its parts in order, a blank line between parts: `Problem:`, `Cases:`,
   the items a rule question settles one line each (`Settles:`), the board ids it holds up (`Holds up:`, one line, when set), `Premises:`, the options,
   the alternatives the step-back dropped, the own rulings, `Note:`; the round's `overview` comes before the first
-  block once. The options print as layered plain text: the recommended option first
-  as `Recommended: <label>` with its reason on the next line (`Lean, your call: …`,
-  `Lean, unverified: …`, or `Strong: ` and why the other options fail), then a `+` line with
-  its for and a `-` line with its against, then every other option the same way
-  under its label; no trailing recommendation line. A dropped idea (the options
+  block once. The options print as Markdown: the recommended option first
+  as a bold `Recommended (<strength>): <label>` heading, a lean's reason on the next line
+  (`Your call: …` or `Unverified: …`, then `What would change it: …` when `flipsIf` is set),
+  then `- For:` and `- Against:` lines and the example as a code block, then every other
+  option the same way under its bold label; no trailing recommendation line. A dropped idea (the options
   pass) is one `Dropped: <idea> - <why>` line each under the options. An own ruling is a block
   (`My ruling:`, `Why:`, `Instead:`, `Why not:`) without its evidence, which only the
   record keeps (`## Own rulings` has all five fields; `why`: what the ruling meets and why no
@@ -107,12 +107,12 @@ A round:
   no wake-up, and only a decline Esc kept from saving is recorded and sent once the dialog closed. A release
   asks no question and opens no dialog (nixes-8pl6d). In Claude
   sessions the console prints the notice, opens the dialog and records the answers
-  with no model turn (r29-q138, r32-q149): when a batch is issued the lead writes
+  with no model turn: when a batch is issued the lead writes
   nothing about the questions and ends its turn, and at the turn's end (not aborted,
   not a subagent's) the console runs `/console-questions`, whose hook prints the
   notice (its output draws whole between turns; the model reads that one copy, and an
   empty or repeated notice prints a short line) and opens the dialog. The notice goes out by
-  where the person is, the origin of their latest message (r14-q81): at the terminal the full
+  where the person is, the origin of their latest message: at the terminal the full
   questions are a row placed in the chat (`$.ui.place`, one id per batch, drawn as Markdown
   by the `Placed` render hook from text the console stores) that the model never reads, and
   the command prints the model a short list (number, title, recommendation, what changed);
@@ -135,11 +135,11 @@ A round:
   close, a timeout or Open the questions sends the lead a one-line message to open the dialog
   with the input `protocol ["show"]` prints, unchanged; so does a run of the command its hook never
   answered, after printing any new text as a notice. A dialog equal to the issued batch but
-  without its marker (the input rebuilt by hand) counts as that batch (agents r11-q43). There is no Ask button. At most one dialog per
+  without its marker (the input rebuilt by hand) counts as that batch. There is no Ask button. At most one dialog per
   batch marker opens until the person sends a new message (a composer or bridge message
   clears it) and none is open. The host queues what the console sends and cannot recall
   it, so a console action is checked where it is delivered: a queued pass run the round has left
-  becomes a no-op as its skill expands, the console's own even after the model ran that pass itself (r8-q26: the console
+  becomes a no-op as its skill expands, the console's own even after the model ran that pass itself (the console
   remembers each pass it queues until its command expands, for up to an hour; an expansion takes a record of the pass
   still pending first, else the oldest, and the model's own Skill calls leave the records alone), and a prompt or dialog outcome for a pass or batch the round has left
   is dropped, each logged with `dropped`; the person's own messages are never dropped.
@@ -195,7 +195,7 @@ A round:
   `agents board ruling revise` or `agents board create --graph` (a decision node) that creates its record, which records the
   blocks edges (the settled items' premises and waiters above are separate). It is content: an update of it
   counts as a change; `show --json` questions carry `holds`.
-- Every round opens with the pre-pass (step `prepass`, before Collect; r1-q7): the
+- Every round opens with the pre-pass (step `prepass`, before Collect): the
   engine queues a `step-back` pass with the lenses `goal decisions` and the focus `pre-pass over the round's points`
   (`pre-pass on <subject>`), over the pasted points and the board items listed as read at `start`. It is the rough overview
   of the whole set (direction; points that are off or rest on an unclear premise, asked first; the cut under
@@ -206,7 +206,7 @@ A round:
   dropped there (unclassified at Collect, or cut at Stage). The pass needs an observed run carrying the pending id, like the
   release's scoped pass. `start round --subject <id|text>` names the artifact the round judges (a design, a result, a
   proposal); `show --json` carries `subject`. The pre-pass then assesses it (decide.md Round 1) and reports a
-  verdict (required with a subject, refused without one); its findings are added points (r1-q1, q2, q6). `--subject` is refused with `--proposal` (the row brings its
+  verdict (required with a subject, refused without one); its findings are added points. `--subject` is refused with `--proposal` (the row brings its
   own topic and items) and on `start release`. Stage's text points to the cut in question-format.md and adds its
   mechanics (the first part keeps the item, the others are drafts).
 - Related searches each new draft and needs an outcome per hit. A `duplicate` or `extend` hit becomes the question's `board`;
@@ -233,8 +233,8 @@ A round:
   answers)`): a finding is a new question that gets the scoped check below
   before it is asked, and the pass runs again after its answer; a pass that
   changes nothing goes to Record, and a round with nothing answered skips it. It is invoked
-  and scoped as the answered questions and my rulings on them (`challenge-rulings q1 q2 and my
-  rulings on them`; r7-q27). An answered question stays as answered, its rulings included: an
+  and scoped as the answered questions and your own rulings on them (`challenge-rulings q1 q2 and your own
+  rulings on them`). An answered question stays as answered, its rulings included: an
   update of it is refused (`protocol restart` is the way to change what the user answered). A
   ruling of mine that would change is a finding like any other: a new question (an update
   without `id`), checked and asked before Record (nixes-v4fqc).
@@ -245,11 +245,11 @@ A round:
   run settles it (Codex: a report of the pending command). Any other
   report is an extra pass: its changes apply and queue confirmation, the log labels it
   `extra`, and the pending pass still runs. Every pass report keys `checked` by question
-  for its scope (r4-q15, q16): what it examined in each this run; an update to a
+  for its scope: what it examined in each this run; an update to a
   question covers it too, and a
   `round` note is the only entry an empty scope needs. The step names the scope;
   the engine refuses a gap, naming the missing ids. The scope can change between the
-  step and the pass, so the console names it again as a pass starts (r9-q36): `scope`
+  step and the pass, so the console names it again as a pass starts: `scope`
   (origin `plugin`; stdin `{"command", "pending"?}`, `pending` the stamp
   of a run not recorded yet, else the recorded run's) prints `{"covers", "text"}`. For Claude it persists which report formats the console showed; `text` carries the scope and the first-time pass/report instructions. It handles the pre-pass, check passes and release scoped passes; it is empty when no pass report is taken. A pass covers
   the open questions in its current full or focused scope; confirmation covers
@@ -315,7 +315,7 @@ A round:
   same command. It logs each `/console-continue` or Continue press (`nudged`, origin
   `plugin`; stdin what it did: `{"pass": <id>}`, `{"batch": <marker>}`, both, `{"step": <step>}`, or `{}`
   when it queued, reopened and woke none of these), with no change to the round.
-- Away rounds (r28-q126..q131, r29): the registered role says whether the person can
+- Away rounds: the registered role says whether the person can
   answer, in Claude and Codex alike (the engine reads it from the registry entry as
   it reads the tool): `autopilot` means away, `solo` means back. At Ask while away
   there is no batch, dialog or print; the text asks for `settle` (stdin
@@ -341,12 +341,12 @@ A round:
 - Stage and any update refuse a `board` id that is no decision: the question goes
   in as a draft and records its own item. They also refuse a second question on a
   `board` id another question of the round holds, since Record would write both
-  onto it and keep only the last (agents r11-q41); the second goes in as a draft
+  onto it and keep only the last; the second goes in as a draft
   with `for` naming the item. Abandon names the records that stay decided.
 - A question recording onto an item that already holds a decision record (a
   ratification, a revision before release, a duplicate or extend hit) revises it in
   place: the Record step prints the record, the report must give `decision`, and the
-  new record keeps the old Question and Alternatives (agents r11-q42). The text read
+  new record keeps the old Question and Alternatives. The text read
   first is kept on the question, so a rerun after a partial write sees the same.
 - Record is safe to run again: each record it creates carries the external ref
   `protocol:<session>:<round>:<question>` (also through `agents board ruling revise --external-ref`),
@@ -366,11 +366,11 @@ A round:
   decided record, stays). A question waits only within its round: `waitsOn` refuses
   a circle, and Stage and every update set refuse a question whose own `rulings` name
   another question of the round that is not in its `waitsOn` (`q2 rulings rest on q1: add it
-  to waitsOn`), so its rulings are written with that answer in (nixes-2ue4j), abandoning keeps no held question, and the board owns what a later
+  to waitsOn`), so its rulings are written with that answer in, abandoning keeps no held question, and the board owns what a later
   round asks. A question still held on an outside result (`waitsFor`, below) at
   Record is deferred with that text as its reason (logged `deferred`), and the
   questions whose `waitsOn` reaches it with it; the Record step lists them. A result that
-  landed before Record is taken there (r7-q26): the Record report `{"updates": [{"id",
+  landed before Record is taken there: the Record report `{"updates": [{"id",
   "waitsFor": null, "premises"?}]}` (instead of `records`; nothing else of the question
   changes) frees the question, which takes the scoped check of a released held question, is
   asked in the same round and recorded after its answer (logged `freed`).
@@ -420,7 +420,7 @@ session's records`), one run per session, on a board only:
   the record. Board check writes nothing: its findings become Go's inputs (`release_set.go_inputs`), carried
   with the go to the release, which writes them first (`ruling release --inputs`, Phase 0): a contained own
   change is staged (a copy of its file in the store), a supersede adds the old record to the new one's
-  `replaces` (a replacement by the new record, decide.md Round 8), a close adds the question to its
+  `replaces` (a replacement by the new record, Related's `supersedes`), a close adds the question to its
   answering records' `answers`. Every check of the board (scoped passes, owner writes, `decision_changed`)
   reads a staged text before the board's, and the scoped passes are told where it is; a later correction
   written to the board replaces the staged one. A row takes only `old` and `new`: an earlier form's
@@ -428,7 +428,7 @@ session's records`), one run per session, on a board only:
   record, rule 1) or a refused pair or text of the inputs fails the report, dropping no record.
 - Own rulings mark each ruling sure or not; a record with a ruling not sure
   leaves the set for a round (its reason shows at the next round's Stage), as a
-  record leaving at Re-check does (nixes-8pl6d). The release asks no question:
+  record leaving at Re-check does. The release asks no question:
   the go comes from the person only, a typed or pressed `/release-round` (the
   console relays it as `pass --origin composer|bridge|press` with command
   `release-round`, which starts the release on the ids leading its arguments,
@@ -443,7 +443,7 @@ session's records`), one run per session, on a board only:
   reason, and every own ruling, the supersedes read from the board's edges. One owner computes what the release submits
   (`release_set.settle_submission`), from the current state, at the board check, Go,
   Owner writes and Release, so a resumed release submits what a
-  fresh one would (nixes-rrnyt). The board owns the rules (nixes-mph93): the
+  fresh one would. The board owns the rules: the
   engine asks `board ruling release <ids> --inputs <file> --dry-run --json` for the
   candidates, and the board answers with its write list (`writes`: each inputs write, draft replacement, release,
   supersede and close in the order the release writes them, each checked by the
@@ -473,7 +473,7 @@ session's records`), one run per session, on a board only:
 - Owner writes checks each owner: written paths exist (repo paths from the
   board root, absolute and `~` as written; installed files as rendered),
   Markdown anchors match a GitHub heading slug or an explicit anchor, pending
-  items are open, and the record's `## Rule owner` names each written path.
+  items are open, and the record's `## Rule owner` names each written path (Record asks `ruleOwner` as exact paths, one per line: a repo path from the board root, `#anchor` only on Markdown; `none: <reason>` and `pending <item>` stay valid). An owner the section does not name means rewriting the record (`agents board ruling record <id> --body-file <file>`; a record file: edit it), which voids the go and asks it again.
 - Release runs `agents board ruling release` with the answered closes, one call
   the board judges whole before its first write, while the board's dry run has
   writes left; it then asks the dry run again, and the release is done only when
@@ -487,7 +487,7 @@ re-recommended): Ask hands over to a scoped
 rerun like `restart`'s (a focused step-back and confirmation on their ids,
 answered questions untouched, then `challenge-rulings`), then the next batch asks them; chains release
 batch by batch, and Record runs once, when nothing is left to ask. A question
-can also wait on a named outside result (r8-q31): `waitsFor`, a non-empty string
+can also wait on a named outside result: `waitsFor`, a non-empty string
 saying what (a spike, a review, the person's own try, another session's ruling)
 and where it lands, holds it out of the batches like `waitsOn`, and its
 dependents with it; `show`, the Check list and the pane's row name it ("waits
@@ -553,8 +553,8 @@ kind's report format, the ask instructions around the dialog (the Codex form kee
 the marker and the verb in a clause), the open-item list, the Durable owners
 and Closure sections of project-memory.md (printed at Owner writes from the
 installed file; one line naming each that is missing), the answer-routes note ("Act on
-each part of the user's words", then a one-line pointer, r13-q79) and, beside the record, the
-question rows last printed (`state['rows']`, r13-q66): a check pass prints only the rows that
+each part of the user's words", then a one-line pointer) and, beside the record, the
+question rows last printed (`state['rows']`): a check pass prints only the rows that
 differ from the last output, then `N questions, K listed above as new or changed (protocol
 show lists them)`. A pass always gets the skill's full text; the engine cuts nothing. A
 compaction prints everything again. Each `checked` entry is one line of at
@@ -564,7 +564,7 @@ Every step's output opens with a headline: the call's events in the Log's
 words, then the next step (`r1 · related resolved · next: the next batch`); the
 console shows it as the call's chat row. In Claude the pass sequence stays out of
 what the model reads: no named next pass and no cycle in the headline or check text, only
-`End your turn with one short line` and that the console runs the next pass, not the model (r8-q30). The pane shows `checking N/M`, `protocol show`
+`End your turn with one short line` and that the console runs the next pass, not the model. The pane shows `checking N/M`, `protocol show`
 keeps the cycle, and Codex, which runs its passes itself, keeps them all.
 
 `bin/round-report` prints passes by kind, how questions were answered, how often a
@@ -604,7 +604,7 @@ The engine stores no board counts and no release count: the board owns them, and
 decided records with `dropped`. A round's and a release's close print the Board line and the size of a bare release from
 their own fresh read, in that call's output only; `show` prints no Board line.
 `start` with a release open refuses and says that for a question to the
-user, `protocol abandon` releases nothing and `start release` takes the same
+user, `protocol abandon` reports which submitted records are in force by then (the board's status; a record file with its Released block) and which stay decided; owner writes already made stay, and `start release` takes the rest. With nothing written it releases nothing and `start release` takes the same
 records again.
 `answer` and `decline` print the show state with the note for the console's
 `dialog` origin, and the note alone for `chat` and `model-reported`, which the

@@ -1,16 +1,16 @@
 ---
 name: explore-options
 description: >-
-  Widen the solution space beyond the options on the table and refine
-  realistic alternatives. Use when brainstorming approaches, opening the
-  design space or when every presented option feels wrong; not for routine
-  implementation choices, independent sign-off (second-opinion) or checking
-  a chosen design.
+  Widens the solution space beyond the options on the table and refines
+  realistic alternatives with the option-explorer agent. Use when
+  brainstorming approaches, opening the design space or when every presented
+  option feels wrong; not for routine implementation choices, independent
+  sign-off (second-opinion) or checking a chosen design (step-back).
 ---
 
 # Explore options
 
-Own framing, dispatch and the user-facing decision; the `option-explorer` agent
+Own framing, dispatch and presenting the decision; the `option-explorer` agent
 owns exploration. Use `second-opinion` to challenge a proposal and `architect`
 to design architecture.
 
@@ -26,9 +26,8 @@ to design architecture.
 - Resolve consequential framing ambiguity; leave factual uncertainty to the
   investigation.
 - Dispatch a fresh `option-explorer`. For substantial exploration, assign an
-  output path; keep short bounded results in the response. Authorize investigation and that file only. Resume
-  the same agent for clarifications and additions on the same decision; a
-  changed premise gets a fresh one.
+  output path; keep short bounded results in the response. Authorize investigation and that file only. Reuse
+  or restart the agent under Warm reuse.
 
 Output: the brief and the assigned path.
 

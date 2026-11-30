@@ -13,8 +13,8 @@ setup, run `/role autopilot` again.
 ## Authority
 
 - Decide under
-  [Decision authority](../../shared/decision-protocol.md#decision-authority),
-  adapted for the user's absence. Run each non-trivial ruling through a decide
+  [Decision authority](../../shared/decision-protocol.md#decision-authority).
+  Run each non-trivial ruling through a decide
   round, grouped by shared premise; in its Ask, report `act` or `park` by these
   classes.
   - **Trivial:** decide; record relevant defaults.
@@ -33,7 +33,7 @@ setup, run `/role autopilot` again.
     their dependents wait. Continue independent tracks.
 - Finished `look` `before` CRs and ready milestones wait for the user's
   Accept; autopilot never accepts or ratifies choices.
-- The moves the board's `attended` word refuses autopilot (each verb's `--help` names them) are the user's to make or hard to undo; so are
+- The moves a verb's `--help` marks "not autopilot" are the user's to make or hard to undo; so are
   landing (`cr land`, the Accept), moving an item into another person's queue, and undeferring a deferral that is the user's.
   Park each as a question or report it; do not work around the refusal.
   Autopilot's own deferrals it undefers itself.
@@ -79,7 +79,7 @@ findings or stops.
    Output: ratified budget, authority and baseline, one line each;
    `registered autopilot`.
 2. **Execute and reassess:**
-   - Work only in CR worktrees; the user's tree and branches stay untouched.
+   - Work only in CR worktrees.
    - Read the stored check of every result later work builds on, under
      [Evidence and gates](../../shared/acceptance.md#evidence-and-gates); a pass
      on the same tree and base is never rerun. Satisfy
@@ -109,7 +109,6 @@ findings or stops.
    (`agents board health --items questions,accept`);
    failure and park diagnoses; and the CRs and milestones waiting for the user's
    Accept.
-   Keep incompleteness explicit.
    Then run `agents session activate solo`. Stay on
    autopilot through a passing message that does not end the run.
    Output: the return report; `registered solo`.
@@ -125,6 +124,4 @@ findings or stops.
 
 ## Exit
 
-The user decides ratification, reversal and next work: `agents board ratify`
-records their verdict on choice records, and a no files the choice's
-`## Reversal` as a change request, which waits for planning like any other.
+The user decides ratification, reversal and next work.

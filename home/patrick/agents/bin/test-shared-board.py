@@ -827,6 +827,33 @@ def t_queues() -> None:
     check(worker.returncode == 2 and 'only lead and solo' in worker.stderr, "a lead's worker is refused", worker.stderr)
     rc, _, err, _ = run('a', 'move', moved, '--to', parent_b)
     check(rc == 0, 'lead: reparent passes', err)
+    # move --out takes a change request out of its milestone; the milestone no longer counts it.
+    milestone = create('a', 'out milestone', kind='milestone')
+    member = create('a', 'out member', '--parent', milestone)
+    settle('a', 'b')
+    rc, _, err, _ = run('a', 'move', member, '--out')
+    check(rc == 0 and not any(dep['type'] == 'parent-child' for dep in items('a')[member].get('dependencies', [])), 'move --out: the change request leaves its milestone', err)
+    rc, _, err, _ = run('a', 'move', member, '--out')
+    check(rc != 0 and 'no milestone' in err, 'move --out: a change request in no milestone is refused', err)
+    # wait --resume: the holder's wait on its own work in progress hands it back with the note, which the next claim prints.
+    resting, upstream = create('a', 'resting work'), create('a', 'upstream question', kind='decision')
+    run('a', 'claim', resting, role='solo')
+    rc, _, err, _ = run('a', 'wait', resting, '--on', upstream, role='solo')
+    check(rc != 0 and '--resume' in err and items('a')[resting].get('assignee'), 'wait: handing back own work in progress needs --resume', err)
+    rc, _, err, _ = run('a', 'wait', resting, '--on', upstream, '--resume', 'continue after the ruling', role='solo')
+    check(rc == 0 and not items('a')[resting].get('assignee'), 'wait --resume: the wait hands the work back', err)
+    idle = create('a', 'idle work')
+    rc, out, err, _ = run('a', 'wait', idle, '--on', upstream, '--resume', 'nothing handed back', role='solo')
+    check(rc != 0 and 'hands none back' in err, 'wait --resume: refused when nothing is handed back', err + out)
+    run('a', 'unlink', resting, upstream, role='solo')
+    rc, out, err, _ = run('a', 'claim', resting, role='solo')
+    check(rc == 0 and 'resume: continue after the ruling' in out, 'wait --resume: the note is printed at the next claim', err + out)
+    # ask --holds: a question that holds up one's own work in progress hands it back, with the note (r82-q206).
+    rc, _, err, _ = run('a', 'ask', 'held by the ask', '--holds', resting, '--body-file', '-', stdin='x', role='solo')
+    check(rc != 0 and '--resume' in err and items('a')[resting].get('assignee'), 'ask --holds: holding up own work in progress needs --resume', err)
+    rc, out, err, _ = run('a', 'ask', 'held by the ask', '--holds', resting, '--resume', 'continue after the answer', '--body-file', '-', stdin='x', role='solo')
+    check(rc == 0 and not items('a')[resting].get('assignee') and (items('a')[resting].get('metadata') or {}).get('resume') == 'continue after the answer',
+          'ask --holds --resume: the question hands the work back with its note', err + out)
     added, removed = raw('a', 'label', 'add', item, 'queue:ben'), raw('a', 'label', 'remove', item, 'queue:anna')
     check(added[0] == 0 and removed[0] == 0, "a person's terminal moves queue labels", added[2] + removed[2])
     rows = items('a')
@@ -1580,7 +1607,7 @@ def t_migrate() -> None:
     check(row('user_held')['assignee'] == 'user' and f"{ids['user_held']}: an item of {ids['cr1']} is held by you" in first_apply and ids['unmapped'] not in first_apply,
           'migrate: a user-held item of a change request keeps its hold until the agent made its gate and is listed; an unmapped closed ruling is not listed', first_apply[-900:])
     kept = [i['id'] for i in now.values() if i['issue_type'] == 'decision' and i['status'] == 'closed' and 'outcome' not in (i.get('metadata') or {})]
-    check(ids['unmapped'] in kept and f'for the user: {len(kept)} old decision(s) kept without outcome (model.md:10)' in first_apply.splitlines(),
+    check(ids['unmapped'] in kept and f'for the user: {len(kept)} old decision(s) kept without outcome (model.md Principles)' in first_apply.splitlines(),
           'migrate: the old closed rulings that map to no outcome are counted in the summary, no per-record line', (kept, first_apply[-900:]))
     check(raw(side, 'update', ids['user_held'], '--assignee', '')[0] == 0, 'migrate: the agent makes the gate and clears the hold (the check flags a user holder)')
     check(migrate('--apply')[0] == 0, 'migrate: a rerun clears the hold mark that the cleared holder left')
@@ -1786,7 +1813,7 @@ def t_migrate() -> None:
           'migrate: a marker later than the oldest landing moves back to just before it', setting(side, marker_key))
 
     rc, out, err = migrate('--apply')
-    check(rc == 0 and out.startswith('0 conversion(s) applied') and 'old decision(s) kept without outcome (model.md:10)' in out and 'outcome' not in (items(side)[ids['unmapped']].get('metadata') or {}),
+    check(rc == 0 and out.startswith('0 conversion(s) applied') and 'old decision(s) kept without outcome (model.md Principles)' in out and 'outcome' not in (items(side)[ids['unmapped']].get('metadata') or {}),
           'migrate: a rerun is idempotent, still counts the old rulings kept without outcome and writes none', err + out)
     rc, out, err = migrate('--mark')
     check(rc == 0 and setting(side, 'custom.board.model') == '1', 'migrate: --mark writes the marker last', err + out)

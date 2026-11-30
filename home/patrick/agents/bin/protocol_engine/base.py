@@ -120,7 +120,7 @@ LEAN_CAUSES = ('preference', 'evidence')  # the user's values decide, or a fact 
 # A strong recommendation is a claim: each criterion "true: <evidence>", or "does-not-apply: <reason>" where allowed.
 STRONG_CRITERIA = {
     'noAssumptions': 'every premise checked in current source, a run or an item (name where)',
-    'alternativesFail': 'each other realistic option, listed or not, fails a named criterion (cleanliness test, goal, correctness, consumer need); name the strongest unlisted one and why it fails or was added; a simpler option fails only on a failure shown by a fact or a consumer case the person or the goal names (r4-q13)',
+    'alternativesFail': 'each other realistic option, listed or not, fails a named criterion (cleanliness test, goal, correctness, consumer need); name the strongest unlisted one and why it fails or was added; a simpler option fails only on a failure shown by a fact or a consumer case the person or the goal names',  # r4-q13
     'notPreference': 'the choice does not depend on what the user values',
     'consumerWalk': 'a realistic consumer walk supports it (does-not-apply for internal choices)',
     'rulingsChallenged': 'judged as if no released ruling existed; each related ruling challenged in `priorRulings`, and each that fails raised as a revision',

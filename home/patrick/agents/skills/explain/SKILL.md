@@ -1,7 +1,7 @@
 ---
 name: explain
 description: >-
-  Explain your last message, or anything I name, plainly.
+  Explains the last message, or a named subject, in plain words.
 argument-hint: "[subject]"
 disable-model-invocation: true
 ---

@@ -1,14 +1,14 @@
 ---
 name: question-me
 description: >-
-  Ask me every open decision now, related board items included.
+  Asks the user every open decision now, related board items included.
 argument-hint: "[focus and follow-ups]"
 disable-model-invocation: true
 ---
 
 # Question me
 
-Question me now. Under autopilot, first run Return in
+Under autopilot, first run Return in
 `$HOME/.agents/skills/role/protocols/unattended.md`. In a deciding session
 (lead or solo), run these steps through the decide protocol's Round in `protocol`
 (`$HOME/.agents/skills/role/protocols/decide.md`): resume the open round,
@@ -30,6 +30,8 @@ start one with `--discussion` and step 1's decisions as points, with the
    (`$HOME/.agents/skills/shared/asking.md`).
    Output: each invocation and what it changed.
 3. **Ask** the decisions whose premises are settled under asking.md's
-   [Question format](../shared/asking.md#question-format), through the engine
-   only ([Standing rules](../shared/asking.md#standing-rules)).
+   [Question format](../shared/asking.md#question-format): in a deciding session
+   through the engine only
+   ([Standing rules](../shared/asking.md#standing-rules)), elsewhere in chat
+   under Question format.
    Output: the questions; the held decisions, each with what it waits on.

@@ -1,9 +1,9 @@
 ---
 name: step-back
 description: >-
-  Rethink the direction from scratch: derive the cleanest end state and test it
-  against the whole design. Use before presenting a plan or design, or when
-  the user says "step back".
+  Rethinks the direction from scratch: derives the cleanest end state and
+  tests it against the whole design. Use before presenting a plan or design,
+  or when the user says "step back".
 argument-hint: "[lenses] [focus and follow-ups]"
 ---
 
@@ -28,8 +28,8 @@ Steps 3–13 are the lenses; each outputs its findings, or
    Output: the focus and goal being judged.
 2. **Premises.** List every fact the recommendation and options rely on:
    current behavior, consumers, constraints, and what other owners already do.
-   Confirm or refute each from current source or a run and cite it; name any
-   premise you cannot verify.
+   Confirm or refute each from current source or a run and cite it; ask each
+   premise you cannot verify as a question, and rest no recommendation on it.
    Output: verified and unverified premises with sources.
 3. **Goal (`goal`).** Judge against the goal behind the request and the real
    problem behind the ask.
@@ -49,7 +49,7 @@ Steps 3–13 are the lenses; each outputs its findings, or
 9. **Root fix (`root-fix`).** Trace the cause and recommend its fix, even when
    it lies outside the module or repository.
 10. **Gaps (`gaps`).** Find what the next run or a realistic consumer still
-    needs; record a later need as a deferred follow-up.
+    needs; name each later need in the result.
 11. **Bloat (`bloat`).** Find over-engineering and unnecessary magic.
 12. **Overfit (`overfit`).** Test the design against neighboring cases.
 13. **Clean (`clean`).** Apply each of the six cleanliness tests one by one.
@@ -59,4 +59,5 @@ Steps 3–13 are the lenses; each outputs its findings, or
     Output: what was rechecked or `no change`, or the cycle and its decisive
     trade-offs.
 15. **Result.** Output: the end state with its decisive reasons, the dropped
-    options and why, and what remains unverified or open.
+    options and why, the questions on premises you could not verify, and the
+    later needs.

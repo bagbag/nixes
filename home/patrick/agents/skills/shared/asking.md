@@ -1,8 +1,7 @@
 ## Asking the user
 
 Run for every question round and every approval request (ratification, apply);
-a release asks no question: it runs the decide protocol's Release, which sends a
-record that needs the user to a round. Give each step's output compactly.
+a release asks no question. Give each step's output compactly.
 
 1. **Scope.** Compose the round under the global instructions' Ask in rounds.
    Group by default: take every ready question sharing a premise, root cause,
@@ -25,7 +24,7 @@ record that needs the user to a round. Give each step's output compactly.
    when all options feel wrong.
    Output: each invocation and what it changed; what stays unsure, as
    questions.
-3. **Walk through.** Outside a round (retro, role, cr-review): in chat, readable
+3. **Walk through.** Outside a round (role, cr-review): in chat, readable
    without arc context: items and ids in brackets, the answered question (and
    the posed one if different), one line per decision-protocol step and every
    choice. Define each term, tool feature
@@ -52,10 +51,8 @@ record that needs the user to a round. Give each step's output compactly.
   and claim rests on: the user's words, quoted; the evidence that grounds it
   (source, doc, run or ruling); or your call. Verify or ask anything else
   before stating it; quote only what the user wrote.
-- Every decision with options, paths, trade-offs or planning, in a round or a
-  release, is a question the engine issues. A dialog you open outside the engine
-  for it duplicates the question and cannot be recorded (the quote check refuses
-  its answer). A go to continue is a plain ask in chat.
+- Every decision with options, paths, trade-offs or planning, in a round, is
+  a question the engine issues. A go to continue is a plain ask in chat.
 - End every explanation with an offer to ask; in a round, none.
 
 <!-- @include shared/question-format.md -->

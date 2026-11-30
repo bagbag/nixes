@@ -1,7 +1,7 @@
 ---
 name: release-round
 description: >-
-  Release the last round's decided records, or the named ones, once every
+  Releases this session's decided records, or the named ones, once every
   check holds.
 argument-hint: "[record ids] [focus and follow-ups]"
 disable-model-invocation: true
@@ -9,18 +9,15 @@ disable-model-invocation: true
 
 # Release round
 
-This is my go. A record that needs me (an own ruling not sure, a clause the
-chosen option did not state) leaves the set for a round; the rest releases. The
-release asks no question (asking.md
-[Standing rules](../shared/asking.md#standing-rules)).
+This is the user's go. The release asks no question (asking.md
+[Asking the user](../shared/asking.md#asking-the-user),
+`$HOME/.agents/skills/shared/asking.md`).
 
-Run the release through `protocol` under Release in
+In Claude, the console has already started the release or stamped the open
+one. In Codex, with no console, report the user's words as the go first:
+`protocol pass --origin model-reported` (stdin: `command` release-round, `args`
+the ids, `quote` the user's exact words) starts or stamps it the same way.
+
+Then run the release through `protocol` under Release in
 `$HOME/.agents/skills/role/protocols/decide.md`, giving the outputs of its
-Re-check, Board check and Own rulings steps. The console has already started
-it (on the argument's ids, else every decided record this session holds that
-no release dropped) or stamped the open one; without an open release, start it
-(`protocol start release [<ids>]`).
-
-In Codex there is no console: report my words as the go with `protocol pass
---origin model-reported` (stdin: `command` release-round, `args` the ids, `quote`
-my exact words), then continue.
+Re-check, Board check and Own rulings steps.

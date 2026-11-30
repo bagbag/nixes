@@ -32,34 +32,30 @@ findings or stops.
    Output: ruling ids and owner anchors read, or `<id> moot: <reason>`.
 3. **Do.** Run the open items in dependency order yourself or through item
    workers; you judge how they share the worktree.
-   - Design items (`kind:design`): the design grows with the code in this CR;
-     a separate design CR, the named exception, follows
-     [ordinary-design-requests.md](../../../docs/board/ordinary-design-requests.md).
-     Raise direction choices (architecture where open, the package graph,
-     one-way doors) before the work as questions the items they change wait
-     on, merged only under
-     [Question format](../../shared/question-format.md#question-format).
+   - Design items (`kind:design`): commit the design under
+     [Change requests](../../shared/change-requests.md#change-requests)
+     Design. Raise direction choices (architecture where open, the package
+     graph, one-way doors) before the work as questions the items they change
+     wait on, merged only under
+     [Question format](../../shared/question-format.md#question-format)
+     (`$HOME/.agents/skills/shared/question-format.md`).
      Invoke the step-back skill once on the design before raising questions
-     and once before handover. Commit the design to the topic doc the item
-     names, with its scope, constraints, authority and validation criteria;
-     scratch never holds it.
+     and once before handover.
    - Implementation items: tests alongside the change; changelog and doc
      duties are in the item's acceptance.
-     When writing skill, agent-definition, instruction or engine-printed
-     instruction text, follow [skill-authoring](../../skill-authoring/SKILL.md).
    - Choices: decide what
      [Decision authority](../../shared/decision-protocol.md#decision-authority)
      lets you decide; record each two-way default as a choice record
      (decision-protocol Two-way door: `agents board choose <this CR> ...`) and name the ids in the hand-over; raise every other choice as a question
      the affected part waits on, and continue unaffected parts.
-   - After each pass: run the item's gates (targeted tests through
-     `agents board slot -- <command>`), then commit and close its items
-     under [Change requests](../../shared/change-requests.md#change-requests)
+   - After each pass: commit and close its items under
+     [Change requests](../../shared/change-requests.md#change-requests)
      Items.
    Output: per pass: items, commit sha, gate lines; for a design, what each
    pass changed.
-4. **Evidence.** Run the CR's gates under Acceptance
-   [Evidence and gates](../../shared/acceptance.md#evidence-and-gates); keep
+4. **Evidence.** Run the targeted tests for what the CR touched once
+   (through `agents board slot -- <command>`), then the CR's gates under
+   Acceptance [Evidence and gates](../../shared/acceptance.md#evidence-and-gates); keep
    each command and outcome for the hand-over comment.
    Output: one line per gate: command, exit code, and passed/failed/skipped
    counts for tests.
@@ -70,26 +66,23 @@ findings or stops.
    Apply [Review policy](../../shared/acceptance.md#review-policy) and
    [Convention changes](../../shared/change-requests.md#change-requests).
    Map each addressed finding ID to its repaired scope, evidence and the gates
-   its acceptor reproduces. Resolve a rebase conflict, or fix failed checks,
-   and rerun it. With partial work, hand the CR back under
+   its acceptor reproduces. With partial work, hand the CR back under
    [Actors and holds](../../shared/board-core.md#actors-and-holds).
    Output: `handed over <cr> to <status>`, `waiting <cr> on <id>` or
    `kept <cr> open: <next action>`.
 6. **Remainders.** A gap in this CR's scope is fixed before the hand-over, or
-   the CR goes back unfinished (step 5): a hand-over means its work is done.
+   the CR goes back unfinished (step 5).
    Record every other follow-up, with `--found-in` naming this CR, as a new CR
    (`agents board file`; several items in one `agents board create --graph`), a
-   standalone task (`agents board task`), or a question (`agents board ask`);
-   after the hand-over you no longer hold this CR, so nothing is filed into it.
+   standalone task (`agents board task`), or a question (`agents board ask`).
    Output: new ids, or `none`.
 
 ## Item worker
 
-A worker briefed with items of a CR its session holds (an item has no holder:
-the CR's hold covers it): read the item and its rulings, work by absolute path in the CR's worktree,
-run the gates (targeted tests through `agents board slot -- <command>`), then commit and close under
-[Change requests](../../shared/change-requests.md#change-requests) Items;
-report to the session. It does not hand over, rebase or land.
+A worker briefed with items of a CR its session holds (the CR's hold covers
+them) runs steps 2 and 3 on those items, by absolute path in the CR's
+worktree, and reports to the session, choice record ids included. It does
+not hand over, rebase or land.
 
 ## Worktree
 
@@ -112,7 +105,8 @@ report to the session. It does not hand over, rebase or land.
   consequence on the CR.
 - The retry limit: follow it, recording in the CR's `notes`.
 
-Questions hold the affected items (`agents board wait <item> --on <question>`). Continue the rest; before handover, unclaim the CR (`--resume "<next action>"`) or ask the planner to move the waiting item.
+Questions hold the affected items (`agents board wait <item> --on <question>`). Continue the rest; a waiting item stops the hand-over: follow
+[Hand-over and acceptance](../../shared/board-core.md#hand-over-and-acceptance) step 2.
 A failed setup: fix it or raise the blocker as a question, then claim the CR
 again to rerun setup.
 

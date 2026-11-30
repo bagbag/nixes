@@ -2,7 +2,7 @@
 
 ## Testing
 
-- Passes before hand-over run only the targeted tests covering what they touch, each command through
+- Before hand-over, run the targeted tests covering what the change touched once (not per pass), each command through
   `agents board slot --` (a machine-wide test pool; it waits for a free unit and runs niced):
   `agents board slot -- nix develop .#agent-tests --command python3 -B -m pytest -n auto -m <group> home/patrick/agents/bin/test-agent-configs.py`
   (or `-k <test>`; the groups are the markers in `home/patrick/agents/pytest.ini`) and

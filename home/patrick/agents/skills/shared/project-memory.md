@@ -16,14 +16,15 @@
 - Reuse suitable owners; organize by product or technical boundary. Use one
   document for small projects or topics. Each level adds specificity and links
   its parent; entry points link owners.
-- Keep commitments and milestones understandable without scratch. Separate
+- Keep commitments, milestones and contracts complete without scratch;
+  scratch links are optional context. Separate
   product non-goals, milestone exclusions, committed deferrals, eventual
   outcomes, approved checkpoints and currently authorized work.
 - Goals state outcomes, not execution permission. A child plan narrows a parent
   commitment only through a newer user decision. Closing an arc retires no
   milestone commitment; distinguish independently active milestones.
-- For a narrow path-validation checkpoint, retain integrity, authority and later
-  acceptance requirements in their approved sequence.
+- A checkpoint that proves only a path keeps the remaining integrity,
+  authority and acceptance requirements in their approved order.
 - Record ratified goal and sequencing changes in their owner before dependent
   work, including sequencing changes with unchanged product goals. Track an
   approved checkpoint as its CR's acceptance, as a task when it
@@ -56,8 +57,8 @@
   (design items, questions); superseded and stale material moves to a clearly
   labelled `history/`.
 - Use English names; domain and legal prose may retain its language.
-- Establish implementation reality from source and executable checks. Label
-  unproven mechanisms "design intent — validation-pending".
+- Label a mechanism that source and executable checks do not prove "design
+  intent — validation-pending".
 
 ## Arc state
 
@@ -71,7 +72,7 @@
   board. Drop each line once its work is
   recorded elsewhere; finished work and history stay out. Distinguish executed
   evidence from author reports and intent. It holds no operating rules.
-- Arcs may run in parallel. Each arc has its own topic and milestone or CR; its plans,
+- Each arc has its own topic and milestone or CR; its plans,
   drafts, reviews and evidence go in a scratch folder
   (`agents scratch dir --for <id>`).
 - Use lowercase kebab-case slugs.
@@ -80,15 +81,14 @@
 
 | Event | Action |
 |---|---|
-| Work changes state | Update beads. |
+| Work changes state | Update the board. |
 | Plan/decision change, material completion, failed check, changed blocker, recovery boundary | Refresh the checkpoint file. |
 | Decision before dependent dispatch | Record it and reconcile the plan; put trivial defaults in the item and consequential rulings in a decision record. |
-| New evidence | Append to its report; link from issue or board. |
+| New evidence | Append to its report; link it from the board item. |
 | Ratified conclusion changes reality | Promote needed implementation/operation/maintenance conclusions into their canonical owner in the same pass; retain working evidence. |
 | Removal of sole legacy provenance | Preserve in its owner or `history/` first. |
 
-Link evidence where it changes interpretation. Scratch links provide optional
-context; keep contracts complete without them.
+Link evidence where it changes interpretation.
 
 ## Recovery
 

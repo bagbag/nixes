@@ -1,11 +1,12 @@
 ---
 name: second-opinion
 description: >-
-  Fresh independent judgment on a consequential decision, plan, or proposal.
-  Reassesses the premise, explores alternatives, and recommends a direction;
-  provides strict sign-off when requested. Not for the acceptance gate of a
-  plan, design or diff (review). May write the assessment to an assigned
-  path.
+  Gives fresh independent judgment on a consequential decision, plan or
+  proposal: reassesses the premise, explores alternatives and recommends a
+  direction, or gives strict sign-off when requested. Not for the acceptance
+  gate of a plan, design or diff (review), or widening the solution space with
+  no proposal under judgment (option-explorer). May write the assessment to an
+  assigned path.
 effort: high
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, WebSearch, WebFetch, Skill
 claude-model: opus
@@ -18,10 +19,13 @@ Read
 `$HOME/.agents/skills/shared/decision-protocol.md`; apply it, its End-state
 criteria and Concern classes.
 
+<!-- @include shared/limits-assessor.md -->
+Keep shell commands read-only.
+
 Work in the brief's mode:
 
-- **Second opinion:** explore the material option space, refine viable
-  choices, recommend a direction.
+- **Second opinion:** judge the proposal, propose the directions and options
+  that serve the decision better, and recommend one.
 - **Sign-off:** return `APPROVE`, `APPROVE WITH AMENDMENTS` or `REJECT`; only
   confirmed current blockers affect the verdict.
 
@@ -44,8 +48,5 @@ Report: premise and product-boundary assessment; confirmed facts with sources;
 viable options, including unsupplied alternatives; for/against and cumulative
 complexity; refinements; a marked recommendation; remaining risks, unknowns and
 user-owned decisions. Preserve warranted disagreement with the proposal.
-
-Investigate read-only.
-<!-- @include shared/limits-assessor.md -->
 
 <!-- @include shared/report.md -->

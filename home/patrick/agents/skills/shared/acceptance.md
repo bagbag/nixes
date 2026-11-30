@@ -1,5 +1,8 @@
 ## Acceptance
 
+Choose each result's acceptance gate by its stakes and the evidence that
+settles it.
+
 ### Review policy
 
 Use one acceptance gate per coherent target (plus `verify` for claims it leaves
@@ -59,7 +62,8 @@ open), sized to stakes; a role protocol may tighten it.
   surfaces the broken gate would cover.
 - Run each gate once per tree, at hand-over; on a board, the handover's stored
   check is that run. While implementing, run only a new test's first run where
-  the Tests rule in AGENTS.md asks for it, and checks before an irreversible
+  the Tests rule in AGENTS.md asks for it, the targeted tests for what the
+  change touched once before hand-over, and checks before an irreversible
   write; after a failed check, run the failing tests, then hand over again.
   Read the stored result instead of rerunning a pass on the same tree and
   base; reproduce a decisive check only under the first bullet.

@@ -395,7 +395,7 @@ def apply_update(ctx: Context, update, where: str, keys: dict) -> tuple[int, str
         fail(f"{where}: {q['id']} is answered: a ruling of yours that would change after the answers is a finding: add it as a new "
              'question (an update without `id`), which is checked and asked before Record')
     if q['status'] in ('asked', 'answered'):
-        fail(f"{where}: {q['id']} is {q['status']}; restart it first (protocol restart {q['id']})")
+        fail(f"{where}: {q['id']} is {q['status']}; restart it first (protocol restart {q['id']} --quote \"<the user's exact words>\")")
     if update.get('remove'):
         if update.get('ruling'):
             retire(ctx, q, update, where)

@@ -47,8 +47,8 @@ RETIRED_SKILL_PATHS = (
 RETIRED_REFERENCES = re.compile(
     r"skills/(goal-lead|goal-agent|supervisor|autopilot|beads-migrate)/|worker-arcs\.md|goal-relay\.md|board-health"
 )
-IMPLICIT_SKILLS = {"architect", "challenge-rulings", "define-goal", "explore-options", "ground", "second-opinion", "staged-review",
-                   "step-back"}
+IMPLICIT_SKILLS = {"architect", "challenge-rulings", "define-goal", "explore-options", "ground", "second-opinion", "skill-authoring",
+                   "staged-review", "step-back"}
 sys.dont_write_bytecode = True
 
 
@@ -150,6 +150,9 @@ def validate_skills(root: Path) -> None:
     if len(names) != len(skill_files):
         raise ValueError(f"{skills_dir}: duplicate skill names")
 
+    if names != EXPLICIT_ONLY_SKILLS | IMPLICIT_SKILLS:
+        raise ValueError(f"{skills_dir}: skills without an invocation policy: {sorted(names - EXPLICIT_ONLY_SKILLS - IMPLICIT_SKILLS)}, "
+                         f"policies without a skill: {sorted(EXPLICIT_ONLY_SKILLS | IMPLICIT_SKILLS - names)}")
     for name in EXPLICIT_ONLY_SKILLS | IMPLICIT_SKILLS:
         policy = skills_dir / name / "agents" / "openai.yaml"
         validate_invocation_policy(policy, name in IMPLICIT_SKILLS)
@@ -291,13 +294,15 @@ def test_generated_agents(root: Path, generator) -> None:
         if guarded != ("readonly-guard.sh" in document):
             raise ValueError(f"Claude {claude_name} readonly Bash hook must be {'on' if guarded else 'off'}")
 
+    # Scout and explore answer in their response; they may keep working files in scratch (ruling nixes-bt6aa), so they write but never edit.
     for codex_name, claude_name in {"scout": "scout", "explorer": "Explore"}.items():
-        if parsed[f"{codex_name}.toml"]["sandbox_mode"] != "read-only":
-            raise ValueError(f"{codex_name} must remain response-only and read-only")
+        if parsed[f"{codex_name}.toml"]["sandbox_mode"] != "workspace-write":
+            raise ValueError(f"{codex_name} must reach its scratch folder")
         document = claude[f"{claude_name}.md"]
         metadata = yaml.safe_load(document.split("---", 2)[1])
-        if {"Write", "Edit"}.intersection(metadata["tools"].split(", ")):
-            raise ValueError(f"Claude {claude_name} must remain response-only")
+        tools = set(metadata["tools"].split(", "))
+        if "Write" not in tools or "Edit" in tools:
+            raise ValueError(f"Claude {claude_name} writes scratch files and edits nothing")
         if "readonly-guard.sh" not in document:
             raise ValueError(f"Claude {claude_name} lost its readonly Bash hook")
 
@@ -2079,6 +2084,13 @@ def test_guard_hooks(root: Path) -> None:
     if readonly_search is not None:
         raise ValueError("readonly-guard blocked a read-only search")
 
+    for command, denied in (("rg pattern source > ~/.local/state/agents/scratch/x/hits.txt", False),
+                            ("rg pattern source | tee \"$HOME/.local/state/agents/scratch/x/hits.txt\"", False),
+                            ("rg pattern source > hits.txt", True)):
+        decision = run_hook(hooks / "readonly-guard.sh", {"hook_event_name": "PreToolUse", "tool_input": {"command": command}})
+        if (decision is not None) != denied:
+            raise ValueError(f"readonly-guard: output into scratch passes, elsewhere it is denied: {command}: {decision}")
+
 
 @pytest.mark.board
 def test_shared_board(root: Path) -> None:
@@ -2172,7 +2184,7 @@ def test_shared_board(root: Path) -> None:
     parent = [{"id": "fx-p", "labels": ["topic:a", "queue:ben"]}]
     made_plans = []
 
-    def fake_plan(plan, board_=None, verb="create", holds=(), dry_run=False):
+    def fake_plan(plan, board_=None, verb="create", holds=(), dry_run=False, resume=None):
         made_plans.append(json.loads(json.dumps(plan)))
         return {"item": "fx-new"}, {}, []
 
@@ -4838,7 +4850,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 held_rows = variant(**{"Held task": {"notes": "Waits on the cache."}})
                 for actor, handed_back in (("aaaa1111/build-12345678", True), ("aaaa1111", True), ("lead0001", False)):
                     fake = Fake(held_rows)
-                    code, output, errors = invoke(["wait", held_task, "--on", question, "--for", "needs the cache"], fake, actor)
+                    code, output, errors = invoke(["wait", held_task, "--on", question, "--for", "needs the cache", *(["--resume", "use the cache"] if handed_back else [])], fake, actor)
                     unclaims = [w for w in fake.writes() if w[0] == "update" and w[2:4] == ["--assignee", ""]]
                     if code or bool(unclaims) != handed_back or (handed_back and (unclaims[0][1] != held_task or "handed back" not in output)):
                         raise ValueError(f"board wait by {actor} on a held item: {fake.calls} {errors}")
@@ -5426,7 +5438,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 for old, group in (("land", "cr"), ("refresh", "cr"), ("reject", "cr"), ("record", "ruling"), ("revise", "ruling"),
                                    ("release", "ruling"), ("supersede", "ruling")):
                     result = refusal([old, "x-1", "two words"])
-                    if result != (2, f"board: no verb '{old}'; run: board {group} {old} x-1 'two words'\n", []):
+                    if result != (2, f"board: no verb '{old}'; run: agents board {group} {old} x-1 'two words'\n", []):
                         raise ValueError(f"board {old} refusal: {result}")
                 for argv, message in ((["ready", "fx-1", "a note", "-m"], "board: no verb 'ready'; run: agents board bd ready fx-1 'a note' -m\n"),
                                       (["ready"], "board: no verb 'ready'; run: agents board bd ready\n")):
@@ -5610,7 +5622,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 # never plainly; --resume is for that hand-back only. board claim shows the latest next action.
                 fake = Fake(fixture)
                 code, _, errors = invoke(["unclaim", ids["Held task"]], fake, "aaaa1111")
-                if code != 1 or fake.writes() or "agents board wait <item> --on" not in errors:
+                if code != 1 or fake.writes() or f"agents board wait {ids['Held task']} --on <target>" not in errors:
                     raise ValueError(f"board unclaim of the session's own work in progress must ask for block or --resume: {fake.writes()}\n{errors}")
                 fake = Fake(fixture)
                 invoke(["unclaim", ids["Held task"], "--resume", "rerun the probe"], fake, "aaaa1111")
@@ -9433,7 +9445,7 @@ def test_board_next(root: Path, board_env) -> None:
             step = json.loads(out)["steps"].get("ratify") if code == 0 else None
             if step is None or any(one.get("command", "").endswith(" no") for one in step["options"]):
                 raise ValueError(f"next must not print ratify no for a choice with no Reversal: {code} {errors} {step}")
-            if not {"claim", "handover", "return", "review open", "cr land", "unclaim", "take", "ruling release", "gate resolve", "undefer", "close", "ratify"} <= printed:
+            if not {"claim", "handover", "return", "review open", "cr land", "unclaim", "take", "gate resolve", "undefer", "close", "ratify"} <= printed:
                 raise ValueError(f"the printed commands must cover the verbs of the steps: {sorted(printed)}")
             # The writes print what their writer does next, or who acts next, from STEPS: claim (a session's step), the look-after child's return,
             # hand-over and return (another actor's step: no command), wait (its own sentence only).
@@ -12182,7 +12194,7 @@ def test_protocol(root: Path, part: str) -> None:
                 refused(*spelled, stdin=answers, needle="protocol: error:")
             result = json.loads(proto("--origin", "dialog", "answer", stdin=answers).stdout)
             if result["step"] != "check" or result["questions"][0]["answer"] != "Keep" or "· Check.\n" not in result["note"] or "after the last answer" in result["note"] \
-                    or result["pending"] != {"id": result["pending"]["id"], "command": "challenge-rulings", "args": "q1 and my rulings on them"} \
+                    or result["pending"] != {"id": result["pending"]["id"], "command": "challenge-rulings", "args": "q1 and your own rulings on them"} \
                     or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", result["questions"][0]["answeredAt"] or ""):
                 raise ValueError(f"protocol answer: {result}")
             if not result["echo"].startswith("Your answers:\n") or not result["echo"].endswith(": Keep (recommended)") or "1. " in result["echo"]:
@@ -12191,7 +12203,7 @@ def test_protocol(root: Path, part: str) -> None:
             # A run without the pending id (typed, other args) is an extra pass: the challenge after answers stays pending.
             proto("pass", "--origin", "press", stdin={"command": "challenge-rulings", "args": "", "pending": None})
             proto("step", stdin={"pass": "challenge-rulings", "updates": [], "checked": ["the answer"]}, observe=False)
-            if shown()["step"] != "check" or (shown()["pending"]["command"], shown()["pending"]["args"]) != ("challenge-rulings", "q1 and my rulings on them"):
+            if shown()["step"] != "check" or (shown()["pending"]["command"], shown()["pending"]["args"]) != ("challenge-rulings", "q1 and your own rulings on them"):
                 raise ValueError(f"protocol: an unstamped challenge-rulings run must not settle the pending challenge: {shown()}")
             out = proto("step", stdin={"pass": "challenge-rulings", "updates": [], "checked": ["the answer"]}).stdout  # C: nothing found
             if "challenge-rulings (after answers): no change" not in out.splitlines()[0] or shown()["step"] != "record":
@@ -12472,7 +12484,7 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"protocol scoped rerun on the released question: {scoped_batch}\n{scoped_texts}")
             proto("answer", "--origin", "dialog", cwd=repo, stdin={"marker": "round:r3:4", "answers": {"B?": "Keep"}})
             after = shown(cwd=repo)
-            if after["step"] != "check" or after["pending"]["command"] != "challenge-rulings" or after["pending"]["args"] != "q3 q4 q5 and my rulings on them":
+            if after["step"] != "check" or after["pending"]["command"] != "challenge-rulings" or after["pending"]["args"] != "q3 q4 q5 and your own rulings on them":
                 raise ValueError(f"protocol: the challenge over the answered set follows the last answer: {after}")
             proto("step", cwd=repo, stdin={"pass": "challenge-rulings", "updates": [], "checked": ["the answers"]})
             if shown(cwd=repo)["step"] != "record":
@@ -14035,7 +14047,7 @@ def test_protocol(root: Path, part: str) -> None:
                     or {r["id"]: r["state"] for r in view["records"]} != {"fx-d1": "set", "fx-d3": "dropped"} \
                     or not next(r["reason"] for r in view["records"] if r["id"] == "fx-d3").startswith("own ruling not sure: reveal issues"):
                 raise ValueError(f"an unsure ruling sends its record to a round and asks nothing: {view}")
-            refused("start", "round", "--discussion", stdin={"points": [{"text": "x"}]}, needle="takes the same records again", cwd=repo)
+            refused("start", "round", "--discussion", stdin={"points": [{"text": "x"}]}, needle="takes the rest", cwd=repo)
             proto("abandon", cwd=repo)
             if json.loads((session_dir / "state.json").read_text()).get("dropReasons"):
                 raise ValueError("an abandoned release drops nothing")
@@ -14693,7 +14705,7 @@ def test_protocol(root: Path, part: str) -> None:
                     raise ValueError("a Codex go naming another record set must leave the release at Go")
             for words_quoted in ("go ahead", "Don't run /release-round yet"):
                 refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": words_quoted},
-                        needle="typed /release-round", **codex_repo)
+                        needle="typed $release-round", **codex_repo)
                 if shown(**codex_repo)["step"] != "go":
                     raise ValueError("a Codex go whose quote does not begin with /release-round must leave the release at Go")
             refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "fx-other", "quote": "/release-round fx-c1"},
@@ -14705,7 +14717,8 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError("a Codex go naming comma-separated ids beyond the release must leave the release at Go")
             refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "/release-round fx-other,fx-c1"},
                     needle="is open on fx-c1", **codex_repo)
-            proto("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "/release-round fx-c1"}, **codex_repo)
+            # Codex invokes the skill as $release-round; that quote is the go too.
+            proto("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": "", "quote": "$release-round fx-c1"}, **codex_repo)
             result = json.loads(proto("show", "--json", **codex_repo).stdout)
             if result["step"] != "owners":
                 raise ValueError(f"protocol Codex release goes on after the reported go: {result}")
@@ -15575,7 +15588,7 @@ def test_protocol(root: Path, part: str) -> None:
             if [q["question"] for q in view["batch"]["questions"]] != ["Third?"]:
                 raise ValueError(f"the checked question is asked in the next batch: {view['batch']}")
             proto("answer", "--origin", "dialog", **texts, stdin={"marker": view["batch"]["marker"], "answers": {"Third?": "Keep"}})
-            if shown(**texts)["pending"]["args"] != f"{q1} {q2} {third['id']} and my rulings on them":
+            if shown(**texts)["pending"]["args"] != f"{q1} {q2} {third['id']} and your own rulings on them":
                 raise ValueError("the challenge after the last answer covers the whole answered set")
             after_answers(**texts)
             proto("abandon", **texts)
@@ -15598,7 +15611,7 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError(f"only the added question is asked: {view['batch']}")
             proto("answer", "--origin", "dialog", **texts, stdin={"marker": view["batch"]["marker"], "answers": {"Helper?": "Keep"}})
             view = shown(**texts)
-            if (view["pending"]["command"], view["pending"]["args"]) != ("challenge-rulings", f"{q1} {q2} {helper} and my rulings on them"):
+            if (view["pending"]["command"], view["pending"]["args"]) != ("challenge-rulings", f"{q1} {q2} {helper} and your own rulings on them"):
                 raise ValueError(f"the challenge over the whole answered set runs again: {view['pending']}")
             after_answers(**texts)
             if shown(**texts)["step"] != "record":
@@ -15694,7 +15707,7 @@ def test_protocol(root: Path, part: str) -> None:
             note = json.loads(proto("answer", "--origin", "dialog", **texts, stdin={"marker": shown(**texts)["batch"]["marker"],
                                                                                         "answers": {"Final?": "Keep"}}).stdout)["note"]
             view = shown(**texts)
-            if (view["pending"]["command"], view["pending"]["args"]) != ("challenge-rulings", f"{q1} and my rulings on them") \
+            if (view["pending"]["command"], view["pending"]["args"]) != ("challenge-rulings", f"{q1} and your own rulings on them") \
                     or view["step"] != "check":
                 raise ValueError(f"the last answer is followed by the challenge over the answered set: {view['pending']}")
             out = proto("step", **texts, stdin={"pass": "challenge-rulings", "checked": ["the answer"], "updates": [question("Found?", **{"for": point})]}).stdout
@@ -15706,7 +15719,7 @@ def test_protocol(root: Path, part: str) -> None:
             converge(**texts)
             view = shown(**texts)
             proto("answer", "--origin", "dialog", **texts, stdin={"marker": view["batch"]["marker"], "answers": {"Found?": "Keep"}})
-            if (shown(**texts)["pending"]["command"], shown(**texts)["pending"]["args"]) != ("challenge-rulings", f"{q1} {found_id} and my rulings on them"):
+            if (shown(**texts)["pending"]["command"], shown(**texts)["pending"]["args"]) != ("challenge-rulings", f"{q1} {found_id} and your own rulings on them"):
                 raise ValueError("the pass runs once more after the finding's answer")
             after_answers(**texts)
             view = shown(**texts)
@@ -15886,15 +15899,15 @@ def test_protocol(root: Path, part: str) -> None:
             if "Problem:" not in batch["notice"] or "(changed" in batch["notice"]:
                 raise ValueError(f"the rule question's re-ask prints whole, unmarked (r36-q195):\n{batch['notice']}")
             proto("answer", "--origin", "dialog", stdin={"marker": batch["marker"], "answers": {batch["questions"][0]["question"]: "Keep"}}, **rules)
-            # nixes-v4fqc: the pass after the last answer names the answered questions and my rulings on them (its argument, its scope).
+            # nixes-v4fqc: the pass after the last answer names the answered questions and your own rulings on them (its argument, its scope).
             # An answered question stays as answered, rulings included: a ruling of mine that would change is a finding, a new question
             # checked and asked before Record.
             now = shown(**rules)
-            scope_line = f"This pass covers {rule_q['id']} {store_c['id']} and my rulings on them"
+            scope_line = f"This pass covers {rule_q['id']} {store_c['id']} and your own rulings on them"
             scope_value = json.loads(proto("scope", "--origin", "plugin", stdin={"command": "challenge-rulings", "pending": now["pending"]["id"]}, **rules).stdout)["text"]
-            if now["pending"] != {"id": now["pending"]["id"], "command": "challenge-rulings", "args": f"{rule_q['id']} {store_c['id']} and my rulings on them"} \
+            if now["pending"] != {"id": now["pending"]["id"], "command": "challenge-rulings", "args": f"{rule_q['id']} {store_c['id']} and your own rulings on them"} \
                     or scope_line not in scope_value:
-                raise ValueError(f"the pass after the last answer names the answered questions and my rulings on them: {now['pending']} / {scope_value!r}")
+                raise ValueError(f"the pass after the last answer names the answered questions and your own rulings on them: {now['pending']} / {scope_value!r}")
             changed_ruling = {"ruling": "Both stores keep their answer.", "why": "The answers entail it.", "alternative": "Ask again.",
                               "fails": "Remove manual burden.", "evidence": "The answers."}
             for stdin, needle in (
@@ -17907,7 +17920,9 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("parent-child.only-move", {("create", "graph"): refused(["create", "--graph", plan_file([node("c", "change-request")], [{"from_id": "r-t", "to_key": "c", "type": "parent-child"}])], "agents board move", actor=None),
                                    ("link", "any"): refused(["link", "r-t", "r-cr", "--type", "parent-child"], "agents board move", actor=None),
                                    ("unlink", "any"): refused(["unlink", "r-cr-item", "r-cr"], "agents board move", actor=None)})
-    add("parent-child.leave", {("move", "any", "task"): every(refused(["move", "r-item", "--to", "r-cr"], "r-held", actor=agent),
+    add("parent-child.leave", {("move", "out"): every(refused(["move", "r-crx", "--out"], "is closed", issues=W(("r-crx", "r-ms", "parent-child")), actor=lead),
+                                                      wrote(["move", "r-cr", "--out"], batch_has("dep remove r-cr r-ms"), issues=W(("r-cr", "r-ms", "parent-child")), actor=lead)),
+                               ("move", "any", "task"): every(refused(["move", "r-item", "--to", "r-cr"], "r-held", actor=agent),
                                                               wrote(["move", "r-cr-item", "--to", "r-cr2"], update_has("r-cr-item", "--parent", "r-cr2"), actor=planner)),  # a planner moves an item of an unheld request
                                **{("move", "any", kind): refused(["move", subject, "--to", target], "is closed", actor=None)  # only an open record changes its parent
                                   for kind, subject, target in (("no-commit", "r-tdone", "r-cr"), ("cr", "r-crx", "r-ms"), ("decision", "r-qx", "r-cr"),
@@ -18122,7 +18137,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     landed_git = ((board, "main_of", lambda b: hand_dir), (board, "target_branch", lambda b, m: "main"), (board, "view_rev", lambda *a: "b1"),
                   (board, "git_text", lambda root, *a, **k: f"t1 refs/heads/{board.cr_branch('r-ir')}\n" if a[:1] == ("for-each-ref",) else ""),
                   (board, "fetch_board", lambda main: None))
-    add("status.row", {**{("wait", form): wrote(["wait", "r-theld", "--on", "r-t2", "--for", "x"], update_has("r-theld", "--assignee", ""), actor=agent) for form in ("same-cr", "other-cr", "cr")},
+    add("status.row", {**{("wait", form): wrote(["wait", "r-theld", "--on", "r-t2", "--for", "x", "--resume", "after r-t2"], update_has("r-theld", "--assignee", ""), actor=agent) for form in ("same-cr", "other-cr", "cr")},
                        ("close", "one-id"): refused(["close", "r-item", "--reason", "closed by a non-holder session"], "r-held", actor=agent),
                        ("close", "ids"): refused(["close", "r-t", "r-item", "--reason", "closed by a non-holder session"], "r-held", actor=agent),
                        **{("reopen", "any", kind): refused(["reopen", subject], None, actor=agent) for kind, subject in (("task", "r-crx-item"), ("decision", "r-qx"), ("milestone", "r-msx"))},
@@ -18203,7 +18218,8 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                         ("route", "any"): every(refused(["route", "ben", "r-item"], "r-held", actor=lead, shared=stub),
                                                 wrote(["route", "ben", "r-item"], update_has("r-item", "--add-label queue:ben", "--remove-label queue:anna"), issues=W(r_item={"labels": ["queue:anna"]}), actor=solo, shared=stub)),  # the holder routes its own item
                         })
-    add("held-record.write", {**{("move", "any", kind): (refused(["move", "r-theld", "--to", "r-cr"], "aaaa1111", actor=planner) if kind in ("task", "no-commit")
+    add("held-record.write", {("move", "out"): refused(["move", "r-held", "--out"], "solo0001", issues=W(("r-held", "r-ms", "parent-child")), actor=agent),
+                              **{("move", "any", kind): (refused(["move", "r-theld", "--to", "r-cr"], "aaaa1111", actor=planner) if kind in ("task", "no-commit")
                                                          else refused(["move", "r-held", "--to", "r-ms"], "solo0001", actor=agent)) for kind in ("task", "no-commit", "cr")},
                               ("update", "content"): refused(["update", "r-theld", "--title", "x"], "aaaa1111", actor=planner),
                               ("update", "label"): refused(["update", "r-theld", "--label", "topic:x"], "aaaa1111", actor=planner),
@@ -18282,7 +18298,20 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                                           issues=W(r_held={"metadata": {"hold": "work", "deep_review": "the failure path"}}), actor=solo)})  # unclaim keeps the mark (nixes-fy01y)
     add("meta.resume", {("claim", "any"): wrote(["claim", "r-t"], update_has("r-t", "--unset-metadata", "resume"), issues=W(r_t={"metadata": {**NC, "resume": "next"}}), actor=agent),
                         ("unclaim", "any"): refused(["unclaim", "r-theld"], "--resume", actor=agent),  # one's own work in progress goes back with a resume note
-                        ("unclaim", "resume"): wrote(["unclaim", "r-theld", "--resume", "next action"], update_has("r-theld", "resume=next action"), actor=agent)})
+                        ("unclaim", "resume"): wrote(["unclaim", "r-theld", "--resume", "next action"], update_has("r-theld", "resume=next action"), actor=agent),
+                        # every hand-back of one's own work takes the note, and only a call that hands some back takes one (r82-q206)
+                        ("wait", "resume"): every(wrote(["wait", "r-theld", "--on", "r-t2", "--for", "x", "--resume", "next action"], update_has("r-theld", "resume=next action"), actor=agent),
+                                                  refused(["wait", "r-t", "--on", "r-t2", "--for", "x", "--resume", "n"], "hands none back", actor=agent)),
+                        ("ask", "resume"): every(refused([*ASK, "--holds", "r-theld"], "--resume", actor=agent),
+                                                 refused([*ASK, "--holds", "r-t", "--resume", "n"], "hands none back", actor=agent)),
+                        ("create", "resume"): every(refused(["create", "--graph", plan_file([node(kind="decision")]), "--holds", "r-theld"], "--resume", actor=agent),
+                                                    refused(["create", "--graph", plan_file([node(kind="decision")]), "--holds", "r-t", "--resume", "n"], "hands none back", actor=agent)),
+                        ("ruling revise", "resume"): every(refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "r-t", "--resume", "n"],
+                                                                   "hands none back", actor=lead),
+                                                           refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "r-t"],
+                                                                   "--resume", actor=lead, issues=W(**holding("r-t", lead)))),
+                        # a supersede takes no note: it refuses while it would hand back the caller's own work in progress
+                        ("ruling supersede", "any"): refused(SUPERSEDE, "hand it back first", writes=by_design, actor=solo, issues=W(("r-held", "r-rule", "relates-to"), **held_new))})
     add("meta.sent-at", {("send", "any"): wrote(["send", "ben", "r-t"], update_has("r-t", "for:ben", "sent_at="), actor=lead, shared=stub)})
     long_comment = {
         ("comment", "any"): refused(["comment", "r-t", "-m", long_text], str(board.FIELD_LIMIT + 1), actor=None),
@@ -18294,6 +18323,10 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         ("claim", "agreed"): refused(["claim", "r-ir", "--agreed", long_text], "characters", actor=agent),
         ("take", "agreed"): refused(["take", "r-held", "--agreed", long_text], "characters", actor=lead),
         ("unclaim", "resume"): refused(["unclaim", "r-theld", "--resume", long_text], "characters", actor=agent),
+        ("wait", "resume"): refused(["wait", "r-theld", "--on", "r-t2", "--for", "x", "--resume", long_text], "characters", actor=agent),
+        ("ask", "resume"): refused([*ASK, "--holds", "r-theld", "--resume", long_text], "characters", actor=agent),
+        ("create", "resume"): refused(["create", "--graph", plan_file([node(kind="decision")]), "--holds", "r-theld", "--resume", long_text], "characters", actor=agent),
+        ("ruling revise", "resume"): refused(["ruling", "revise", "r-rule", "--title", "t", "--body-file", str(body), "--holds", "r-t", "--resume", long_text], "characters", actor=lead),
         ("unclaim", "agreed"): refused(["unclaim", "r-held", "--agreed", long_text], "characters", actor=lead),
         ("handover", "any"): refused(["handover", "r-held", long_text], "characters", issues=W(**items_closed)),
         ("cr request-review", "any"): None,

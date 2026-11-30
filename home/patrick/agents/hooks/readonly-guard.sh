@@ -11,10 +11,15 @@ cmd=$(jq -r '.tool_input.command // ""' <<<"$input")
 [[ -n "$cmd" ]] || exit 0
 
 deny() {
-  jq -cn --arg r "readonly-guard: investigation shell mutation blocked: $1. Use file-editing tools for assigned artifacts. Return implementation work to the lead. If this command was read-only or an authorized verification check, report the rejection instead of working around the guard." \
+  jq -cn --arg r "readonly-guard: investigation shell mutation blocked: $1. Use file-editing tools for assigned artifacts. Return implementation work to the invoker. If this command was read-only or an authorized verification check, report the rejection instead of working around the guard." \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
   exit 0
 }
+
+# Output into the agents scratch folder is a working file, not a mutation: drop redirections and tee targets there first.
+root="${XDG_STATE_HOME:-$HOME/.local/state}/agents/scratch"
+scratch_re="[\"']?(~/\.local/state|\\\$HOME/\.local/state|\\\$\{HOME\}/\.local/state|${root%/agents/scratch})/agents/scratch/[^\"'[:space:];&|<>]*[\"']?"
+cmd=$(sed -E "s#[&12]?>{1,2}[[:space:]]*${scratch_re}##g; s#(tee([[:space:]]+-a)?)[[:space:]]+${scratch_re}##g" <<<"$cmd")
 
 # Strip quoted segments first: a mutation verb or ">" inside quotes is data —
 # grep patterns, awk expressions, commit-message searches — not a command.

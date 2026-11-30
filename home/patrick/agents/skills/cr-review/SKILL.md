@@ -1,7 +1,7 @@
 ---
 name: cr-review
 description: >-
-  Review a change request yourself and walk me through it, so I decide Accept or Return.
+  Reviews a change request and walks the user through it, so they decide Accept or Return.
 argument-hint: "<change request>"
 disable-model-invocation: true
 ---
@@ -10,9 +10,8 @@ disable-model-invocation: true
 
 Run in a deciding session (lead or solo). The argument names the change
 request (CR), in any status. Review it yourself, reading everything. Claim
-nothing until Decide. This is the user's review, distinct from agent review
-(`agents board cr request-review`); the board's term for the user's open
-review folder is User review (accept.md).
+nothing until Decide. The board's term for the user's open review folder is
+User review (accept.md).
 
 1. **Read** as review protocol step 2
    (`$HOME/.agents/skills/role/protocols/review.md`) without its claim: the
@@ -20,8 +19,7 @@ review folder is User review (accept.md).
    acceptance, brief, released rulings and their owners, the author's evidence
    comments and any Return findings (`agents board show <cr> --comments
    --full`). Take the diff by the CR's `view`: `code`, the full diff and the
-   incoming commits (the row's delta is no walkthrough record: `review open`
-   overwrites the recorded look with the opened tip), plus the range-diff when
+   incoming commits (the row's delta is no walkthrough record), plus the range-diff when
    a refresh changed the CR meanwhile; `result`, the outcome; a design CR, the doc diff. Widen
    where the change meets the rest. Check the named evidence under
    [Evidence and gates](../shared/acceptance.md#evidence-and-gates)
@@ -53,36 +51,41 @@ review folder is User review (accept.md).
    [Changed premises](../shared/decision-protocol.md#changed-premises)
    (`$HOME/.agents/skills/shared/decision-protocol.md`).
    Output: the walkthrough; for a design, the round's answers.
-4. **Recommend:** accept, accept with follow-ups (owner, what each
-   blocks), or return, with reasons and the findings it rests on.
+4. **Recommend:** accept, accept with follow-ups (each its own item outside the
+   CR: owner, what it blocks), or return, with reasons and the findings it
+   rests on.
    Output: the recommendation.
 5. **Decide.** Settle every real decision in a question round on the CR
-   (`--subject <cr>`). A `passed` CR continues in
-   `$HOME/.agents/skills/role/protocols/accept.md`: its steps 1, 2 and 4 claim
-   the CR, check the tip and base, and land (Accept), return it with the
-   findings and follow-up items, or reject it. On any other status, route each
-   confirmed finding by kind and end with the recommendation and the status:
-   - a defect in scope: an open item in the CR, filed by you whether a worker
-     holds the CR or not; on a closed (landed) CR the board refuses items
-     under it, so file a new item or CR;
-   - a user decision: a question round on the CR;
-   - out-of-scope work: a new board item.
+   (`--subject <cr>`). A `passed` CR waiting for Accept continues in
+   `$HOME/.agents/skills/role/protocols/accept.md` steps 1, 2 and 4.
+   Route each confirmed finding by kind and end with the recommendation and the
+   status:
+   - a small in-scope finding (you can write its exact result): fix it before
+     landing (small-fix route below);
+   - a big in-scope finding: Return. On a CR not `passed`, an open item in the
+     CR, filed by you whether a worker holds the CR or not; on a closed
+     (landed) CR, a new item or CR;
+   - a finding the CR need not fix (out of scope, pre-existing, nice-to-have):
+     its own item outside the CR (`agents board file` or `task`), never an item
+     in the CR;
+   - a user decision: a question round on the CR.
 
-   A small finding (you can write its exact result) you fix yourself on a
-   `passed` or unheld CR with no user review folder open (`agents board show
-   <cr>` says; `cr edits` would record your commit as the user's):
-   - Claim it (`agents board claim <cr>`; it refuses a blocked, deferred or
-     other-held CR: file an item then), commit on `cr/<id>`, gate by stakes, and
-     run `agents board cr refresh <cr> [<gate>]` to store the check and
-     coverage for the new tip. Release an `open` CR with `agents board unclaim
-     <cr> --resume "<next>"` (plain unclaim refuses own work in progress; a
-     `passed` CR takes plain unclaim) so it returns to its queue. The user sees
-     the fix in the delta before Accept.
-   - In Accept's walkthrough you already hold the CR: commit, refresh, show the
-     new tip and base pair before Accept, and keep the hold for the Accept
-     steps.
-   - On a CR a worker holds, or while the review folder is open, file an item
-     instead; an open item blocks `cr land`, so the user's Return takes it
-     into the CR, and on an Accept it becomes a follow-up item outside the CR.
+   Small-fix route:
+   - A `passed` CR at Accept: run `agents board review open <cr>`,
+     write the fix in that review folder and show the user the diff. On the
+     user's OK record it with `agents board cr edits <cr> --tip <opened tip>
+     --commit -m "<msg naming you as writer, user-approved>" <gate>` (gate by
+     stakes). The CR stays at Accept, with no agent review.
+   - Any other status, an unheld CR with no user review folder open
+     (`agents board show <cr>` says): claim it (`agents board claim <cr>`; it
+     refuses a blocked, deferred or other-held CR: file an item then), commit on
+     `cr/<id>`, gate by stakes, run `agents board cr refresh <cr>` with a gate
+     option
+     ([Change requests](../shared/change-requests.md#change-requests),
+     `$HOME/.agents/skills/shared/change-requests.md`), then release an `open` CR
+     with `agents board unclaim <cr> --resume "<next>"`.
+   - On a CR a worker holds, or while the review folder is open (not at
+     Accept), file an item in the CR instead; an open item blocks `cr land`, so
+     the user's Return takes it into the CR.
 
    Output: the accept protocol's, or the status and the routed findings.

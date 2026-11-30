@@ -49,14 +49,14 @@ on its own:
   files by path and link them as `../../shared/`. Skills name protocol paths
   in code spans instead of linking them.
 
-Nix generates the Claude Code and Codex representations into the store, and
-Home Manager links them at activation. It also renders the shared skill tree
-into the store; generated files do not live in Git. Skill changes therefore
-require `darwin-rebuild switch` before they become active.
-Hooks, the `bin/` scripts (`board`, `session`), the hook
-registrations and the global instructions (`AGENTS.md`) are linked out of
-store to the working tree, so their edits are live at once; rendered skills,
-agent definitions and newly added links change only at the switch.
+`../agents-package.nix` builds the store artifacts (the Claude Code and Codex
+representations, the rendered skill tree, the hooks, Codex's hook
+registrations and the global instructions, `AGENTS.md`) and `pinnedBin` (the
+`bin/` tools and the dispatcher); Home Manager links them at activation
+(`../agents.nix`), and generated files do not live in Git. Edits to any of them take effect only at
+`darwin-rebuild switch`. Only `../claude/settings.json` (Claude's hook
+registrations included) and the status line script link to the working tree,
+so their edits are live at once.
 After a switch that changes Codex hook entries, re-trust the changed hooks in
 Codex; untrusted hooks do not run.
 
@@ -107,7 +107,7 @@ tools and workspace access; role instructions confine edits to assigned
 artifacts and temporary probes. Implementation changes belong to implementation
 roles, except reported fixes an assessor is certain are the only realistic,
 clean option. Claude's investigation shell guard is a deny-list; Codex uses its
-native sandbox setting. Role instructions define assigned write zones.
+native sandbox setting.
 Sandboxes and reviewers guard against accidents, not attacks: board hand-overs
 and refreshes run a change request's own setup and check scripts as you.
 
@@ -126,7 +126,7 @@ Workflow owners:
   evidence and gates) and
   [unattended](skills/role/protocols/unattended.md) (autopilot authority and
   parking); [accept](skills/role/protocols/accept.md) (user acceptance and user
-  review), read only at decide's Accept. Sessions read them by path; compaction recovery names them again.
+  review), read only at decide's Accept.
 - [Board core](skills/shared/board-core.md) and
   [board coordination](skills/shared/board-coordination.md): board model, holds,
   routing, record shapes, waits, milestones and rulings; [board-migrate](skills/board-migrate/SKILL.md)
@@ -135,8 +135,8 @@ Workflow owners:
   [challenge-rulings](skills/challenge-rulings/SKILL.md) and
   [ground](skills/ground/SKILL.md) are model-invocable; round checks use the
   full step-back protocol, a confirming pass in a fresh turn, then
-  challenge-rulings (the engine sequences a `protocol` round; Ground remains
-  separately invocable and is used by release checks);
+  challenge-rulings (the engine sequences a `protocol` round; release checks
+  use Ground);
   [ask-advisor](skills/ask-advisor/SKILL.md),
   [question-me](skills/question-me/SKILL.md),
   [release-round](skills/release-round/SKILL.md),
@@ -147,9 +147,13 @@ Workflow owners:
   [explain](skills/explain/SKILL.md) are user-invoked only. Their
   argument names the focus and follow-ups.
 - [Retro](skills/retro/SKILL.md): rule proposals and regression cases.
-- [Skill authoring](skills/skill-authoring/SKILL.md): invocation policy,
-  trigger descriptions, frontmatter and style for skills, definitions and
-  instructions; loaded while writing, user-invoked to review.
+- [Define goal](skills/define-goal/SKILL.md) (the goal contract) and
+  [staged review](skills/staged-review/SKILL.md) (rounds over a staged or
+  committed change set) are model-invoked; [second-opinion](skills/second-opinion/SKILL.md)
+  gives the user an independent verdict.
+- [Skill authoring](skills/skill-authoring/SKILL.md): writing and reviewing
+  skills, definitions and instructions; loaded while writing, user-invoked to
+  review.
 
 Component references (behavior, verbs and rulings of each tool):
 
@@ -166,15 +170,12 @@ contract, prepass, engine: one `test_protocol` per `PROTOCOL_PARTS` part);
 xdist balances them over workers. The switch's build runs only `-m core` (what
 it generates: skills, definitions, rendered sizes) from a source without the
 test-only files; the full validator is `nix flake check` (`checks.agent-configs`),
-the gate to run before staging. The nix sandbox has no `bd`: in-process test
-boards pin their settings (`without_bd`: target empty, the rest fixed) instead of reading them through bd. Each engine part starts on a fresh fixture;
+the gate to run before staging. The nix sandbox has no `bd`: the board group runs against a fake one. Each engine part starts on a fresh fixture;
 sections within a part share state in order, so a section that needs an earlier
 one's rounds stays in its part.
 
 The `explore-options` skill coordinates `option-explorer` to develop a broad
-solution space into realistic alternatives. It progressively screens and deepens
-approaches, reports material exclusions, and leaves decisions to the invoker.
-Sessions name triggers in their protocols; the skill owns how its result is
+solution space into realistic alternatives. Sessions name triggers in their protocols; the skill owns how its result is
 reused.
 
 The `architect` skill coordinates the architecture specialist without
@@ -194,7 +195,7 @@ disagreement), [asking](skills/shared/asking.md) (how deciding sessions
 walk the user through a round) and
 [upstream waits](skills/shared/upstream-waits.md) (read on demand from
 board-coordination).
-[Question format](skills/shared/question-format.md) is tool-neutral; asking, role, question-me and retro include it.
+[Question format](skills/shared/question-format.md) is tool-neutral; asking and retro include it, role reads it by path (question-me through asking).
 
 Tool-specific names are optional and default to the canonical `name`. Shared
 `explore` overrides that default as Claude Code's `Explore` and Codex's

@@ -1,7 +1,7 @@
 ---
 name: second-opinion
 description: >-
-  Get an independent verdict or sign-off from a fresh reviewer on a
+  Gets an independent verdict or sign-off from a fresh reviewer on a
   consequential decision (an architecture choice included), plan, blocker or
   proposed solution. Use when the user asks for a second or 2nd opinion, a
   fresh reviewer, fresh eyes, independent reassessment or sign-off on a
@@ -34,15 +34,14 @@ Output: the neutral brief or its path.
 
 - Start each requested opinion with a new `second-opinion` agent and only the
   neutral brief.
-- Give repository access and source pointers; require verification of the
-  brief's factual claims. On the user's request, permit broader exploration
+- Give repository access and source pointers. On the user's request, permit broader exploration
   while keeping the decision and product boundary explicit.
 - The reviewer may challenge architectural decisions; you own specialist
   follow-up. Commission an architect when a concrete architectural question
   warrants it; give each reviewer a distinct question.
-- Preserve the requested depth in the brief. Depth is an initial budget; the
-  reviewer tests whether the decision is as bounded as framed and keeps the
-  report on the material decision:
+- Put the requested depth in the brief with its line below. Depth is an
+  initial budget; the reviewer tests whether the decision is as bounded as
+  framed and keeps the report on the material decision:
   - **Quick:** decisive authority and source seams; verdict, material
     disagreement, decision-changing findings.
   - **Standard:** relevant option space, sources, trade-offs, refinements.

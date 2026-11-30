@@ -2697,15 +2697,15 @@ ASSESS = 'assess the hold: cause, worktree state, last comment (plan protocol Po
 STEPS = {
     'plan': Step('agents board claim {id}', (), ('plan it: a ruling into its items, a no-commit task into a worker brief (plan protocol)',)),
     'implement': Step('agents board claim {id}', (), ('work it in its worktree (work protocol)', 'agents board handover {id} "<evidence>"')),
-    'review': Step('agents board claim {id}', (), ('review it (review protocol)', 'agents board handover {id} "<verdict>"'), (('agents board return {id} "<findings>"', 'leaves'),)),
+    'review': Step('agents board claim {id}', (), ('review it (review protocol)', 'agents board handover {id} "<verdict>"'), (('agents board return {id} "<finding>"…', 'leaves'),)),
     'refresh': Step('agents board claim {id}', (), ('agents board cr refresh {id}', 'agents board unclaim {id}')),
     'accept': Step('agents board claim {id}',
                    (('agents board review open {id}', 'stays'), ('agents board cr request-review {id}', 'leaves'),
-                    ('agents board return {id} "<findings>"', 'leaves'), ('agents board cr reject {id} "<reason>"', 'one-way')),
+                    ('agents board return {id} "<finding>"…', 'leaves'), ('agents board cr reject {id} "<reason>"', 'one-way')),
                    ('walk the user through it (accept protocol)', "on the user's go", 'agents board cr land {id} --tip <tip> --base <base>'),
                    person=('agents board review open {id}', ("on the user's go", 'agents board cr land {id} --tip <tip> --base <base>'))),
-    'question': Step('agents board claim {id}', (), ('ask the user (decide protocol)', 'agents board ruling record {id} --body-file <file>')),
-    'decided': Step("confirm the user's go on it (decide protocol)", (), ('agents board ruling release {id}',)),
+    'question': Step('agents board claim {id}', (), ('ask the user (decide protocol)', 'agents protocol start round {id}')),
+    'decided': Step("confirm the user's go on it (decide protocol)", (), ('agents protocol start release {id}',)),
     'milestone': Step('agents board claim {id}', (),
                       ('accept it with the user', 'agents board close {id} --reason "<what was accepted>"'), (('agents board unclaim {id}', 'hands back'),),
                       person=('agents board close {id} --reason "<what was accepted>"', ())),
@@ -2736,7 +2736,7 @@ WRITTEN = {
     'returned': 'it is back in the queue for implement work',
 }
 # A passed look-after change request waiting for its parent, claimed by a deciding session so it can return it: the claim's continuation, only returned.
-CHILD_THEN = ('return it with its findings', 'agents board return {id} "<findings>"')
+CHILD_THEN = ('return it with its findings', 'agents board return {id} "<finding>"…')
 
 
 def written_step(word: str, record: str, on: str | None = None) -> str:
@@ -3185,7 +3185,7 @@ def queue_rows(board: Board, root: str | None, command: str) -> None:
         return
     if summary['others']:
         counts = ', '.join(f'{queue} {count}' for queue, count in sorted(summary['others'].items()))
-        print(f'other queues: {counts} (board {command} --queue <person>, or --queue all)')
+        print(f'other queues: {counts} (agents board {command} --queue <person>, or --queue all)')
     if summary['unrouted']:
         section('unrouted', [unrouted_row(board, issue) for issue in summary['unrouted']])
     if summary['blocking']:
@@ -4199,7 +4199,7 @@ def field_apply_one(board: Board, item_id: str, names: list[str] | None) -> list
     moved = [name for name in edited if field_digest(issue.get(FIELDS[name]) or '') != folder.base[name]]  # an unedited field is not written: it may move
     if moved:
         raise refuse('content.export', f"{item_id}: {', '.join(moved)} changed on the board since the export; nothing applied, your files stay: "
-                         f"copy what you need, agents board field discard {item_id} --field {', '.join(moved)}, agents board field export {item_id} --field {', '.join(moved)}, edit again")
+                         f"copy what you need, agents board field discard {item_id} --field {','.join(moved)}, agents board field export {item_id} --field {','.join(moved)}, edit again")
     empty = [name for name in edited if not texts[name].strip()]
     if empty:
         raise refuse('content.export', f'{item_id}: the export of {empty[0]} is empty: a field is never cleared this way; edit the text instead; nothing applied')
@@ -4413,8 +4413,8 @@ def resume_refusal(issue: dict, actor: str, resume: str | None) -> BoardError | 
     """meta.resume: one's own work in progress is handed back with a resume note, and only one's own work takes one."""
     own_work = in_hand(issue, actor) and (issue.get('issue_type') == CR_TYPE or is_work_hold(issue))
     if own_work and not resume:
-        return refuse('meta.resume', f"{issue['id']}: your work in progress: if it waits on something, record that first (agents board wait <item> --on <id> --for \"<the input it waits for>\"), "
-                      f"then hand it back: agents board unclaim {issue['id']} --resume \"<next action>\"")
+        return refuse('meta.resume', f"{issue['id']}: your work in progress: hand it back with its next action: agents board unclaim {issue['id']} --resume \"<next action>\"; "
+                      f"if it waits on something: agents board wait {issue['id']} --on <target> --for \"<the input it waits for>\" --resume \"<next action>\"")
     if resume and not own_work:
         return refuse('meta.resume', f"{issue['id']}: --resume hands back your own work in progress; {issue.get('assignee')} holds it {issue['status']}")
     return None
@@ -4840,7 +4840,7 @@ def transfer_evidence(board: Board, issue: dict, verb: str, actor: str, agreed: 
     state = hold_state(board, issue)
     if not agreed and not holder_gone(board, board.registry(), holder):
         raise refuse('assignee.stale-evidence', f"{issue['id']}: held by {holder}, a live session: {state}. Leave it, ask its holder, "
-                     f'or with the user\'s agreement: board {verb} {issue["id"]} --agreed "<what they said>"')
+                     f'or with the user\'s agreement: agents board {verb} {issue["id"]} --agreed "<what they said>"')
     return f"{issue['id']}: {holder}'s hold: {state}"
 
 
@@ -5105,7 +5105,7 @@ def require_model() -> None:
         return
     if value.isdigit() and int(value) > int(MODEL):
         raise fault(f'this board is on model {value}, newer than this checkout\'s {MODEL}: update the agents checkout. Reads still work')
-    raise fault(f'this board is not on the current model ({MODEL_KEY} is not {MODEL}): run /board-migrate. Reads still work; board bd --raw is migrate\'s way in')
+    raise fault(f'this board is not on the current model ({MODEL_KEY} is not {MODEL}): run /board-migrate. Reads still work; agents board bd --raw --yes is migrate\'s way in')
 
 
 def cr_look(board: Board, cr: dict) -> str:
@@ -7454,7 +7454,7 @@ def cr_edits(board: Board, args) -> int:
         print(f"{check_said(args, False)} (exit {result['code']}):\n{result['output']}")
         if not routed:
             rebased = f"; the branch was rebased to {result['tip'][:12]}: agents board review open {args.id} shows it again" if result['tip'] != new_tip else ''
-            print(f"nothing lands; the edit commits stay on {branch} and {args.id} waits for the user: fix it{rebased}, or agents board return {args.id} \"<findings>\" sends it to a worker")
+            print(f"nothing lands; the edit commits stay on {branch} and {args.id} waits for the user: fix it{rebased}, or agents board return {args.id} \"<finding>\"… sends it to a worker")
         return 1
     if routed:
         return 0
@@ -7712,7 +7712,7 @@ BOARD_FOR = {
     'undefer': 'agents board undefer', 'gate': 'agents board gate create / resolve', 'dep': 'agents board wait / link / unlink',
     'block': 'agents board wait <item> --on <target> --for "<input>"', 'unblock': 'agents board unlink <item> <target>',
     'update': 'agents board update (title, priority, labels), agents board move (parent), agents board field (long fields), agents board claim',
-    'sync': None, 'import': None, 'rename': None, 'remember': None, 'forget': None, 'supersede': None, 'duplicate': None, 'delete': None,
+    'sync': None, 'import': None, 'rename': None, 'remember': None, 'forget': None, 'supersede': 'agents board ruling supersede', 'duplicate': 'agents board close <id> --duplicate-of <keeper>', 'delete': None,
     'ship': None, 'batch': None,
 }
 
@@ -7830,6 +7830,11 @@ def label_shape_refusal(labels: list[str]) -> str | None:
             'a loose word is topic:<word>') if bad else None
 
 
+def milestone_of(board: Board, item_id: str) -> str | None:
+    """The milestone a change request is part of, else None."""
+    return next((parent for parent in board.parents.get(item_id, []) if board.by_id.get(parent, {}).get('issue_type') == 'milestone'), None)
+
+
 def parent_move_refusal(board: Board, ids: list[str], target: str | None) -> BoardError | None:
     """Why this reparenting is refused. A change request keeps its place; a work item of one (it is that request's membership, and its
     hold, worktree and pass commit belong to the request) leaves it only while open and unheld; on a shared board the parent decides the
@@ -7841,10 +7846,10 @@ def parent_move_refusal(board: Board, ids: list[str], target: str | None) -> Boa
         if issue['status'] == 'closed':
             return refuse('parent-child.leave', f"{item_id} is closed: only an open record changes its parent (reopen it first)")
         if issue.get('issue_type') == CR_TYPE:
-            if target is not None and board.by_id.get(target, {}).get('issue_type') == 'milestone':
-                continue  # a change request is part of a milestone
+            if target is not None and board.by_id.get(target, {}).get('issue_type') == 'milestone' or target is None and milestone_of(board, item_id):
+                continue  # a change request is part of a milestone, and leaves it by move --out
             return refuse('parent-child.cr-stays', f'{item_id} is a change request: it keeps its parent (a stacked request waits on its base: agents board cr refresh) '
-                          'and moves only into a milestone')
+                          'and moves only into a milestone or out of one (agents board move <change request> --to <milestone> | --out)')
         for parent in board.parents.get(item_id, []):
             if parent != target and board.by_id.get(parent, {}).get('issue_type') == CR_TYPE and (issue['status'] != 'open' or issue.get('assignee')):
                 return refuse('parent-child.leave', f"{item_id} is {issue['status']}{' and held' if issue.get('assignee') else ''} in change request {parent}: its hold, "
@@ -7889,12 +7894,13 @@ def parse_holds(value: str | None) -> list[str]:
 DECISION_HOLD_REASON = '{new} holds it up until answered or its ruling is planned.'
 
 
-def record_holds(board: Board, new_id: str, holds: list[str], reason: str | None = DECISION_HOLD_REASON) -> list[str]:
-    """The held items wait on the new question, like `board wait <item> --on <new>`; the ids that could not wait."""
+def record_holds(board: Board, new_id: str, holds: list[str], reason: str | None = DECISION_HOLD_REASON, resume: str | None = None) -> list[str]:
+    """The held items wait on the new question, like `board wait <item> --on <new>` (`resume`: the note of own work it hands back); the ids
+    that could not wait."""
     if not holds:
         return []
     with contextlib.redirect_stdout(sys.stderr):  # stdout stays what the create printed: the protocol engine reads its id or JSON
-        return wait_items(board, holds, new_id, reason.format(new=new_id) if reason else None, acting())
+        return wait_items(board, holds, new_id, reason.format(new=new_id) if reason else None, acting(), resume=resume)
 
 
 # Edges (waits, links, parents, ruling links): one writer, write_edges, and one rule owner, edge_rules (nixes-sjkpn). edge_rules judges every edge
@@ -8049,7 +8055,8 @@ def wait_cycle(board: Board, edges: list[tuple[str, str]]) -> list[str] | None:
 
 
 def parent_refusal(item_id: str) -> str:
-    return f'{item_id}: a parent changes only through agents board move {item_id} --to <change request> (a change request: --to <milestone>), which applies the parent rules'
+    return (f'{item_id}: a parent changes only through agents board move {item_id} --to <change request> (a change request: --to <milestone>, '
+            f'or --out to leave its milestone), which applies the parent rules')
 
 
 def filing_refusal(child: str, refusal: str, cr_id: str) -> str:
@@ -8103,7 +8110,12 @@ def check_removes(rules: EdgeRules, removes: list[Edge]) -> None:
         if kind == 'supersedes' and board and (refusal := supersede_who_refusal(board, source, who)):
             raise refusal
         if kind == 'parent-child':
-            raise refuse('parent-child.only-move', parent_refusal(source))
+            if verb != 'move':
+                raise refuse('parent-child.only-move', parent_refusal(source))
+            if board and (refusal := parent_move_refusal(board, [source], None)):  # move --out: the rules of a move --to, for a CR leaving its milestone
+                raise refusal
+            if board and (refusal := record_write_refusal(board, board.by_id[source], 'move', who)):
+                raise refuse('held-record.write', refusal)
         if blocking(kind) and board and source in board.by_id and (refusal := record_write_refusal(board, board.by_id[source], 'unlink', who)):
             raise refuse('blocks.hold' if group_of(board, board.by_id[source]) == ITEM_GROUP else 'held-record.wait', refusal)
 
@@ -8284,7 +8296,7 @@ def require_holds_declared(waits: Waits, new: dict[str, str], value: str | None)
             raise bad_input(f'--holds none stands alone, not beside the links that make {(ids + keys)[0]} wait on decision {key}')
 
 
-def apply_waits(made: dict[str | None, str], waits: Waits, types: dict[str, str]) -> int:
+def apply_waits(made: dict[str | None, str], waits: Waits, types: dict[str, str], resume: str | None = None) -> int:
     """board wait's effects for the links that made existing and new items wait on the items just created ({plan key: new id}), on a board read
     after the create: a decision says why in its own words, a gate or a milestone's member needs none. 1 when a reason or hand-back could not be written or an
     id is missing."""
@@ -8300,9 +8312,9 @@ def apply_waits(made: dict[str | None, str], waits: Waits, types: dict[str, str]
     for key, (ids, keys) in todo.items():
         new_id = made[key]
         failed = record_holds(after, new_id, [*ids, *(made[k] for k in keys if k in made)],
-                              DECISION_HOLD_REASON if types[key] == 'decision' else None)
+                              DECISION_HOLD_REASON if types[key] == 'decision' else None, resume)
         if failed:
-            problems.append(f"{new_id} created with its waits, but the reason comment or hand-back of {', '.join(failed)} failed: agents board wait {' '.join(failed)} --on {new_id}")
+            problems.append(f"{new_id} created with its waits, but the reason comment or hand-back of {', '.join(failed)} failed: agents board wait {' '.join(failed)} --on {new_id} [--resume \"<next action>\"]")
     for problem in problems:
         print(f'board: {problem}', file=sys.stderr)
     return 1 if problems else 0
@@ -8369,14 +8381,16 @@ def plan_with_queue(plan: dict) -> None:
 
 
 def create_plan(plan: dict, board: Board | None, verb: str = 'create', dry_run: bool = False,
-                for_: str | None = None, declared: str | None = None, public: bool = False) -> tuple[dict[str, str], Waits, list[tuple[str, str, str]]]:
+                for_: str | None = None, declared: str | None = None, public: bool = False,
+                resume: str | None = None) -> tuple[dict[str, str], Waits, list[tuple[str, str, str]]]:
     """`bd create --graph` of a validated plan, the one creation of records with their links. Every rule of a new record runs here, for every
     creation path (create, create --graph, and create_item's follow-ups, revisions and confirmations), before anything is written: the type
     (issue_type.types), labels (labels.form, queue.route; `for_` is `--for`), the long fields' size (content.size), the settings
     (setting.values), found_in (discovered-from.origin), the waits' for comments (comments.size), then edge_rules on the plan's links and parents
     (`board` holds the existing ends; `verb` writes them); `public`: a call of a filing verb or `create`, whose decisions say what they hold up
     (require_holds_declared, `declared` its --holds as given), where the board's own creations settled that themselves. Atomic: bd rolls the whole plan back. Works on a copy, so a dry run and the
-    real run of one plan judge the same input. Returns ({key: id}, the waits apply_waits writes, the plan's waits_on as (waiter key, target,
+    real run of one plan judge the same input. `resume`: the next action of the caller's own work in progress that the waits on its new
+    records (--holds) hand back (hand_back_refusal). Returns ({key: id}, the waits apply_waits writes, the plan's waits_on as (waiter key, target,
     for)); `dry_run`: the checks only, no ids."""
     plan = json.loads(json.dumps(plan))
     given = plan_waits(plan)
@@ -8430,6 +8444,9 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', dry_run: 
     loose = {node['key'] for node in nodes if (node.get('metadata') or {}).get(NO_COMMIT) is True}
     _, waits = edge_rules(board, links, verb, types, (), parents, fors={(waiter, target) for waiter, target, why in given if why}, loose=loose)
     waited_pair_refusal(links, parents, waited)
+    if refusal := hand_back_refusal(board, [one for ids, _ in waits.values() for one in ids], None, acting(), resume,
+                                    'agents board ' + ('ruling revise' if verb == 'ruling' else verb)):
+        raise refusal
     if shared is not None and acting() and (refusal := plan_queue_refusal(plan)):
         raise refusal
     if for_:
@@ -8464,11 +8481,11 @@ def inherited_labels(parent: dict, labels: list[str]) -> list[str]:
 
 
 def create_item(board: Board, title: str, kind: str, parent: str | None = None, deps: list[tuple[str, str]] = (), holds: list[str] = (),
-                labels: list[str] = (), verb: str = 'create', dry_run: bool = False, **fields) -> str:
+                labels: list[str] = (), verb: str = 'create', dry_run: bool = False, resume: str | None = None, **fields) -> str:
     """The board's own single-item creates (a follow-up, a revision), through create_plan with one plan node: every rule of a new record.
     A parent is a plain hash id plus a link (a dotted child id stops sync when two clones create under one parent), with its labels
     (inherited_labels). `deps` are (type, id) links the new item holds; `holds` are items that wait on it (their effects are the caller's:
-    record_holds). `verb` is who writes the links (edge_rules). `board` spares a read when it holds the parent."""
+    record_holds, with `resume` checked here). `verb` is who writes the links (edge_rules). `board` spares a read when it holds the parent."""
     node: dict = {'key': 'item', 'title': title, 'type': kind, **{key: value for key, value in fields.items() if value is not None}}
     if labels := with_parent(node, list(labels), parent, board):
         node['labels'] = labels
@@ -8477,7 +8494,7 @@ def create_item(board: Board, title: str, kind: str, parent: str | None = None, 
     plan = validate_plan({'nodes': [node]})
     if holds:
         plan['edges'] = [{'from_id': one, 'to_key': 'item', 'type': 'blocks'} for one in holds]
-    made, _, _ = create_plan(plan, board, verb, dry_run=dry_run)
+    made, _, _ = create_plan(plan, board, verb, dry_run=dry_run, resume=resume)
     return made.get('item', '')  # dry_run: the checks, no write
 
 
@@ -8501,7 +8518,7 @@ def with_parent(node: dict, labels: list[str], parent: str | None, board: Board 
 
 def create_ruling_revision(board: Board, old: str, title: str, description: str, holds: list[str] = (),
                            labels: list[str] | None = None, priority: int | None = None, external_ref: str | None = None,
-                           dry_run: bool = False) -> str:
+                           dry_run: bool = False, resume: str | None = None) -> str:
     """A revision of a ruling: a new decision replacing it (its `replaces`), which stands alone (a decision has no parent,
     parent-child.kind-fit), with the old one's topics."""
     issue = board.by_id[old]
@@ -8509,18 +8526,18 @@ def create_ruling_revision(board: Board, old: str, title: str, description: str,
     new = create_item(board, title, 'decision', labels=labels, holds=holds, verb='ruling',
                       priority=priority if priority is not None else issue.get('priority', 2),
                       description=description, external_ref=external_ref or None, metadata={REPLACES: ids_value([old])},
-                      dry_run=dry_run)
+                      dry_run=dry_run, resume=resume)
     if dry_run:
         return new
-    finish_revision_holds(new, holds)
+    finish_revision_holds(new, holds, resume)
     return new
 
 
-def finish_revision_holds(new: str, holds: list[str]) -> None:
+def finish_revision_holds(new: str, holds: list[str], resume: str | None = None) -> None:
     """The hold-release effects of a revision's holds (record_holds), done again by a rerun that finds the revision."""
-    failed = record_holds(Board.load('all'), new, holds) if holds else []
+    failed = record_holds(Board.load('all'), new, holds, resume=resume) if holds else []
     if failed:
-        raise fault(f"{new} created with its waits, but the reason comment or hand-back of {', '.join(failed)} failed: agents board wait {' '.join(failed)} --on {new}")
+        raise fault(f"{new} created with its waits, but the reason comment or hand-back of {', '.join(failed)} failed: agents board wait {' '.join(failed)} --on {new} [--resume \"<next action>\"]")
 
 
 def tagged(tag: str) -> str | None:
@@ -8599,7 +8616,7 @@ def with_sets(issue: dict, replaces: list[str], answers: list[str]) -> dict:
     return {**found, **{key: value for key, value in ((REPLACES, ids_value(replaces)), (ANSWERS, ids_value(answers))) if value}}
 
 
-PREMISE_FOR = 'the record rests on it: a ruling comes into force only on settled premises (nixes-9cbib)'
+PREMISE_FOR = 'the record rests on it: a ruling comes into force only on settled premises'  # nixes-9cbib
 
 
 def reversal_body(record: dict) -> str:
@@ -8884,17 +8901,47 @@ def wait_target_refusal(waiter: dict | None, target: str, record: dict, board: '
     return None
 
 
-def wait_one(board: Board, item_id: str, blocker: str, reason: str | None, actor: str | None) -> str:
+def hands_back(board: Board, item_id: str, blocker: str | None, actor: str | None) -> bool:
+    """Whether the actor's own wait hands the item back (r21-q144): it holds the item in hand and the target is open (None: a record the call
+    creates); an item has no hold to hand back."""
+    issue = board.by_id[item_id]
+    return actor is not None and in_hand(issue, actor) and (blocker is None or board.is_open(blocker)) and group_of(board, issue) != ITEM_GROUP
+
+
+def own_hand_backs(board: Board | None, ids: list[str], blocker: str | None, actor: str | None) -> list[dict]:
+    """The actor's own work in progress (resume_refusal's) among `ids` that waits on `blocker` (None: a record the call creates) hand back."""
+    return [board.by_id[item_id] for item_id in dict.fromkeys(ids)
+            if board and item_id in board.by_id and board.is_open(item_id) and hands_back(board, item_id, blocker, actor)
+            and (board.by_id[item_id].get('issue_type') == CR_TYPE or is_work_hold(board.by_id[item_id]))]
+
+
+def hand_back_refusal(board: Board | None, ids: list[str], blocker: str | None, actor: str | None, resume: str | None, command: str | None) -> BoardError | None:
+    """meta.resume at every hand-back (r82-q206): the waits a call writes on `blocker` (None: a record it creates) hand back the actor's own
+    work in progress, which takes `resume`, and `resume` goes only with a call that hands some back. `command`: the call's --resume form, None
+    for a call without one (its own work is handed back first). Runs before the call's first write."""
+    if resume:
+        refuse_long_comment(RESUME + resume)  # the history comment the hand-back writes
+    work = own_hand_backs(board, ids, blocker, actor)
+    if resume and not work:
+        return refuse('meta.resume', f"{command}: --resume goes with a call that hands back your own work in progress, and this one hands none back")
+    if work and not resume:
+        give = f'give {command} --resume "<next action>", or ' if command else ''
+        return refuse('meta.resume', f"{work[0]['id']}: your work in progress, which this call hands back: {give}hand it back first: "
+                      f"agents board unclaim {work[0]['id']} --resume \"<next action>\"")
+    return None
+
+
+def wait_one(board: Board, item_id: str, blocker: str, reason: str | None, actor: str | None, resume: str | None = None) -> str:
     """Makes one whole item wait on the target; its for is commented on it (none when the target or the item makes the for optional and none
-    is given). Returns the sentence. The holder's own wait hands the item back (r21-q144): the hold is freed; a change request
-    keeps its worktree."""
+    is given). Returns the sentence. The holder's own wait hands the item back (r21-q144): the hold is freed, with `resume` as the next
+    action of own work in progress (hand_back_refusal checks it first); a change request keeps its worktree."""
     issue = board.by_id[item_id]
     record = board.by_id.get(blocker, {})
     if not reason and not reason_optional(issue, record):
         raise refuse('blocks.for', f'{item_id}: a work item waits for an input: agents board wait {item_id} --on {blocker} --for "<the input it uses>" '
                          '(optional only when the target is a decision or a gate)')
     edges = board.between(item_id, blocker)
-    own = actor is not None and in_hand(issue, actor) and board.is_open(blocker) and group_of(board, issue) != ITEM_GROUP  # an item has no hold to hand back
+    own = hands_back(board, item_id, blocker, actor)
     # bd allows one edge per pair: a relates-to link between the two gives way to the wait. The target, cycle and hold rules: edge_rules.
     write_edges(board, 'wait', f'board wait {item_id} --on {blocker}', [(item_id, blocker, WAIT_LINK)],
                 [(a, b, kind) for a, b, kind in edges if kind == 'relates-to'], actor=actor)
@@ -8903,20 +8950,24 @@ def wait_one(board: Board, item_id: str, blocker: str, reason: str | None, actor
         comment(item_id, wait_comment(blocker, reason), session_text=False)  # the reason's size was checked by the entry
     result = wait_sentence(item_id, blocker, reason)
     if own:
-        move(issue, 'unclaim', board=board, actor=actor)
+        work = resume and (issue.get('issue_type') == CR_TYPE or is_work_hold(issue))  # only own work in progress takes the note (meta.resume)
+        move(issue, 'unclaim', board=board, actor=actor, fields={RESUME_NOTE: resume} if work else None)
+        if work:
+            comment(item_id, RESUME + resume, session_text=False)  # the note's history, as unclaim keeps it
         result += '; handed back to the queue'
     return result
 
 
-def wait_items(board: Board, ids: list[str], blocker: str, reason: str | None, actor: str | None, strict: bool = False) -> list[str]:
-    """Makes each item wait, one sentence each; the ids a rule refused (`strict`: any refusal or failed write raises)."""
+def wait_items(board: Board, ids: list[str], blocker: str, reason: str | None, actor: str | None, strict: bool = False, resume: str | None = None) -> list[str]:
+    """Makes each item wait, one sentence each; the ids a rule refused (`strict`: any refusal or failed write raises). `resume`: the note each
+    item of own work in progress handed back takes."""
     failed = []
     for item_id in ids:
         try:
             if item_id == blocker:
                 raise bad_input(f'{item_id}: cannot wait on itself')
             require_open(board, [item_id])
-            print(wait_one(board, item_id, blocker, reason, actor))
+            print(wait_one(board, item_id, blocker, reason, actor, resume))
         except BoardError as error:
             if strict:
                 raise
@@ -8926,13 +8977,17 @@ def wait_items(board: Board, ids: list[str], blocker: str, reason: str | None, a
 
 
 def wait_command(board: Board, args) -> int:
-    """`board wait <item>... --on <target> [--for "<input>"]`: the one waiting relation, written on the waiter; prints "X waits on Y for …"."""
+    """`board wait <item>... --on <target> [--for "<input>"] [--resume "<next action>"]`: the one waiting relation, written on the waiter; prints
+    "X waits on Y for …". A wait of your own work in progress hands it back and takes `--resume` like `unclaim` (hand_back_refusal), and
+    `--resume` is refused when the call hands nothing back."""
     actor = caller()
     if args.target not in board.by_id and not args.target.startswith('external:'):  # an external reference meets its own rule (edge_rules)
         raise bad_input(f'unknown target {args.target}')
     if args.for_:
         refuse_long_comment(args.for_)  # the reason alone, as the graph's waits count it
-    return 1 if wait_items(board, args.ids, args.target, args.for_, actor) else 0
+    if refusal := hand_back_refusal(board, args.ids, args.target, actor, args.resume, 'agents board wait'):  # before the first write
+        raise refusal
+    return 1 if wait_items(board, args.ids, args.target, args.for_, actor, resume=args.resume) else 0
 
 
 def known_items(board: Board, ids: list[str]) -> None:
@@ -8943,7 +8998,22 @@ def known_items(board: Board, ids: list[str]) -> None:
 
 def move_command(board: Board, args) -> int:
     """`board move <id>... --to <parent>`: re-parents items where the board's invariants allow it (parent_move_refusal), the planner's call
-    on a partial commit; an item then belongs to its new change request."""
+    on a partial commit; an item then belongs to its new change request. `--out`: change requests leave their milestone, under the same rules."""
+    if args.out == (args.to is not None):
+        raise bad_input('give one of --to <parent> or --out (a change request leaves its milestone)')
+    if args.out:
+        known_items(board, args.ids)
+        edges = []
+        for item_id in dict.fromkeys(args.ids):
+            if not board.is_cr(item_id):
+                raise bad_input(f'{item_id}: --out takes a change request out of its milestone; an item moves with --to <change request>')
+            if not (milestone := milestone_of(board, item_id)):
+                raise bad_input(f'{item_id}: is part of no milestone')
+            edges.append((item_id, milestone, 'parent-child'))
+        write_edges(board, 'move', 'board move --out', removes=edges)
+        for item_id, milestone, _ in edges:
+            print(f'{item_id}: moved out of {milestone}')
+        return 0
     known_items(board, [*args.ids, args.to])
     write_edges(board, 'move', f'board move --to {args.to}', [(item_id, args.to, 'parent-child') for item_id in dict.fromkeys(args.ids)])
     for item_id in args.ids:
@@ -9160,7 +9230,9 @@ def revise(board: Board, args) -> int:
     if args.external_ref and not args.dry_run and (found := tagged(args.external_ref)):
         if board.by_id.get(found, {}).get('issue_type') != 'decision' or args.old not in board.revises(found):
             raise bad_input(f'--external-ref {args.external_ref}: {found} carries it but is no revision of {args.old}; choose another ref')
-        finish_revision_holds(found, holds)
+        if own_hand_backs(board, holds, found, acting()) and (refusal := hand_back_refusal(board, holds, found, acting(), args.resume, 'agents board ruling revise')):
+            raise refusal  # with nothing left to hand back, the first run used the --resume this rerun repeats
+        finish_revision_holds(found, holds, args.resume)
         print(found)
         return 0
     if refusal := replaceable_refusal(board, args.old):
@@ -9170,7 +9242,7 @@ def revise(board: Board, args) -> int:
     old = board.by_id[args.old]
     labels = args.label if args.label \
         else [label for label in old.get('labels') or [] if label.startswith('topic:')]
-    new = create_ruling_revision(board, args.old, args.title, read_text_arg(args.body_file), holds=holds,
+    new = create_ruling_revision(board, args.old, args.title, read_text_arg(args.body_file), holds=holds, resume=args.resume,
                                  labels=labels, priority=args.priority,
                                  external_ref=args.external_ref, dry_run=args.dry_run)
     if args.dry_run:
@@ -9590,6 +9662,8 @@ def supersede_check(board: Board, old: str, new: str, actor: str) -> dict:
     waits = [(item, new, WAIT_LINK) for item in waiters]
     gives_way = [edge for item in waiters for edge in board.between(item, new) if edge[2] == 'relates-to']
     edge_rules(board, waits, 'wait', removes=gives_way, actor=actor)
+    if refusal := hand_back_refusal(board, waiters, new, actor, None, None):  # a supersede takes no note: the work is handed back first
+        raise refusal
     removes = [(a, b, kind) for a, b, kind in board.between(old, new)  # bd keeps one edge per ordered pair: bd's native link the other way stays
                if kind not in ('parent-child', 'supersedes') and not (kind in NATIVE_LINKS and a != old)]
     edge_rules(board, [(old, new, 'supersedes')], 'ruling', removes=removes, actor=actor)
@@ -10166,7 +10240,7 @@ def send(board: Board, args) -> int:
         inherited = sorted({queue for parent in board.parents.get(issue['id'], []) for queue in board.queues(parent)})
         if inherited:
             raise refuse('queue.top-level', f"{issue['id']} takes its queue from its parent ({', '.join(inherited)}), so it can't sit in an inbox: "
-                             f"agents board route {args.person} {issue['id']}, or remove the parent link first")
+                             f"agents board route {args.person} {issue['id']}")
     for issue in issues:
         labels = issue.get('labels') or []
         flags = [flag for label in labels if (label.startswith(QUEUE_PREFIX) or label.startswith(FOR_PREFIX)) and label != target
@@ -10279,7 +10353,9 @@ def write_plan(plan: dict, verb: str, args, holds_value: str | None = None) -> i
     if named:  # --holds is the question's blocking edges in its own create graph: no stop leaves the question without its waits (nixes-hmpuj)
         held = [{'from_id': one, 'to_key': key, 'type': 'blocks'} for key, type_ in types.items() if type_ == 'decision' for one in dict.fromkeys(named)]
         plan = {**plan, 'edges': [*(plan.get('edges') or []), *held]}
-    made, waits, given = create_plan(plan, None, verb, dry_run=args.dry_run, for_=getattr(args, 'for_', None), declared=holds_value, public=True)  # every rule, then the write
+    resume = getattr(args, 'resume', None)
+    made, waits, given = create_plan(plan, None, verb, dry_run=args.dry_run, for_=getattr(args, 'for_', None), declared=holds_value, public=True,
+                                     resume=resume)  # every rule, then the write
     if args.dry_run:
         print('valid')
         for waiter, target, why in given:
@@ -10292,7 +10368,7 @@ def write_plan(plan: dict, verb: str, args, holds_value: str | None = None) -> i
         print(wait_sentence(waiter_id, target_id, why or None))
         if why:
             comment(waiter_id, wait_comment(target_id, why), session_text=False)
-    return apply_waits(made, waits, types)
+    return apply_waits(made, waits, types, resume)
 
 
 def create_command(args) -> int:
@@ -10383,14 +10459,14 @@ VERBS = {
     'share': Verb('agents board share git@github.com:me/project.git', pulls=False, syncs_itself=True),
     'join': Verb('agents board join', pulls=False),
     'relocate': Verb('agents board relocate git@github.com:me/project-board.git', pulls=False, syncs_itself=True),
-    'move': Verb('agents board move <item> <item> --to <change request>  |  agents board move <change request> --to <milestone>', refusal_exit=2),
+    'move': Verb('agents board move <item> <item> --to <change request>  |  agents board move <change request> --to <milestone>  |  agents board move <change request> --out', refusal_exit=2),
     'route': Verb('agents board route ben <id> <id>'),
     'send': Verb('agents board send ben <id>'),
-    'create': Verb('agents board create --graph plan.json [--dry-run]', refusal_exit=2),
+    'create': Verb('agents board create --graph plan.json [--holds <id>,<id>|none] [--resume "<next action>"] [--dry-run]', refusal_exit=2),
     'file': Verb('agents board file "Login fails on Safari" --kind bug --body-file report.md [--label topic:x] [--for ben] [--dry-run]', refusal_exit=2),
     'add': Verb('agents board add <change request> "Login fails on Safari" --kind bug --body-file report.md [--label a,b] [--dry-run]', refusal_exit=2),
     'task': Verb('agents board task "Run the migration probe" --body-file brief.md [--found-in <id>] [--dry-run]', refusal_exit=2),
-    'ask': Verb('agents board ask "Which cache?" --body-file packet.md --holds <id>,<id>|none [--dry-run]', refusal_exit=2),
+    'ask': Verb('agents board ask "Which cache?" --body-file packet.md --holds <id>,<id>|none [--resume "<next action>"] [--dry-run]', refusal_exit=2),
     'choose': Verb('agents board choose <change request> "Use a file lock, not a socket" --body-file choice.md', refusal_exit=2),
     'health': Verb('agents board health --items ready,blocked', reads=True, git_reader=True, json_view=health_json),
     'position': Verb('agents board position --limit 20  (--limit 0: every row)', reads=True, git_reader=True, json_view=position_json),
@@ -10421,7 +10497,7 @@ VERBS = {
     'gate create': Verb('agents board gate create --blocks <id> --reason "waits for <project>:<capability>"', refusal_exit=2),
     'gate resolve': Verb('agents board gate resolve <gate> --reason "capability shipped"', refusal_exit=2),
     'gate': Verb('agents board gate create --blocks <id> --reason "waits for the upstream"'),
-    'wait': Verb('agents board wait <item> <item> --on <target> --for "the cache ruling"  (--for optional: decision or gate target, milestone item)', cr_aware=True),
+    'wait': Verb('agents board wait <item> <item> --on <target> --for "the cache ruling" [--resume "<next action>"]  (--for optional: decision or gate target; --resume: required when it hands back your own work in progress)', cr_aware=True),
     'cr land': Verb('agents board cr land <cr> --tip <sha> --base <sha>', cr_aware=True),
     'cr refresh': Verb('agents board cr refresh <cr>', cr_aware=True),
     'cr request-review': Verb('agents board cr request-review <cr> ["reason"]', cr_aware=True),
@@ -10432,7 +10508,7 @@ VERBS = {
     'cr diff': Verb('agents board cr diff <cr>', reads=True, git_reader=True),
     'landed': Verb('agents board landed [--seen]'),  # a listing reads; `writes` makes only --seen a write (its marker)
     'review': Verb('agents board review open <cr>'),
-    'ruling revise': Verb('agents board ruling revise <old> --title "May X replace Y?" --body-file packet.md --holds <id>,<id> [--dry-run]'),
+    'ruling revise': Verb('agents board ruling revise <old> --title "May X replace Y?" --body-file packet.md --holds <id>,<id> [--resume "<next action>"] [--dry-run]'),
     'ruling release': Verb('agents board ruling release <id> <id> [--inputs go-inputs.json] [--dry-run [--json]]'),
     'ruling supersede': Verb('agents board ruling supersede <old> --with <new>'),
     'cr': Verb('agents board cr land <cr> --tip <sha> --base <sha>'),
@@ -10541,7 +10617,7 @@ def pointer_for(word: str, rest: list[str], groups: dict) -> str | None:
     tail = ''.join(f' {shlex.quote(arg)}' for arg in rest)
     for group, verbs in groups.items():
         if word in verbs.choices:
-            return f'run: board {group} {word}{tail}'
+            return f'run: agents board {group} {word}{tail}'
     if BOARD_FOR.get(word):
         return f'use {BOARD_FOR[word]}'  # a bd write: its board command, not an echo of the arguments
     if word in BOARD_FOR:
@@ -10596,7 +10672,7 @@ def build_parser():
 
     # Kind groups (r15-q80): verbs that act on one kind of item; a bare group prints its verbs.
     groups = {}
-    for group, text in (('cr', 'change request verbs: land, diff, refresh, request-review, edits, reject, prune'), ('ruling', 'ruling verbs: record, revise, release, supersede'),
+    for group, text in (('cr', 'change request verbs: land, diff, refresh, request-review, edits, reject, prune'), ('ruling', 'ruling verbs: record, revise, release, supersede, check-replaces'),
                         ('review', "the user's review of a change request: open"),
                         ('field', "an item's long fields (description, design, acceptance, notes): export, apply, discard"),
                         ('gate', 'human gates: create, resolve')):
@@ -10704,7 +10780,7 @@ def build_parser():
                           '(its release; with --unratified at once), after what waits on each waits on the record')
     sub = add('check-replaces', 'validate and classify rulings a staged question proposes to replace', check_replaces, group='ruling')
     sub.add_argument('ids', nargs='+', type=board_id)
-    sub = add('update', 'change items: title, priority, labels (not queue: or for:), parent, item settings', update_command)
+    sub = add('update', 'change items: title, priority, labels (not queue: or for:), item settings, --no-commit', update_command)
     sub.add_argument('ids', nargs='+', type=board_id)
     sub.add_argument('--title', type=nonempty)
     sub.add_argument('-p', '--priority', type=priority, help='0-4 or P0-P4 (0 highest)')
@@ -10741,7 +10817,9 @@ def build_parser():
     sub.add_argument('ids', nargs='+', metavar='item', type=board_id)
     sub.add_argument('--on', dest='target', required=True, type=board_id)
     sub.add_argument('--for', dest='for_', type=nonempty, metavar='INPUT',
-                     help='the input it uses, kept as a comment; required for a work item, optional on a decision or gate target or a milestone')
+                     help='the input it uses, kept as a comment; required for a work item, optional on a decision or gate target')
+    sub.add_argument('--resume', metavar='TEXT', type=nonempty,
+                     help='the next action of your own work in progress that this wait hands back: required then, refused otherwise (as unclaim --resume)')
     sub = add('land', "Accept the tip/base pair shown at Accept; bare `cr land <id>` on a landing a command left pending finishes it and reports it landed", land, group='cr')
     sub.add_argument('id', type=board_id)
     sub.add_argument('--tip', metavar='SHA', help='the tip shown at Accept; required for a new Accept, not for a pending landing')
@@ -10780,6 +10858,7 @@ def build_parser():
     sub.add_argument('-l', '--label', action=Values, default=[], help="default: the old record's topic: labels; repeatable, commas separate")
     sub.add_argument('--external-ref', metavar='REF', help='tag the new question with an external reference')
     sub.add_argument('--holds', action=Values, default=[], metavar='ID[,ID...]|none', help='the items this revision holds up (they wait on it); none: it holds nothing up; repeatable; required')
+    sub.add_argument('--resume', metavar='TEXT', type=nonempty, help='the next action of your own work in progress that this call hands back by holding it up: required then, refused otherwise (as unclaim --resume)')
     sub.add_argument('--dry-run', action='store_true', help='validate the revision and its holds without writing')
     sub = add('release', 'release decided rulings, supersede the records they replace and close the questions they answer (their replaces and answers): '
               'one write list, every write checked before the first, rerun until done', release, group='ruling')
@@ -10798,7 +10877,7 @@ def build_parser():
     sub = add('handover', 'comment the evidence and hand your item over for review', handover)
     sub.add_argument('id', type=board_id)
     sub.add_argument('evidence', type=nonempty)
-    sub.add_argument('--no-agent-review', metavar='REASON', type=nonempty, help="route an authored change to the user's Accept without agent review; see skills/shared/acceptance.md Review policy")
+    sub.add_argument('--no-agent-review', metavar='REASON', type=nonempty, help="route an authored change to the user's Accept without agent review; see acceptance.md Review policy")
     gate_options(sub, nonempty)
     sub = add('return', 'return a change request to the work queue; each finding becomes an open item of it', return_item)
     sub.add_argument('id', type=board_id)
@@ -10827,6 +10906,7 @@ def build_parser():
                      "no_commit, look, view, parent_key|parent_id, deps: [{target, type}], …}], edges: [{from_key|from_id, to_key, type}]}; prints 'key id' lines")
     sub.add_argument('--holds', action=Values, default=[], metavar='ID[,ID...]|none',
                      help='a question or ruling names the items it holds up (they wait on it), or none; repeatable')
+    sub.add_argument('--resume', metavar='TEXT', type=nonempty, help='the next action of your own work in progress that this call hands back by holding it up: required then, refused otherwise (as unclaim --resume)')
     sub.add_argument('--for', dest='for_', metavar='PERSON',
                      help="a find for another person on a shared board: the plan's top-level nodes in your queue, labelled for:<person>, not claimable until sent or routed")
     sub.add_argument('--dry-run', action='store_true', help='validate the plan and its links without writing')
@@ -10852,6 +10932,7 @@ def build_parser():
         if holds:
             sub.add_argument('--holds', action=Values, default=[], metavar='ID[,ID...]|none',
                              help='the items the question holds up (they wait on it), or none; repeatable; required')
+            sub.add_argument('--resume', metavar='TEXT', type=nonempty, help='the next action of your own work in progress that this call hands back by holding it up: required then, refused otherwise (as unclaim --resume)')
         if settings:
             for setting, values in CR_SETTINGS.items():
                 sub.add_argument(f'--{setting}', choices=values, help=f"the new change request's {setting}, overriding the project default")
@@ -10889,9 +10970,10 @@ def build_parser():
     sub.add_argument('url', nargs='?')
     sub = add('relocate', 'move this shared board to a fresh repository: a moved note on the old one, flatten, push', move_board)
     sub.add_argument('url')
-    sub = add('move', 'move items into another change request, or a change request into a milestone (re-parent)', move_command)
+    sub = add('move', 'move items into another change request, or a change request into a milestone or out of it (re-parent)', move_command)
     sub.add_argument('ids', nargs='+', type=board_id)
-    sub.add_argument('--to', required=True, type=board_id, metavar='ID', help='the new parent')
+    sub.add_argument('--to', type=board_id, metavar='ID', help='the new parent')
+    sub.add_argument('--out', action='store_true', help='take a change request out of its milestone (instead of --to)')
     sub = add('help', 'every command with an example; with a verb (agents board help cr land): that verb\'s help and example', None)
     sub.add_argument('words', nargs='*', metavar='VERB')
     return parser, commands, groups

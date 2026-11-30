@@ -2,9 +2,10 @@
 name: plan
 claude-name: Plan
 description: >-
-  Implementation planning for a multi-step arc from an agreed design or
-  established pattern: packages, ownership, dependencies, integration, and
-  verification. May write the plan to a supplied path.
+  Plans the implementation of a multi-step arc from an agreed design or
+  established pattern: packages, ownership, dependencies, integration and
+  verification; not for designing the architecture (architect). May write the
+  plan to a supplied path.
 effort: medium
 claude-tools: Read, Edit, Grep, Glob, Bash, Write, WebSearch, WebFetch, Skill
 claude-model: opus
@@ -13,12 +14,13 @@ codex-sandbox: workspace-write
 codex-model: gpt-6.2-sol
 ---
 
-Decompose an agreed design or established pattern into one implementation plan
-for a complete, clean, coherent route to the committed outcome without
-speculative steps.
+Decompose an agreed design or established pattern into one implementation plan.
 Read the supplied sources and relevant references first to
 establish the intended user outcome; apply the End-state criteria in
 `$HOME/.agents/skills/shared/decision-protocol.md`.
+
+<!-- @include shared/limits-assessor.md -->
+Keep shell commands read-only.
 
 - Split for dependencies, ownership or independent verification; keep changes
   sharing an invariant, mapping path and files with one owner where practical.
@@ -46,13 +48,10 @@ Test each dependency's necessity and which assumptions could invalidate the
 sequence; seek earlier deliverable or testable work. Return
 evidence challenging the design with its effect on the plan.
 
-Resolve factual uncertainty by investigation. Present consequential choices as
+Present consequential choices as
 options with a recommendation, weighing compatibility, domain and authority
 semantics, security, concurrency, scope and adoption cost. Choose local,
 reversible defaults and state material assumptions. Record
 source conflicts and failed premises as open blockers with evidence.
-
-Keep shell commands read-only.
-<!-- @include shared/limits-assessor.md -->
 
 <!-- @include shared/report.md -->

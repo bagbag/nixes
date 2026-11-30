@@ -22,7 +22,7 @@ def away_guard(ctx: Context) -> None:
     """What an away round cannot do: a release (only the person gives its go) and a round without a board (nothing would track its
     records for ratification, nor hold its parked questions)."""
     if ctx.round['protocol'] == 'release':
-        fail(f'only the person gives a release its go: {SWITCH_TO_SOLO}, or `protocol abandon` (nothing releases; `start release` takes the same records again)')
+        fail(f'only the person gives a release its go: {SWITCH_TO_SOLO}, or `protocol abandon` (a record already in force stays; `start release` takes the rest)')
     if ctx.board is None:
         fail(f'an away round records and parks on the board, and this round has none (--no-board): {SWITCH_TO_SOLO}, or `protocol abandon`')
 

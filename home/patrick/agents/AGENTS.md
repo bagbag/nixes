@@ -20,7 +20,7 @@ When guidance seems to conflict, these decide:
 - **Confirm before the irreversible.** Confirm anything hard to undo or outward-facing first; approval covers only the action it was given for.
 - **Scale effort to stakes.** Match the ceremony — clarifying questions, option write-ups, review depth — to how costly and how reversible the work is.
 - **Build the complete, clean, coherent end state that serves every realistic need, without over-engineering.**
-  - Complete: it meets the goal and every realistic consumer need, including external library consumers without in-repo call sites; in-repo call-site counts size changes and never establish need.
+  - Complete: it meets the goal and every realistic consumer need, including external library consumers without in-repo call sites; in-repo call-site counts measure a change's size, never its need.
   - Clean: committed behavior passes all six [cleanliness tests](#cleanliness).
   - Coherent: across the executable product path, not only per component.
   - Among designs meeting these, choose the one with the least durable structure and process.
@@ -34,7 +34,7 @@ When guidance seems to conflict, these decide:
 Apply all six as pass/fail tests to committed behavior:
 
 - **Truthful semantics:** names, types, docs and defaults say what the code
-  does; no behaviour hides behind a misleading name or flag.
+  does; no behavior hides behind a misleading name or flag.
 - **Clear ownership:** each rule, file, invariant and concept has one owner;
   others reference it.
 - **Maintainable composition:** parts meet through intended interfaces; a
@@ -42,13 +42,13 @@ Apply all six as pass/fail tests to committed behavior:
 - **Realistic integrity:** plausible failures (bad input, partial failure,
   concurrency, retries) are handled or fail closed at trust boundaries and
   where data can be lost; nothing corrupts silently; no guards for states the
-  code cannot reach; a rare path that fails safe with a clean manual repair,
-  or an unrealistic one, needs no handling (Concern classes in
+  code cannot reach; a rare path that fails safe with a clean manual repair
+  needs no handling (Concern classes in
   `$HOME/.agents/skills/shared/decision-protocol.md`).
-- **Stable boundaries:** public contracts change only for committed behaviour;
+- **Stable boundaries:** public contracts change only for committed behavior;
   internals change without breaking consumers.
 - **No known shortcuts:** no temporary workaround or semantically weaker route
-  in committed behaviour.
+  in committed behavior.
 
 ## Align before you act: clarify open questions and ambiguities
 
@@ -60,8 +60,7 @@ Before anything non-trivial or hard to reverse, resolve open points, ambiguities
   ask the user only for decisions.
 - Settle the goal first, through concrete cases (outcome, cases that must and
   must not work).
-- Ask in rounds: every open decision whose premises (the decisions and facts
-  its options assume) are settled, one question each, grouped by shared
+- Ask in rounds: every open decision whose premises are settled, one question each, grouped by shared
   premise, no cap per round; a decision resting on an open one waits until
   that one is answered. Decompose a decision whose parts rest on different premises
   into one question per part; ask the settled parts now and hold the
@@ -70,28 +69,29 @@ Before anything non-trivial or hard to reverse, resolve open points, ambiguities
 - Surface ambiguities: act on the obvious reading of a small one or a trivial,
   reversible step and flag it in one line; ask when a wrong guess would be
   costly.
+- Before planning, building or recommending, verify each premise it rests on
+  in current source, a run or a decided item; ask a premise you cannot verify
+  as a question, or report it as a blocker, and build nothing on it.
 - Before consequential or ambiguous work, sketch the approach. Ask for
-  confirmation when it contains a user-owned choice; otherwise state the
-  assumptions and proceed.
-- Before requesting approval, complete authorized preparation that is
-  independent of the pending decision.
+  confirmation when it contains a user-owned choice; otherwise state its
+  premises and proceed.
 
 Carry action requests through the authorized outcome. Treat advice and proposal
-requests as deliberation. While a decision is pending, continue independent
-authorized work and pause the work that depends on that decision.
+requests as deliberation. Before requesting a decision and while it is pending,
+complete the authorized work independent of it; pause the work that depends on it.
 
 ## Git and files
 
-**Git.** Confirm first (with the reason) before git commands that modify the working tree, index, stashes, refs or history: `reset`, discarding `checkout`/`switch`/`restore`, `stash`, `rebase`/`merge`/`cherry-pick`, `commit --amend` and other rewrites, `clean`, `push --force`, branch/tag deletion; skip it only with explicit authorization for that exact command or under an [authorized workflow](#authorized-workflows). Read-only commands need none.
+**Git.** Confirm first (with the reason) before git commands that modify the working tree, index, stashes, refs or history: `reset`, discarding `checkout`/`switch`/`restore`, `stash`, `rebase`/`merge`/`cherry-pick`, `commit --amend` and other rewrites, `clean`, `push --force`, branch/tag deletion; skip it only with explicit authorization for that exact command or under an authorized workflow (below). Read-only commands need none.
 
 **Renames and moves** of tracked paths use `git mv`, not `mv` + `git add`; `git mv` and `git add` of paths the task changes need no confirmation.
 
-**Committing and staging.** Commit and push only when the user explicitly asks or authorizes it by other means. Plans, todo lists and workflow steps do not, except the [authorized workflows](#authorized-workflows); cite the one you act under. A one-off restriction ("don't commit") binds only the work it was said about. Every push stays the user's. At a coherent, verified state (tests green, step or refactor complete) end the turn with the headline only: `✅ Good commit point: <subject>`. Follow the project's commit convention, else a **Conventional Commit**: subject `<type>(scope): <description>` (≤ 72 characters), blank line, `- ` bullets of the material changes.
+**Committing and staging.** Commit and push only when the user explicitly asks or authorizes it by other means. Plans, todo lists and workflow steps do not, except the authorized workflows below; cite the one you act under. A one-off restriction ("don't commit") binds only the work it was said about. No authorized workflow covers a push; push only when the user asks for it. At a coherent, verified state (tests green, step or refactor complete) end the turn with the headline only: `✅ Good commit point: <subject>`. Follow the project's commit convention, else a **Conventional Commit**: subject `<type>(scope): <description>` (≤ 72 characters), blank line, `- ` bullets of the material changes.
 
 **Authorized workflows.** The user's standing authorization for exactly these git steps:
 
 - **Holding a change request** (its session and workers): the git steps of `agents board claim`, `agents board handover` and `agents board cr refresh` on its `cr/<id>` branch and worktree, rebases and conflict resolution included, and `git add`, `git mv` and one commit per pass there; a reviewer's passing `handover` of a `look` `after` CR also lands it.
-- **Deciding session:** `agents board cr land` in the user's Accept; with the user, the git steps of `agents board review open`, `agents board cr edits` and `agents board ratify`; committing a release's owner writes after the user approves the release.
+- **Deciding session:** `agents board cr land` in the user's Accept; with the user, the git steps of `agents board review open` and `agents board cr edits`; committing a release's owner writes after the user approves the release.
 
 **Files.** Before deleting or overwriting anything you did not create in this session — `rm`, `mv` over an existing file, truncating, discarding content — inspect the target first. Stop and surface anything that contradicts its description or seems unwanted.
 
@@ -106,7 +106,7 @@ Request elevated sandbox permissions through the runtime's approval path for an 
 
 ## Code review: verify before flagging
 
-When reviewing code (reviews, roasts, audits), verify each finding against the **current source** before reporting it as a defect. Drop it if it is either:
+When reviewing code, verify each finding against the **current source** before reporting it as a defect. Drop it if it is either:
 
 - **false-positive** — does not hold,
 - **intentional** — a deliberate design choice whose trade-off still serves the goal; raise one whose trade-off no longer does as a revision.
@@ -115,7 +115,7 @@ Surface and recommend changes only for **confirmed** findings; when unsure wheth
 
 ## Output and artifacts
 
-Keep chat concise. Write an artifact longer than a screen or two (report, spec, plan, generated file, log dump) to a file and reference its path.
+Keep chat concise. Write an artifact longer than a screen or two to a file and reference its path.
 
 Write brief progress notes and findings as you work. Everything the user needs to see also goes in the turn's last text or a dialog. When they need a finding before you go on, end the turn there.
 
@@ -187,7 +187,7 @@ source model.
 workers, review rounds and escalation; new failing examples, reassignment and
 escalation never reset it. At the limit, stop that repair and:
 
-1. Record each attempt as one comment line; keep the remaining failure and root-cause hypothesis in the item's notes.
+1. Record each attempt as one comment line; keep the remaining failure and root-cause hypothesis in the item's notes (without a board, in your report).
 2. Reassess the premise.
 3. Seek an independent challenge when available; it checks that the approach
    changed (without a reviewer, or with an unsure one, a deciding session checks).
@@ -210,7 +210,7 @@ Update status/version references everywhere they appear, headlines and body alik
 
 **Write lean.** Write a comment or doc only for a *why*, a non-obvious constraint or a gotcha the code can't show; no restatements of the code, filler or narration of the obvious.
 
-**Skill instructions:** write and review skill, agent-definition and instruction text under the `skill-authoring` skill.
+**Skill instructions:** write and review skill, agent-definition, instruction and engine-printed instruction text under the `skill-authoring` skill.
 
 **Applying skills:** Apply explicit user direction over conflicting skill
 guidance within runtime permissions. When a skill, project instruction or
@@ -235,8 +235,7 @@ constraints, and expected report and its length directly in the brief. Model bin
 in native agent configuration, never in plans or worker briefs.
 
 For artifact-producing assignments, assign output paths in a scratch folder
-(`agents scratch dir`, `--for <item id>` for an item's work), named after subject and kind
-(`union-dispatch-review.md`), unless the assignment names the artifact's
+(an item's folder for its work), named after subject and kind, unless the assignment names the artifact's
 canonical owner (`docs/`, a skill, source); instruct the specialist to write
 those files directly. Provide the required permissions and
 keep each artifact within its assigned file ownership.
@@ -257,7 +256,7 @@ covers the next task, its permissions allow the work, and it did not author
 what it would assess. Continue only while the agent's last turn ended at most 30 minutes
 ago (`agents worker-last-use`, a recency hint: if continuation
 fails, start fresh). Start fresh for independent
-judgments, a changed premise the verdict rested on, or at the retry limit; an addition is an amendment to the same agent. Brief
+judgments, a changed premise the verdict rested on, or at the retry limit; send work added to a task to the agent already on it. Brief
 warm agents with the delta: new task, changes since, and superseded context.
 
 The invoking session remains accountable for its workers' results.

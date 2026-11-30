@@ -21,11 +21,8 @@ findings or stops.
    `agents board position` (every live CR, sessions, holds); read your session's checkpoint
    ([Arc state](../../shared/project-memory.md#arc-state)).
    Judge each `stale` or `gone` row of `next`: read its cause (`agents board show <id>`,
-   the last comment) and, for a CR held for work, its worktree state (`show`
-   prints it on a `hold:` line; a plan or review hold shows the comment only). Leave the hold, ask its holder, or free or take it:
-   a deciding session takes a GONE hold (on a shared board, not one whose holder
-   this machine does not know: its step asks for `--agreed`); an idle live one
-   only with the user's `--agreed`.
+   the last comment) and, for a CR held for work, its worktree state. Leave the hold, ask its holder, or free or take it
+   with the row's printed step: a deciding session takes a GONE hold; an idle live one only with the user's `--agreed`.
    Output: ready CRs and items, rulings to plan, each stale hold with your
    judgment (leave, ask, free, take), questions holding work.
 2. **Released rulings.** Plan each under [Released rulings](#released-rulings).
@@ -33,7 +30,7 @@ findings or stops.
 3. **Frame.** Frame new or reframed outcome work under [Frame](#frame).
    Output: one line per frame field; open premises as question ids.
 4. **Cut.** Cut and order items under [Cut work](#cut-work) and
-   [Queue](#queue); the board refuses a cycle at the write.
+   [Queue](#queue).
    Output: created ids, edge changes.
 5. **Dispatch.** When your session runs CRs through workers, dispatch under
    [Dispatch](#dispatch).
@@ -80,9 +77,9 @@ item set (`agents board create --graph`) to a `plan` worker ([Cut work](#cut-wor
    (`agents board wait <item>… --on <ruling> --for "<what changes>"`); relate
    items it only informs (`agents board link <ruling> <item> --type relates-to`).
    Return an unclaimed review the ruling changes with
-   `agents board return <cr> "<what changes>" --ruling <ruling>` (its
-   consequences become the CR's items); for a held one (a planner writes
-   waits, moves and closes only on items of a CR nobody holds),
+   `agents board return <cr> "<what changes>" --ruling <ruling>`, after you file
+   an item in that CR (or name one of its open items) that waits on the ruling;
+   for a held one,
    comment the change on the CR for its reviewer: the ruling stays in force
    until the hold ends. Add the ruling id and owner
    anchor to each item's design, then drop the wait of each item whose text now
@@ -90,8 +87,9 @@ item set (`agents board create --graph`) to a `plan` worker ([Cut work](#cut-wor
    Create missing work items; when cutting needs a spike first, file it as the
    first work and make the items that need it wait on it. An open direction
    choice is a question the items it changes wait on; the design itself lands
-   with its implementation ([Cut work](#cut-work)). The ruling itself waits
-   only for a live question or a human gate.
+   with its implementation ([Cut work](#cut-work)). What the ruling itself
+   waits for: [board-core.md](../../shared/board-core.md#questions-and-rulings)
+   in-force row.
    Add changelog and upgrade duties to affected
    items' acceptance.
 3. For a revision, update every consumer of the changed decision: related
@@ -101,7 +99,7 @@ item set (`agents board create --graph`) to a `plan` worker ([Cut work](#cut-wor
 4. Undefer items the ruling resolves (a planning session undefers its own
    deferrals; a user's deferral and the gates it covers wait for a lead or solo
    session or the user); clear superseded authority.
-5. Close: `agents board close <id> --reason "planned in <ids>"`.
+5. Close: `agents board close <id> --reason "planned in <ids>: <what they carry>"`.
 
 ## Frame
 
@@ -133,7 +131,6 @@ Establish the outcome's contribution to its milestone:
 - Use `explore-options` for a broader choice set or when options share a
   consequential untested assumption. Use `second-opinion` for decision
   challenges and `review` for architecture assessment.
-  Keep authors and reviewers separate.
 
 ## Cut work
 
@@ -143,27 +140,21 @@ Establish the outcome's contribution to its milestone:
   plausibly accept one part and reject another; five small cleanups are one
   CR. Every item is added to its CR (`agents board add <cr>`, a graph node's `parent`); a CR carries its topic label. Split,
   merge or reorder items for a cleaner end state.
-- Designed work: its design items (`kind:design`) commit the design to its
-  topic doc under `docs/` in the same CR as the implementation. A separate
-  design CR is the exception and names its reason; its `look` is `before` when the design opens a
-  [one-way door](../../shared/decision-protocol.md#decision-authority) on the
-  next run's path, and dependents wait on it
-  ([Waiting and stacks](../../shared/change-requests.md#change-requests)).
+- Cut designed work under
+  [Change requests](../../shared/change-requests.md#change-requests) Design.
 - A CR marked `plan_first` (its base was rejected, or board-migrate filed loose
   work as its only item) is planned before anyone implements it: the plan claim
   takes it and clears the mark. Read its reason (`agents board show <cr>`), cut it
   as above (re-scope or split its items, restate loose work as a brief, re-base a
-  rejected base), then `agents board unclaim <cr>`: it is ready for an implement pull.
+  rejected base), then end the Cut with `agents board unclaim <cr> --resume "<next action>"`:
+  it is ready for an implement pull.
 - A question or another item of the same CR holds only the item that waits on
   it. An item that waits on another CR or its items, differently from its CR,
   moves to its own CR (`agents board move <item> --to <cr>`); an item never
   sits outside a CR.
-- Set a CR's `look` or `view` only to override the defaults, naming the reason
-  on the CR in a line that mentions the setting and its value. A new board looks `after`; over
-  that default a CR's `look` `before` is refused without that line, and its reason is a one-way door
-  or its scope. Order CRs by dependencies:
-  independent CRs run in parallel, overlapping work gets a dependency edge
-  (the later CR stacks on, or waits for, the earlier).
+- Set a CR's `look` or `view` only to override the defaults, under
+  [Choosing `look`](../../shared/change-requests.md#change-requests).
+  Order CRs by dependencies: overlapping work gets a dependency edge (the later CR stacks on, or waits for, the earlier).
 - Write each item's expected behavior as short examples (input → result) in
   its design, and the tests worth writing (global instructions' Writing code) in
   its acceptance.
@@ -174,7 +165,8 @@ Establish the outcome's contribution to its milestone:
 - Use a separate plan for cross-item reasoning, blast-radius integration
   checkpoints and cheap assumption tests that items cannot hold.
 - Distinguish approved checkpoints from later product acceptance using
-  `define-goal`'s Challenge acceptance. Name executable results and evidence;
+  `define-goal`'s Challenge acceptance
+  (`$HOME/.agents/skills/define-goal/SKILL.md`). Name executable results and evidence;
   label infrastructure-only evidence as such.
 - Trace shared behavior's input, mapping and execution before dividing
   ownership. Assign one owner per file, shared contract, invariant and
@@ -206,8 +198,6 @@ Establish the outcome's contribution to its milestone:
 
 - Order work under [Milestones](../../shared/board-coordination.md#milestones);
   rank by per-item [Priority](../../shared/board-core.md#priority).
-- Distinguish source authoring, execution, review and final acceptance. A
-  proposal grants no approval.
 - Track every remainder as an item, a wait or a deferral (someday, with an
   optional revisit day); re-check remainders after planning rulings.
 - Commission a plan or inventory only for a named executable result and the
@@ -216,23 +206,20 @@ Establish the outcome's contribution to its milestone:
 ## Dispatch
 
 - Repairs name the work they unblock; return there at closure.
-- Fill the idle workers `agents board next` names in its dispatch row, up to the session's worker target
-  (`workers <running> of <target> running`; a target steers, nothing refuses).
-  When a worker ends, finish the bookkeeping the next dispatch depends on (its
+- Fill the idle workers `agents board next` names in its dispatch row, up to
+  the target it shows (a target steers, nothing refuses). When a worker ends, finish the bookkeeping the next dispatch depends on (its
   hand-over, the board state a new worker relies on), integrate its result
   under [Integrate](#integrate), then read `next` again.
 - Brief a worker on each no-commit task you claim. A step only the user can
-  take is a human gate (`agents board gate create --blocks <item> --reason
-  "<why>"`), shown in the user's view.
+  take is a human gate under
+  [Dependencies](../../shared/board-core.md#dependencies).
 - Give each worker one CR. Brief: the CR id, the protocol path for its kind
   (`$HOME/.agents/skills/role/SKILL.md`, claimed-item table) and only the
   deltas under [Brief](#brief).
 - Send review to a session pulling `review` when one is active; otherwise
   dispatch a fresh-context worker that did not author the CR: `review`, or
   `deep-review` for an item a review escalated.
-- Dispatch dependency-ready waves of CRs; shared contracts are sequenced by
-  dependency edges. Use native liveness, wait
-  and resume. Run [Reassess](#reassess) before large fan-out.
+- Dispatch dependency-ready waves of CRs. Use native liveness, wait and resume.
 - Interpret control messages by their target: you, one change or workers.
   "Keep workers running" leaves them running until revoked.
 - To re-dispatch a CR an ended worker holds, brief a new worker with its id;
@@ -244,7 +231,7 @@ Establish the outcome's contribution to its milestone:
 - Treat workers' returned choices and disclosed judgment calls as decisions
   under [Decision authority](../../shared/decision-protocol.md#decision-authority);
   repair mistakes with the warm worker. Inspect a contradictory STOP before
-  overriding it; the brief may be wrong.
+  overriding it.
 
 ## Brief
 
@@ -267,11 +254,10 @@ Establish the outcome's contribution to its milestone:
 
 ## Integrate
 
-- Accept each finished worker result (its CR handed over, checks stored, run
-  its integration gate) before dispatching new work. A gate that cannot run
-  becomes the next item.
-- Follow implementation with tests, review, focused repair closure and an
-  integration check. Add planning or opinions only for distinct questions.
+- Before dispatching new work, check each finished worker result (its CR
+  handed over, checks stored) and run its integration gate. A gate that
+  cannot run becomes the next item.
+- Add planning or opinions only for distinct questions.
 - Run cross-item checks through intended interfaces. At each integration
   checkpoint, execute the combined consumer path and cross-boundary
   invariants under [Evidence and gates](../../shared/acceptance.md#evidence-and-gates).
@@ -280,18 +266,21 @@ Establish the outcome's contribution to its milestone:
 
 ## Reassess
 
-Before large fan-out, at milestones, after containment and when evidence or
-cumulative changes affect the frame, scope or boundaries: assess the combined
-end state for missing general mechanisms, asymmetric cases, duplicate owners,
-silent failures, dead weight and doc drift; name the next executable outcome
-and blockers. When the next run is set or changes, defer each open CR or task
-of the outcome it does not need (a someday: `agents board defer`), undefer the
-deferred ones it needs (a user's deferral needs a lead or solo session or the user), and list both in the report. List the ready milestones
-`agents board position` shows, for the user's acceptance
-([Milestones](../../shared/board-coordination.md#milestones)). Bring
-material changes to the decider before dependent dispatch. End rethinking
-when remaining unknowns are empirical or further
-yield is cosmetic.
+Run before large fan-out, at milestones, after containment and when evidence
+or cumulative changes affect the frame, scope or boundaries:
+
+- Assess the combined end state for missing general mechanisms, asymmetric
+  cases, duplicate owners, silent failures, dead weight and doc drift; name
+  the next executable outcome and blockers.
+- When the next run is set or changes, defer each open CR or task of the
+  outcome it does not need (someday: `agents board defer <id> --reason
+  "<why>"`) and undefer the deferred ones it needs (a user's deferral: ask a
+  lead or solo session or the user); list both in the report.
+- List the ready milestones `agents board position` shows, for the user's
+  acceptance ([Milestones](../../shared/board-coordination.md#milestones)).
+- Bring material changes to the decider before dependent dispatch.
+- End rethinking when the remaining unknowns are empirical or further yield
+  is cosmetic.
 
 ## Containment
 

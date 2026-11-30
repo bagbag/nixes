@@ -58,7 +58,7 @@ def check_title(round_id: str, cycle: str | None) -> str:
     return f"Round {round_id} · Check" + ('' if cycle is None else f' cycle {cycle}')
 
 
-CHECK_AFTER_ANSWERS = (' (after the last answer: challenge your own rulings in this round, those on answered questions included (an update may change only their `rulings`), and what the open questions take from the answers, '
+CHECK_AFTER_ANSWERS = (' (after the last answer: challenge your own rulings in this round, those on answered questions included, and what the open questions take from the answers, '
                        'not the strong marks of answered questions; a finding that needs the user\'s decision is a new question, checked before it is asked).')
 CHECK_PLAIN = '.'
 CHECK_LAST = ' (last before the batch).'
@@ -91,8 +91,8 @@ def cap_question(round_id: str, cycle: int) -> str:
 
 
 WAITS_FOR = ('`waitsFor` names the outside result a question waits for (a spike, a review, the person\'s own try, another '
-             'session\'s ruling) and where it lands: it holds the question out of the batches. Set it to null once the result is in; '
-             'the question is checked again before it goes out. Still waiting at Record, it is deferred with the questions that wait on it.')
+             'session\'s ruling) and where it lands: it holds the question out of the batches. Set it to null once the result is in. '
+             'Still waiting at Record, it is deferred with the questions that wait on it.')
 
 
 def held_detail(q: dict) -> str:
@@ -106,7 +106,7 @@ def pass_format(command: str) -> str:
         'After the pass, report each change as a per-question update: changed fields, a new question (the Stage fields, `root` included; no id; it goes last, '
         'or ahead of the question its `before` names), or '
         '{"id", "remove": true, "reason"} (a point you find already entailed, whose question is its only cover, retires with '
-        '"ruling": {"ruling", "why", "alternative", "fails", "evidence"} as your disclosed ruling: the walkthrough shows it, Record writes it as a record of its own, and the release lists it); '
+        '"ruling": {"ruling", "why", "alternative", "fails", "evidence"} as your disclosed ruling); '
         'report an empty list when nothing changed. Raise a change that would revise a '
         "user's ruling as a new question. "
         f'{WAITS_FOR} Name a hold you set for your own spike or review in `summary`. {MERGE_TEST} A merge is one rule question (`settles`: the keys it settles); split an item out when the rule\'s application to it is open. '
@@ -128,7 +128,7 @@ def pass_scope(ids: list[str], strong: list[str] | None, command: str | None = N
     """The pending pass's scope (r4-q15, q16); `strong`: the strong ids a challenge-rulings pass re-derives, None for other passes;
     `answered`: the pass after the last answer, which covers the answered
     questions and my rulings on them (r7-q27)."""
-    head = (f"This pass covers {' '.join(ids)}{' and my rulings on them' if answered else ''}: a `checked` entry (what you examined in it this run, one line of at most {CHECKED_LIMIT} characters) or an update for each."
+    head = (f"This pass covers {' '.join(ids)}{' and your own rulings on them' if answered else ''}: a `checked` entry (what you examined in it this run, one line of at most {CHECKED_LIMIT} characters) or an update for each."
             + (ANSWERED_RULINGS if answered else '')
             if ids else f'Nothing changed since this pass last ran: `checked` needs only a `round` note of at most {CHECKED_LIMIT} characters.')
     if strong is None:
@@ -140,7 +140,7 @@ def pass_scope(ids: list[str], strong: list[str] | None, command: str | None = N
 
 def answers_args(ids: list[str]) -> str:
     """The after-answers challenge's argument: the answered questions and my rulings on them (r7-q27)."""
-    return f"{' '.join(ids)} and my rulings on them"
+    return f"{' '.join(ids)} and your own rulings on them"
 
 
 def start_scope(ids: list[str], strong: list[str] | None, command: str | None = None, answered: bool = False) -> str:
@@ -232,7 +232,7 @@ GROUP_STEER = f'Group by default: the round takes {GROUP_BY} (`agents board rela
 
 
 def collect_intro(round_id: str) -> str:
-    return (f"Round {round_id} · Collect (decide.md Round 1): classify every pasted point and the board items in this "
+    return (f"Round {round_id} · Collect: classify every pasted point and the board items in this "
             "round's scope (asking.md Scope): ruled (cite its owner), planning (the planning session's call), own (your "
             "ruling), user (the user's decision); unclassified board items stay out of this round. Check pasted points "
             "against the current tree.")
@@ -286,10 +286,10 @@ def stage_instructions(round_id: str, selected: list[str], has_board: bool, prop
         'question is a draft (`board`: null, `for`: the point id)' + (', created on the board at Record' if has_board else '') + '.',
         '- `settles` lists the items '
         f'one answer settles the same way (a rule question); an open decision outside the selection named there or in `board` joins the round. {MERGE_TEST}',
-        '- `holds` lists the board ids of the work items this draft question holds up (board-core.md "Questions and rulings"; absent or empty: none); '
-        'Record passes it once when creating the board question. For an existing board question, change its links with '
+        '- `holds` lists the board ids of the work items this draft question holds up (board-core.md "Questions and rulings"; absent or empty: none). '
+        'For an existing board question, change its links with '
         '`agents board wait <item> --on <question>` / `agents board unlink <item> <question>`.',
-        f'- `waitsOn` names the questions a decision rests on; it holds a dependent back until its premise is answered; {WAITS_FOR}',
+        f'- `waitsOn` names the questions a decision rests on; {WAITS_FOR}',
         '- Cut under question-format.md: the first part keeps the item in `board`, the others are drafts (`for`: the item or point id); '
         'a detail `waitsOn` the direction it rests on.',
         *([f"- Asked first (the pre-pass): {', '.join(first)}; the questions resting on them wait on theirs."] if first else []),
@@ -322,7 +322,7 @@ def stage_dropped(dropped: dict[str, str]) -> list[str]:
 
 
 def stage_example(first_selected: str | None) -> dict:
-    return {'round': {'title': '<what this round decides>', 'summary': '<the topic in plain words>',
+    return {'round': {'title': '<the topic in plain words>', 'summary': '<what the round decides and what its questions share>',
                       'overview': '<optional: one line across the questions>'},
             'questions': [{'key': 'a', 'board': None, 'for': first_selected,
                            'settles': [], 'holds': [], 'text': '<question>?',
@@ -495,7 +495,7 @@ def waits_on_deferred(premise: str, reason: str, kind: str) -> str:
     return f"waits on {premise}, which " + {'outside': f'waits for {reason}', 'person': f'was deferred: {reason}', 'chain': reason}[kind]
 
 
-PREMISE_FOR = 'its answer rests on it: a ruling comes into force only on settled premises (nixes-9cbib)'
+PREMISE_FOR = 'its answer rests on it: a ruling comes into force only on settled premises'  # nixes-9cbib
 
 
 def premise_wait(round_id: str, premises: list[str]) -> str:
@@ -538,7 +538,7 @@ RECORD_OR_UPDATES = 'Record takes records or updates, not both: free the held qu
 def record_landed(ids: list[str]) -> str:
     """Record's offer to a question still waiting for an outside result (r7-q26)."""
     return ('If a result landed, report it first: ' + json_block({'updates': [{'id': ids[0], 'waitsFor': None, 'premises': '<what the result settled>'}]})
-            + f" ({', '.join(ids)} wait). The question is checked again and asked in this round; Record follows its answer.")
+            + f" ({', '.join(ids)} wait).")
 
 
 def revise_needs_decision(qid: str, item: str) -> str:
@@ -548,15 +548,16 @@ def revise_needs_decision(qid: str, item: str) -> str:
 
 def record_intro(round_id: str) -> str:
     return (f"Round {round_id} · Record (board-coordination.md#rulings). Check each answer against the option's "
-            'wording; an answer stating a criterion restarts the affected questions instead (`protocol restart <ids>`).')
+            'wording; an answer stating a criterion restarts the affected questions instead (`protocol restart <ids> --quote "<the user\'s exact words>"`).')
 
 
-RECORD_GIVE = ('Give each a rationale and its rule owner; decision and alternatives default to the answer and the options '
-               'not chosen. Record files the questions the user deferred (`protocol defer`) and those still waiting on an outside result.')
+RECORD_GIVE = ('Give each a rationale and its rule owner (`ruleOwner`: the exact paths, one per line: a repo path from the board root, '
+               '`#anchor` only on a Markdown file; or `none: <reason>`, or `pending <item>`); decision and alternatives default to the answer and the options '
+               'not chosen.')
 
 
 def record_example(first: list[dict]) -> dict:
-    return {'records': {q['id']: {'rationale': '<why, with provenance>', 'ruleOwner': '<path#anchor>',
+    return {'records': {q['id']: {'rationale': '<why, with provenance>', 'ruleOwner': '<repo path from the board root>[#anchor, Markdown only]\n<one path per line>',
                                   **({'reversal': '<the steps that undo it>'} if q['origin'] == AWAY else {})}
                         for q in first}}
 
@@ -962,17 +963,15 @@ def board_refusals(reasons: list[str]) -> str:
 
 
 TOUCHES_HINT = ('touches: "own" (only your own rationale or evidence, or a correction that follows a later decision of the user\'s in the '
-                'set, which you name: the record stays, revised and listed in the release report; give `file`, the path of the corrected '
-                'record text, which the engine writes with `agents board ruling record`, and a scoped step-back and ground pass check it '
-                'before the release) or "decision" (what the user decided, or a clause the chosen option did not state: the record '
-                'leaves the set and goes to a round as questions); unsure is decision.')
+                'set, which you name; give `file`, the path of the corrected record text) or "decision" (what the user decided, or a '
+                'clause the chosen option did not state: the record leaves the set and goes to a round as questions); unsure is decision.')
 
 
 def recheck_intro(round_id: str, label: str) -> str:
     return (f"Release {round_id} · Re-check (decide.md Release 1) {label}: compare each record with "
             "current items and source and with the set's other records; verify citations and counts. Where something "
             "changed since the decision, give its reach: contained (`why` no other ruling moves) or spreads (other rulings "
-            'may move, or you are unsure: the run stops and the set goes to a round). A contained change says what it '
+            'may move, or you are unsure). A contained change says what it '
             f'{TOUCHES_HINT}')
 
 
@@ -1007,9 +1006,11 @@ def owners_intro(round_id: str, files: bool = False) -> str:
         f"Release {round_id} · Owner writes (decide.md Release 5): write each rule into its one owner, replacing the text it supersedes. "
         "A rule a topic's design-target doc or a project's convention owner (coding style, module authoring) states is written now, not pending; "
         'only READMEs, other skills and source may be pending.',
-        "Name each path, with its anchor, in the record's `## Rule owner` (rewrite the record with `agents board ruling record <id> --body-file <file>`)."
+        "Write into the paths each record's `## Rule owner` names. An owner it does not name means rewriting the record "
+        '(`agents board ruling record <id> --body-file <file>`), which voids the go and asks it again.'
         if not files else
-        "Name each path, with its anchor, in the record file's `## Rule owner`. Relative paths start at the directory the release "
+        "Write into the paths each record file's `## Rule owner` names; an owner it does not name means editing the record file, which voids the go "
+        'and asks it again. Relative paths start at the directory the release '
         'started in. Owner writes stay uncommitted for the user: no commit by the engine or the session. A `pending` item needs a board.',
         'Report per record its owners: written {path, anchor} (path: a repo path from the board root, or absolute/~; an installed file '
         'by its installed path), none {reason}, or pending {item} (an open board item).')
@@ -1094,7 +1095,7 @@ def release_stamped(round_id: str) -> str:
 
 
 def go_ask(codex: bool) -> str:
-    how = ('to type /release-round, then report their quoted words with `protocol pass --origin model-reported` '
+    how = ('to type $release-round, then report their quoted words with `protocol pass --origin model-reported` '
            '(stdin: command release-round, quote)' if codex else 'to type or press /release-round')
     return f'ask them, as a plain ask, {how}; a `protocol step` cannot give it.'
 
@@ -1107,9 +1108,20 @@ def go_text(round_id: str, codex: bool = False) -> str:
     return f"Release {round_id} · Go: {go_ask(codex)} The release continues on its own once they do."
 
 
-def release_abandoned(headline_line: str, messages: list[str], round_id: str, held: bool = True) -> str:
-    return '\n'.join([headline_line, *messages, f"Release {round_id} abandoned at its step; nothing released, "
-                      f'the records stay {kept_words(held)}; `protocol start release` takes them again.'])
+def abandon_unread(error) -> str:
+    return f'Which submitted records are in force is unread ({error}); check with `agents board show <ids>` before `protocol start release`.'
+
+
+def release_abandoned(headline_line: str, messages: list[str], round_id: str, held: bool = True,
+                      released: list[str] | None = None, left: list[str] | None = None) -> str:
+    """`released`: the submitted records already in force (board) or with a Released block (files), `left`: those that stay decided;
+    with none released, the plain text."""
+    if not released:
+        tail = f"nothing released, the records stay {kept_words(held)}; `protocol start release` takes them again."
+    else:
+        tail = (f"{', '.join(released)} {'in force' if held else 'released'} (owner writes already made stay)"
+                + (f"; {', '.join(left)} stay {kept_words(held)}; `protocol start release` takes the rest." if left else '; no record is left to release.'))
+    return '\n'.join([headline_line, *messages, f"Release {round_id} abandoned at its step; {tail}"])
 
 
 def round_abandoned(headline_line: str, messages: list[str], round_id: str, note: str) -> str:
@@ -1144,10 +1156,8 @@ def staged_row(rid: str, path: str) -> str:
     return f'{rid}: read its corrected text from {path}: Board check staged it for the release, which writes it; the board still holds the older text.'
 
 
-BOARD_CHECK_NAMES = ('Name the supersedes and the answered questions: Board check writes nothing; with the go they become the release\'s '
-                     'inputs, which add them to each record\'s `replaces` and `answers`, so the release supersedes those records and closes those '
-                     'questions ("Answered by released <record>"); every other action is yours. A ruling the check changes '
-                     f'goes under `changed` with its reach and, when contained, what it {TOUCHES_HINT} (a corrected text is staged for the release too)')
+BOARD_CHECK_NAMES = ('Name the supersedes and the answered questions: Board check writes nothing; every other action is yours. '
+                     f'A ruling the check changes goes under `changed` with its reach and, when contained, what it {TOUCHES_HINT} (a corrected text is staged for the release too)')
 
 
 def board_check_example(first: str, names) -> dict:
@@ -1178,8 +1188,7 @@ def scoped_text(round_id: str, command: str, args: str, codex: bool) -> str:
     lead = (f"Release {round_id} · Scoped {command} pass (decide.md Release 1) on the revised records {args}: the "
             'corrected record text, each against its sources and the rest of the set. ')
     how = f'Run the {command} skill now with the argument `{args}` (read its SKILL.md), then report the pass. ' if codex else ''
-    return lead + how + 'Report each revised record as "unchanged" or a change as in the re-check (a change of your own ' \
-                        "parts rewrites it again; a change to the user's decision drops it; a spread stops the run):"
+    return lead + how + 'Report each revised record as "unchanged" or a change as in the re-check:'
 
 
 def scoped_example(command, first: list[str]) -> dict:

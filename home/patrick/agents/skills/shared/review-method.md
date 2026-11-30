@@ -1,22 +1,24 @@
+Assess the artifact the brief names independently and adversarially; return
+confirmed findings with evidence and a verdict.
+
+<!-- @include shared/limits-assessor.md -->
+
 1. **Frame.** Identify the artifact, its brief, goal, claims and acceptance
    conditions. Read `$HOME/.agents/skills/shared/decision-protocol.md`;
    apply its End-state criteria and Concern classes.
    Output: the review frame and criteria.
 2. **Check claims.** Spot-check factual claims against their authoritative
-   sources. Run the smallest permitted read-only probe when needed, in the
-   scratch folder the brief names, else one named after your task in your
-   session's (`agents scratch dir`).
+   sources. Run the smallest permitted read-only probe when needed, in
+   your scratch folder (`agents scratch dir`).
    Output: verified facts and source locations, the probes run; label
    assumptions.
 3. **Assess.** Check correctness, counterexamples, requirement coverage,
-   source contradictions and shared append-lists
-   ([Change requests](change-requests.md) Shared append-lists). For code,
-   apply Writing code in the global instructions; judge fit with codebase
-   conventions and report an outdated one with the better pattern. Merge
-   near-copies while keeping each copy's validation and error handling; split
-   by job, never by line count. Account for the brief's known findings without
-   re-raising them. For skill, agent-definition, instruction and engine-printed
-   instruction text, apply [skill-authoring](../skill-authoring/SKILL.md).
+   source contradictions and shared append-lists (Shared append-lists in
+   `$HOME/.agents/skills/shared/change-requests.md`). For code, apply Writing
+   code in the global instructions; judge fit with codebase conventions and
+   report an outdated one with the better pattern. Merge near-copies while
+   keeping each copy's validation and error handling; split by job, never by
+   line count. Account for the brief's known findings without re-raising them.
    Output: the cases and requirements assessed.
 4. **Step back.** Invoke `step-back` on the whole artifact: all lenses for
    designs, plans, contracts and architecture; `mechanics consumer root-fix
@@ -46,6 +48,5 @@
    Output: verdict; cleanliness lines; findings, risks and open questions.
 
 <!-- @include shared/reuse-check.md -->
-<!-- @include shared/limits-assessor.md -->
 
 <!-- @include shared/report.md -->

@@ -1,9 +1,9 @@
 ---
 name: define-goal
 description: >-
-  Pin down what success means before building: establish, advance or repair
-  the goal contract (outcome, milestone, value path). Use when starting a
-  project or phase, defining the next milestone, or when the goal or value
+  Pins down what success means before building: establishes, advances or
+  repairs the goal contract (outcome, milestone, value path). Use when
+  starting a project or phase, defining the next milestone, or when the goal or value
   path is unclear, architecture and reviews disagree about success, scope
   grows without progress, or a valid plan may bypass why the work exists;
   not for architecture or implementation plans.
@@ -47,7 +47,8 @@ Output: the mode.
   which capabilities wait and when the user assesses expansion.
 - Interview in rounds: user and outcome first, then value path, milestone,
   walking skeleton, non-goals and acceptance. Keep the contract open while a
-  field is unresolved. Ratify the complete contract before architecture.
+  field is unresolved. Settle the complete contract with the user, provisional
+  until step 4 ratifies it, before architecture.
 
 Output: the contract fields, unresolved ones marked open.
 
@@ -68,10 +69,8 @@ Output: acceptance findings; a Refocus where structure outgrew value.
 - Reuse a ratified contract while premise and scope hold; present new or
   materially changed commitments for user ratification.
 - Record ratified commitments in their durable owner before dependent planning
-  or dispatch. Boards link goal owners under
-  `$HOME/.agents/skills/shared/board-core.md`. A deciding session releases a
-  contract revision like any ruling, under Release in
-  `$HOME/.agents/skills/role/protocols/decide.md`.
+  or dispatch. A deciding session releases a contract revision like any
+  ruling, under Release in `$HOME/.agents/skills/role/protocols/decide.md`.
 - In a proposal-only or read-only task, return the contract and proposed owner
   instead of writing files.
 

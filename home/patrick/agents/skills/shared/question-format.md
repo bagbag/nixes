@@ -31,13 +31,12 @@
   the decision protocol's Recommendation strength, with any reviewer
   disagreement. Name items in plain words; put ids in brackets.
 - The asked question is one plain self-contained sentence (no ids, file names
-  or option letters), numbered like its chat entry. Every option is an
+  or option letters), numbered like its chat entry outside a round. Every option is an
   answer, not a request. Option labels are 1-4 words without letters, each
   with a one-line description of what changes.
   Code examples go in the chat entry; dialogs carry no previews. Title = the
   decision it settles as a short question, in words a reader without the
-  discussion follows; header = a topic noun; a round's summary = its topic in
-  plain words, without ids or workflow words.
+  discussion follows; header = a topic noun.
 - In printed question text, say what is decided and what each option means for
   the person (what they would see, what it costs), each thing once, in plain
   words. Keep how it was found (sources, measurements beyond the deciding

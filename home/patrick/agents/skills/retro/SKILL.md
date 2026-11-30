@@ -1,7 +1,8 @@
 ---
 name: retro
 description: >-
-  Turn this session's lessons into proposed rule changes for me to ratify.
+  Turns this session's lessons into proposed rule changes for the user to
+  ratify.
 argument-hint: "[focus]"
 disable-model-invocation: true
 ---
@@ -28,7 +29,7 @@ Propose every learning for user ratification. Apply only approved edits.
    destination, inferred edit, expected observable behavior and validation
    method; ask one go/no-go on behavior and destination. Reuse existing cases.
    Output: the user's go/no-go per item.
-4. **Apply.** Pass every approved edit against the `skill-authoring` skill;
+4. **Apply.** Check every approved edit under the `skill-authoring` skill;
    preserve execution and authority boundaries. Edit the canonical source of
    rendered or store-backed skills (AGENTS.md Fix at the root).
    Output: the applied edits.
@@ -44,8 +45,8 @@ Propose every learning for user ratification. Apply only approved edits.
 
 - A correction made twice: propose the rule that would have prevented the
   second correction.
-- A structured question answered beyond its options (such as "Other" or a
-  counterproposal): identify the framing that missed the user's choice.
+- A structured question answered beyond its options: identify the framing
+  that missed the user's choice.
 - A rule the user had to state that no configuration layer carries.
 - A surprise that cost cycles: tool behavior, environment quirks or an
   assumption that proved wrong.

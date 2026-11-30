@@ -1,7 +1,7 @@
 ---
 name: start-round
 description: >-
-  Start a proposed question round.
+  Starts a proposed question round.
 argument-hint: "[row number]"
 disable-model-invocation: true
 ---

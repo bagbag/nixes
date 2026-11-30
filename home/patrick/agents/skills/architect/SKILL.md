@@ -1,7 +1,7 @@
 ---
 name: architect
 description: >-
-  Design an architecture (boundaries, contracts, ownership, data flow) with
+  Designs an architecture (boundaries, contracts, ownership, data flow) with
   the architect agent. Use when the user explicitly asks for an architectural
   design of a feature, module or API, or for the architect skill; not for
   implementation plans, implementation or assessing an existing design or
@@ -55,7 +55,7 @@ Output: the level, with any reason for raising it.
 
 ## 3. Dispatch and mediate
 
-- Dispatch with frame, depth, expected result and paths.
+- Dispatch with frame, depth (its line from step 2), expected result and paths.
 - Reuse or start a fresh architect under [Reviewers](../shared/reviewers.md#reviewers).
 - Relay focused questions and consequential alternatives to the user, or the
   invoking session when delegated; return decisions and rationale to the
@@ -67,13 +67,12 @@ Output: agent and depth dispatched.
 
 - Arrange independent review at the chosen depth: `review` assesses the
   architecture; `second-opinion` challenges decision,
-  premise, alternatives and trade-offs. Verify grounding against current
-  sources, not summaries alone. Apply the
+  premise, alternatives and trade-offs. Apply the
   [Decision protocol](../shared/decision-protocol.md#decision-protocol) to
   premises and alternatives.
-- Spot-check load-bearing claims. Return the result, artifact paths,
+- Spot-check load-bearing claims against current sources, not summaries alone.
+  Return the result, artifact paths,
   recommendation and alternatives, with concerns under
-  [Concern classes](../shared/decision-protocol.md#concern-classes) and unknowns separate; keep the response
-  proportional to the decision.
+  [Concern classes](../shared/decision-protocol.md#concern-classes) and unknowns separate.
 
 Output: result, artifact paths and recommendation.

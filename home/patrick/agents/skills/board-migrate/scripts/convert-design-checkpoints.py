@@ -6,12 +6,12 @@
     convert-design-checkpoints.py verify                       read-only: what is left to convert
 
 Run it in the project's checkout after `convert-stored-forms.py --apply` (designs are tasks labelled kind:design,
-design ratifications are questions already) and before its `--mark`. The mapping is the owner-approved file that
+design ratifications are questions already) and before its `--mark`. The mapping is the user-approved file that
 `inventory --mapping` drafts; `apply` writes only what it lists, through raw bd because the board's write verbs refuse a
-board without the model marker: returning a change request to open, the wait on the change request, the relates-to
-link, clearing the checkpoint marker. Waits the old runtime counted as met (on a closed design inside an unlanded
-change request) become `relates-to` links, which keeps their meaning. Text placement, documentation CRs and the
-choices on missing provenance stay with their owners: `inventory` lists them.
+board without the model marker: returning a change request to open, ending a hold from before the switch (its holder
+cannot unclaim before the marker), the wait on the change request, the relates-to link, clearing the checkpoint marker. Waits the old runtime counted as met (on a closed design inside an unlanded
+change request) become `relates-to` links. Text placement and the choices on missing
+provenance stay with the user and the migrating session: `inventory` lists them.
 """
 from __future__ import annotations
 
@@ -30,10 +30,11 @@ AT_REVIEW = ('in_review', 'passed')
 SCRATCH_REF = re.compile(r'[~/.][^\s`"\')\]>,;]*scratch[^\s`"\')\]>,;]*')
 DOC_REF = re.compile(r'(?<![\w/])(?:[\w.-]+/)*docs/[\w./-]+\.md')
 RETURN_NOTE = 'design checkpoint converted to an ordinary design change request: author the doc on the branch'
+RELEASE_NOTE = "board-migrate: ended {holder}'s hold at the checkpoint conversion (user-approved mapping); claim it again to author the doc on the branch"
 TRANSITIONS = {
     'authoring-return': 'live checkpoint with outstanding design: back to open, doc on branch, ordinary review',
-    'authoring-clear': 'returned or queued checkpoint: clear the marker, doc on branch, ordinary review',
-    'hold': 'hold: no write; the owner resolves the reasons',
+    'authoring-clear': 'returned, queued or deferred checkpoint: clear the marker (the status stays), doc on branch, ordinary review',
+    'hold': 'hold: no write until its reasons are resolved',
 }
 
 
@@ -57,7 +58,7 @@ def board(*args: str) -> str:
 
 
 def raw(*args: str, stdin: str | None = None) -> str:
-    """A bd write no board verb does on the new runtime; the owner's approval of the mapping authorizes it."""
+    """A bd write no board verb does on the new runtime; the user's approval of the mapping authorizes it."""
     return run(BOARD, 'bd', '--raw', '--yes', *args, stdin=stdin)
 
 
@@ -167,7 +168,7 @@ def waiter_edges(data: dict, cr_id: str, design_ids: list[str]) -> tuple[list[di
         elif (waiter, cr_id) in data['waits']:
             notes.append(f'{edge} (also waits on {cr_id}: kept)')
         elif row.get('assignee'):
-            notes.append(f"{edge} (held by {row['assignee']}: quiesce {waiter}, then add the wait on {cr_id})")
+            notes.append(f"{edge} (held by {row['assignee']}: once its holder releases {waiter}, add the wait on {cr_id})")
         else:
             proposed.append({'waiter': waiter, 'on': cr_id, 'via': blocker, 'expect': {'status': row['status'], 'holder': None}})
             notes.append(f'{edge} (unsatisfied delivery wait: add {waiter} waits on {cr_id}, keep the old edge)')
@@ -195,19 +196,15 @@ def classify(data: dict, main: Path, cr_id: str) -> dict:
             row['reasons'].append('missing body: a scratch reference names no readable file')
         if state['status'] in AT_REVIEW and not (meta.get('review_tip') or any(c.startswith(('board handover: ', 'board pass: ')) for c in comments)):
             row['reasons'].append('missing provenance: no handover or pass evidence for the reviewed range')
-        if state['holder']:
-            row['reasons'].append(f"held by {state['holder']}: the owner ends the hold")
-        if state['status'] == 'in_review':
-            row['reasons'].append('in review: end the review through the current workflow (a reviewer passes or returns it), then rerun')
-        elif state['status'] not in ('open', 'passed'):
-            row['reasons'].append(f"status {state['status']}: the owner resolves it first")
+        if state['status'] not in ('open', 'passed', 'in_review', 'deferred'):
+            row['reasons'].append(f"status {state['status']}: resolve it first")
         if state['opened_review']:
-            row['reasons'].append('open user review: the owner ends it and records the edits')
+            row['reasons'].append('open user review: the user ends it and the edits are recorded')
         if facts['dirty']:
-            row['reasons'].append('dirty worktree: unrecorded edits stay with their owner')
+            row['reasons'].append('dirty worktree: its holder or the user records or drops the edits')
         if not facts['tip']:
             row['reasons'].append('no branch cr/' + cr_id)
-        row['kind'] = 'hold' if row['reasons'] else ('authoring-return' if state['status'] == 'passed' else 'authoring-clear')
+        row['kind'] = 'hold' if row['reasons'] else ('authoring-return' if state['status'] in AT_REVIEW else 'authoring-clear')
         row['manual'].append(f'place the design text in the topic document on cr/{cr_id}; compare it with the approved or reviewed range, then ordinary handover')
         if open_designs and not designs:
             row['manual'].append('design items missing')
@@ -249,6 +246,8 @@ def print_inventory(found: dict) -> None:
         print(f"{row['cr']}  {state['status']}  holder={state['holder'] or '-'}  checkpoint={state['checkpoint'] or '-'}  "
               f"tip={(state['tip'] or 'none')[:12]}  designs={designs}  body={body}")
         print(f"  transition: {TRANSITIONS[row['kind']]}")
+        if state['holder'] and row['kind'] != 'hold':  # a hold from before the switch: its holder cannot unclaim before the marker, which waits on this
+            print(f"  ends: {state['holder']}'s hold (apply ends it; its holder cannot unclaim before the marker)")
         for text in row['reasons']:
             print(f'  reason: {text}')
         for text in row['notes']:
@@ -264,7 +263,8 @@ def print_inventory(found: dict) -> None:
 def draft_mapping(found: dict) -> dict:
     records = []
     for row in found['records']:
-        steps = {'authoring-return': ['return', 'clear'], 'authoring-clear': ['clear']}.get(row['kind'], [])
+        release = ['release'] if row['state']['holder'] else []
+        steps = {'authoring-return': [*release, 'return', 'clear'], 'authoring-clear': [*release, 'clear']}.get(row['kind'], [])
         entry = {'cr': row['cr'], 'kind': row['kind'], 'steps': steps, 'expect': row['state']}
         if row['kind'] != 'hold':
             entry['edges'] = row['edges']
@@ -279,7 +279,7 @@ def load_mapping(path: str) -> dict:
     if mapping.get('version') != 1 or not isinstance(mapping.get('records'), list):
         raise ConversionError('the mapping is not a version 1 mapping file')
     if not str(mapping.get('approved_by') or '').strip():
-        raise ConversionError('the mapping names no approver: the owner sets approved_by after review')
+        raise ConversionError('the mapping names no approver: approved_by is set once the user approves it')
     return mapping
 
 
@@ -289,21 +289,27 @@ def diverged(cr_id: str, expected: dict, current: dict, fields: tuple[str, ...])
 
 
 def convert_record(entry: dict, main: Path, write: bool, log: list[str]) -> None:
-    """Recheck: the approved state returns to open and clears; a returned state finishes the clear; a cleared marker is done; anything else stops."""
+    """Recheck: the approved state ends its hold, returns to open and clears; a state those writes left finishes the clear; a cleared
+    marker is done; anything else stops."""
     cr_id, expect, steps = entry['cr'], entry['expect'], entry.get('steps', [])
     current = current_state(main, cr_id)
     if current['checkpoint'] is None:
         log.append(f'{cr_id}: converted already (no checkpoint marker)')
         return
-    returned = {**expect, 'status': 'open'}
-    needs_return = 'return' in steps and current == expect
-    if not needs_return and current != expect and current != returned:
+    after = {**expect, **({'status': 'open'} if 'return' in steps else {}), **({'holder': None} if 'release' in steps else {})}
+    if current != expect and current != after:
         raise diverged(cr_id, expect, current, ('status', 'holder', 'checkpoint', 'tip', 'design', 'opened_review', 'dirty'))
-    if needs_return:
-        log.append(f'{cr_id}: back to open')
-        if write:
-            comment_once(cr_id, RETURN_NOTE)  # before the status write: the rerun of a stop between them finds the checkpoint still approved, not returned
-            raw('update', cr_id, '--status', 'open', '--assignee', '', '--json')
+    if current == expect and expect != after:
+        held = 'hold' in (json.loads(board('show', '--json', cr_id))[cr_id].get('metadata') or {})  # the work/plan key every release clears
+        changes = [*(['--status', 'open'] if 'return' in steps else []),
+                   *(['--assignee', '', *(['--unset-metadata', 'hold'] if held else [])] if 'release' in steps else [])]
+        log.append(f"{cr_id}: {' and '.join(part for part, step in (('hold ended', 'release'), ('back to open', 'return')) if step in steps)}")
+        if write:  # the comments before the write: the rerun of a stop between them finds the approved state, not the converted one
+            if 'release' in steps:
+                comment_once(cr_id, RELEASE_NOTE.format(holder=expect['holder']))
+            if 'return' in steps:
+                comment_once(cr_id, RETURN_NOTE)
+            raw('update', cr_id, *changes, '--json')
     log.append(f'{cr_id}: clear the checkpoint marker')
     if write:
         raw('update', cr_id, '--unset-metadata', 'checkpoint', '--json')
@@ -363,7 +369,7 @@ def apply(mapping: dict, main: Path, write: bool) -> list[str]:
     log: list[str] = []
     for entry in mapping['records']:
         if entry['kind'] == 'hold':
-            log.append(f"{entry['cr']}: hold, no write (owner resolves)")
+            log.append(f"{entry['cr']}: hold, no write until its reasons are resolved")
             continue
         if entry['kind'] in ('authoring-return', 'authoring-clear'):
             convert_record(entry, main, write, log)
@@ -384,7 +390,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='verb', required=True)
     inv = sub.add_parser('inventory')
-    inv.add_argument('--mapping', metavar='FILE', help='write the draft mapping for the owner to review and approve')
+    inv.add_argument('--mapping', metavar='FILE', help='write the draft mapping for the user to review and approve')
     app = sub.add_parser('apply')
     app.add_argument('mapping')
     app.add_argument('--apply', action='store_true', help='write; without it, print the steps a run would take after its rechecks')
@@ -399,7 +405,7 @@ def main() -> int:
             print_inventory(found)
             if args.mapping:
                 Path(args.mapping).write_text(json.dumps(draft_mapping(found), indent=2) + '\n', encoding='utf-8')
-                print(f'draft mapping written to {args.mapping}; set approved_by after the owner approves it')
+                print(f'draft mapping written to {args.mapping}; set approved_by once the user approves it')
         elif args.verb == 'apply':
             mapping = load_mapping(args.mapping)
             if args.apply:

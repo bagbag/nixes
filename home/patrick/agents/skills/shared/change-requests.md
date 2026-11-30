@@ -15,21 +15,16 @@ queue order and refresh work: [Board coordination](board-coordination.md).
 | `deferred` | Set aside ([Deferrals](board-coordination.md#deferrals-and-environment-facts)). |
 | closed | Outcome `landed`, or `dropped` (rejected unlanded). |
 
-Who holds it is the holder field, not a status; the model's tables print from
-`agents board help` and each verb's `--help`.
-
 - **Metadata:** `look` (`before`: lands on the user's Accept; `after`: lands
   after agent review), `view` (`code`: the user reads the diff; `result`: walked through the
   outcome), `deep_review` (the path a review
   escalated, set by `unclaim --deep-review`, cleared only by the deep reviewer's pass), `base` (target or
-  CR), `base_sha` (fork point, set at creation and after every rebase),
-  `setup_sha`, `check` and `review` = {tip, baseTip, result, at}.
+  CR), `base_sha` (fork point, set at creation and after every rebase).
 - **Settings** (project bd config): `target`, `setup`, `checks`, `look`,
   `view`, set only through `agents board setup --target … --setup … --checks … --look
   … --view …`. `setup` establishes every prerequisite used by `checks`, and fails
   when one is missing; `checks` only checks. Setup and checks are commands run
-  with `/bin/sh` in the checkout; board setup refuses one whose first word the
-  shell cannot resolve. A new
+  with `/bin/sh` in the checkout. A new
   CR takes the defaults; its own `look` or `view` only overrides them (clear
   the ones a changing `agents board setup` lists); a bad or missing
   value fails closed where used; `agents board check` lists them. The `checks` exit
@@ -68,11 +63,22 @@ Who holds it is the holder field, not a status; the model's tables print from
   `cr/<id>` (one commit per pass; no git notes), then
   `agents board close <item> --reason "<sha>: <what>"`; `--outcome dropped` when
   a ruling made it moot. Items carry no holder or review of their own, and
-  closing an item of a CR nobody holds is the user's or a deciding session's.
-  Handover refuses while an item is open.
+  closing an item of a CR nobody holds is the user's, a deciding session's or
+  a planner's.
+- **Design:** a design item (`kind:design`) commits the design, with its
+  scope, constraints, authority and validation criteria, to the topic doc
+  under `docs/` that it names, by default in the same CR as the
+  implementation; scratch never holds it. A separate design CR is the
+  exception and names its reason; its `look` is `before` when the design opens
+  a [one-way door](decision-protocol.md#decision-authority) on the next run's
+  path. The planner gives each implementing CR a brief citing the design's
+  doc section and a wait on the design CR (Waiting and stacks); its author
+  updates that section before hand-over with the verified behavior and the
+  validation still open; at Accept, a lead holding those facts may update it
+  instead of returning the CR.
 - **Check:** valid for the (branch tip, base tip) pair it ran on, recorded only
-  from a clean tree. Queue state: `current`, `stale` (base moved), `conflict`
-  (`git merge-tree --write-tree` dry run), `failed`, `unchecked`. Rule "no new
+  from a clean tree. Queue state: `current`, `stale` (base moved), `conflict`,
+  `failed`, `unchecked`. Rule "no new
   failures": the project check prints one `file code` line per failure; it
   passes when no (file, code) count rises from the base to the tip. The
   stored check is the CR's gate evidence while `current`; a reviewer
@@ -85,7 +91,7 @@ Who holds it is the holder field, not a status; the model's tables print from
   A conflict resolution or new author commit sends an agent-reviewed CR back
   to agent review.
 - **Convention changes:** when replacing a shared helper, move every use
-  and delete the old helper so checks catch remaining uses in open CRs.
+  and delete the old helper.
   For a new pattern or style rule, check the open CRs already past review
   at handover and comment on each CR that should adapt.
 - **Waiting and stacks:** a wait is written on the waiter
@@ -93,10 +99,9 @@ Who holds it is the holder field, not a status; the model's tables print from
   on the CR (they hold it whole) and order a CR's own items by waits among them.
   A wait on another CR's item or on that CR is met when it lands, or when this
   CR stacks on it. A CR waits while a CR it depends on is unlanded, except one
-  `passed` and waiting for the Accept: the CR stacks on it (`base` = that CR).
-  At most one unlanded parent (a branch has one base and lands by fast-forward), else wait for the rest. Parents in agent
-  review, `open` or in work are waited for, so in `look` `after` projects
-  children wait for the landing. A wait is met only by a CR that lands: the board refuses to
+  `passed`: the CR stacks on it (`base` = that CR).
+  At most one unlanded parent, else wait for the rest. Parents in agent
+  review, `open` or in work are waited for. A wait is met only by a CR that lands: the board refuses to
   reject or drop a record something still waits on. A returned parent holds
   its children: they cannot land and their reviews wait. A child's Accept waits
   until its parent has landed; its Return and Reject do not.
@@ -121,7 +126,7 @@ Who holds it is the holder field, not a status; the model's tables print from
   generated files (lockfiles) are not such lists. A review flags a new one.
 - **Nothing to merge:** a CR whose branch holds no commit of its own lands when its review passes, in either `look`,
   without the Accept. Plan work that commits
-  nothing here as a no-commit task ([Work items](../shared/board-core.md#work-items)).
+  nothing here as a no-commit task ([Work items](board-core.md#work-items)).
 - **User review:** from `agents board review open` on a CR waiting for the
   user's Accept until their Accept or Return, refresh and agent steps leave the
   item alone; Open does not refresh it. Open on any other CR is a look: nothing
@@ -130,13 +135,13 @@ Who holds it is the holder field, not a status; the model's tables print from
 
 | Command | Effect |
 |---|---|
-| `agents board handover <cr> "<evidence>" [<gate>] [--no-agent-review "<reason>"]` | Refuses while an item is open. Rebases onto the base tip, runs setup and the gate, stores the check. Author work enters `in_review` by default. The [eligible author flag](acceptance.md#review-policy) sends a `look` `before` CR to `passed`; the flag shows its reason. A reviewer pass records coverage and goes to `passed` (`look` `before`) or lands (`look` `after`, or a CR with nothing to merge). |
-| `agents board return <cr> "<findings>" [--ruling <id>]` | `open`, unheld, one open item per finding; also the user's "changes". `--ruling`: the planner holding that in-force ruling returns an unclaimed review; its consequences become the items ([Released rulings](../role/protocols/plan.md#released-rulings)). |
+| `agents board handover <cr> "<evidence>" [<gate>] [--no-agent-review "<reason>"]` | Refuses while an item is open. Rebases onto the base tip, runs setup and the gate, stores the check. Author work enters `in_review` by default. The [eligible author flag](acceptance.md#review-policy) sends a `look` `before` CR to `passed`. A reviewer pass records coverage and goes to `passed` (`look` `before`) or lands (`look` `after`, or a CR with nothing to merge). |
+| `agents board return <cr> "<finding>"… [--ruling <id>]` | `open`, unheld, one open item per finding; also the user's "changes". `--ruling`: the planner holding that in-force ruling returns an unclaimed review; its consequences become the items ([Released rulings](../role/protocols/plan.md#released-rulings)). |
 | `agents board cr request-review <cr> ["<reason>"]` | From Accept, send the change since its last review to agent review. |
 | `agents board cr refresh <cr> [<gate>]` | Rebases and reruns setup and the gate. An uncovered agent-reviewed result goes to agent review. |
-| `agents board cr land <cr> --tip <sha> --base <sha>` | Pass the tip and base shown at Accept. Land rebases and checks first when the check is not a pass for that pair. Land only a covered series with a passing check. If the base has moved since the look, land refuses and shows the incoming commits. A `look` `after` CR on a `passed` parent waits marked `after <base>`; landing the parent lands each such child whose check and coverage still match, else leaves it as refresh work. Advances `custom.board.target`. Removes worktree and branch; stacked children get `base` = target. |
-| `agents board cr reject <cr> "<reason>"` | Closes unlanded (`dropped`) once no item is open (close them dropped, or move them); change requests stacked on it return to planning. Branch `cr/<id>` and worktree stay until `cr prune`. |
-| `agents board cr prune <cr>` | Lead, solo or person, with the user's go: a rejected CR only. Refuses ignored files, a worktree off its `cr/<id>` branch, the branch checked out at another path, a locked or stale registration, uncommitted work. Prints the commits it would drop, removes the worktree, then deletes the branch at that tip; a branch that moved meanwhile is refused after the worktree is removed (it stays with its commits; a rerun prunes it). Git can remove the registration and leave directory contents; a rerun then refuses until you remove that directory. Refuses the board's target branch. |
-| `agents board unclaim <cr>`, `agents board take <cr>` | Release, take over. Your own work in progress needs `--resume "<next action>"`, which the next `agents board claim` of it prints. `take` clears the taker's seen tip. |
+| `agents board cr land <cr> --tip <sha> --base <sha>` | Pass the tip and base shown at Accept; land only a covered series with a passing check. A `look` `after` CR on a `passed` parent waits marked `after <base>`; landing the parent lands each such child whose check and coverage still match, else leaves it as refresh work. Advances `custom.board.target`, removes worktree and branch; stacked children get `base` = target. |
+| `agents board cr reject <cr> "<reason>"` | Closes unlanded (`dropped`); change requests stacked on it return to planning. Branch `cr/<id>` and worktree stay until `cr prune`. |
+| `agents board cr prune <cr>` | With the user's go: a rejected CR only; it prints the commits it drops. |
+| `agents board unclaim <cr>`, `agents board take <cr>` | Release, take over. Your own work in progress needs `--resume "<next action>"`, which the next `agents board claim` of it prints. `take` reassigns the hold. |
 
 Close a CR only through `agents board cr land` or `agents board cr reject`.

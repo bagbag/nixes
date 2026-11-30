@@ -39,7 +39,7 @@ from .ask import batch_back, withdraw_away
 from . import schema, words
 from .release_set import start_release
 from .release_files import start_files
-from .release import stamp_release
+from .release import abandon_split, stamp_release
 from .seeds import next_text, proposal_row, set_proposal
 from .views import (
     headline, instructions, show_json, show_markdown, show_questions, status_line
@@ -83,8 +83,8 @@ def start(ctx: Context, name: str, report: dict, scope: str = 'board', records: 
     `subject`: the artifact the round judges; the pre-pass presents and grounds it and its findings become the points."""
     if ctx.round and ctx.round['step'] != 'closed':
         fail(f"{ctx.round['protocol']} {ctx.round['id']} is open at {ctx.round['step']}: finish it, or `protocol abandon`"
-             + (' (for a question to the user, abandon it: nothing is released, and `protocol start release` takes the same '
-                'records again)' if ctx.round['protocol'] == 'release' else ''))
+             + (' (for a question to the user, abandon it: a record already in force stays in force, and `protocol start release` takes the '
+                'rest)' if ctx.round['protocol'] == 'release' else ''))
     if ctx.away and records is not None:
         fail(f'--no-board is refused on autopilot: nothing would track its records for ratification; {SWITCH_TO_SOLO}')
     schema.require(schema.Start, report)
@@ -457,7 +457,7 @@ def run_abandon(ctx: Context, args, report: dict, r: dict) -> str:
     ctx.log('abandoned', step=r['step'])
     if r['protocol'] == 'release':  # the records stay decided and held
         r['step'] = 'closed'
-        return words.release_abandoned(headline(ctx), ctx.messages, r['id'], ctx.board is not None)
+        return words.release_abandoned(headline(ctx), ctx.messages, r['id'], ctx.board is not None, *abandon_split(ctx))
     release_claims(ctx)
     r['step'] = 'closed'
     if ctx.board and any(q.get('recorded') not in (None, 'deferred', 'waiting', 'file') for q in r['questions']):

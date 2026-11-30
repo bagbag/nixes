@@ -1,7 +1,7 @@
 ---
 name: round-intake
 description: >-
-  Take a list of items I hand over into a question round.
+  Takes a list of items the user hands over into a question round.
 argument-hint: "[items]"
 disable-model-invocation: true
 ---
@@ -16,13 +16,14 @@ without subagents.
 
 1. **Points.** Make each item one point, worded as written. Read only enough
    to state it: which code, file or rule it names and what it asks. A review
-   request ("is X good?") becomes one question, a lean on evidence, which the
-   check loop's passes rewrite or split. Stage an item naming a board item on
-   that item (`board`: its id); Stage's overlap search covers the rest of the
-   board.
+   request ("is X good?") becomes one question, a lean on evidence. Stage an
+   item naming a decision record on that record (`board`: its id); `board` takes
+   decision records only, any other board item is context for its point.
    Output: the points.
-2. **Start or join.** With a round open, add the items as new questions
-   through `protocol edit`, the pasted list as the quote. Otherwise run
+2. **Start or join.** With a round open before Related, fold the items into
+   the current step's points, so they reach Stage; `protocol edit` applies only
+   from Related to Record, where it adds them as new questions with the pasted
+   list as the quote. Otherwise run
    `protocol start round --discussion` with the points, with the `--no-board`
    and `--topic` flags where decide.md Round names them.
    Output: the round's next step.
