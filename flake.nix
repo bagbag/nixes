@@ -7,7 +7,7 @@
     # Node 26 substitutes for aarch64-darwin regularly lag nixpkgs. Advance
     # this separate pin only after verifying the full package is cached;
     # ./update-nodejs-pin.sh does both.
-    nixpkgs-nodejs.url = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504";
+    nixpkgs-nodejs.url = "github:NixOS/nixpkgs/e713fda5ec9fad59317d86214b1ee646a11896ea";
 
     nixos-hardware.url = "github:NixOS/nixos-hardware/master";
     nixos-hardware.inputs.nixpkgs.follows = "nixpkgs";
