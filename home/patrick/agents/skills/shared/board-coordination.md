@@ -69,7 +69,7 @@ milestones, recorded rulings and deferrals. The board model is
   as a choice awaiting the user's `agents board ratify`. An agent writes a new
   choice in one call: `agents board choose <cr> "<title>" --body-file <file|->`
   (the record sections plus `Reversal`; it links the record to the change
-  request it shaped). Like `ruling release`, it is refused while
+  request it shaped). Like `ruling release`, `ruling record` is refused while
   the ruling waits on an open record not in force or a live record replaces it:
   answer that premise first (the round engine leaves such an away answer an
   open question waiting on the premise, its proposed answer on the item, and
