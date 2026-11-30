@@ -5107,7 +5107,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 code, output, errors, fake = bd_graph({"nodes": [dict(nodes[0], waits_on=[{"on": ready, "for": "its answer"}])], "edges": []}, "--holds", ready)
                 if code == 0 or "cycle" not in errors or any(a[0] == "create" for a, _ in fake.calls):
                     raise ValueError(f"a decision waiting on the item it holds is refused by the cycle rule, nothing created: {code} {errors} {fake.calls}")
-                # nixes-49fy1: a plan's own waits_on wins over a plain link of its pair, in either direction and from a node's deps or the plan's edges; dry run and create agree.
+                # nixes-49fy1: a plan's own waits_on wins over a relates-to link of its pair, in either direction and from a node's deps or the plan's edges; dry run and create agree.
                 for relate_t, relate_edges in (([{"target": "q", "type": "relates-to"}], []), ([], [{"from_key": "t", "to_key": "q", "type": "relates-to"}]),
                                                ([], [{"from_key": "q", "to_key": "t", "type": "relates-to"}])):
                     for extra_args in (["--dry-run"], []):
@@ -18048,6 +18048,9 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("blocks.pair", {("create", "graph"): every(
         refused(["create", "--graph", plan_file([node("p", "milestone"), node("c", "change-request", deps=[{"target": "p", "type": "parent-child"}], waits_on=[{"on": "p", "for": "x"}])])], "one edge per pair", actor=None),
         refused(["create", "--graph", plan_file([node("p", "milestone"), node("c", "change-request", waits_on=[{"on": "p", "for": "x"}])], [{"from_key": "c", "to_key": "p", "type": "parent-child"}])], "one edge per pair", actor=None),
+        # a node's parent field is a link of its pair: the child waiting on its parent, and the parent waiting on its child
+        refused(["create", "--graph", plan_file([node("p", "milestone"), node("c", "change-request", parent_key="p", waits_on=[{"on": "p", "for": "x"}])])], "one edge per pair", actor=None),
+        refused(["create", "--graph", plan_file([node("p", "change-request", waits_on=[{"on": "c", "for": "x"}]), node("c", "task", parent_key="p")])], "one edge per pair", actor=None),
         wrote(["create", "--graph", plan_file([node("p", no_commit=True), node("c", no_commit=True, deps=[{"target": "p", "type": "relates-to"}], waits_on=[{"on": "p", "for": "x"}])])],
               graph_has(lambda plan: plan["nodes"][1]["deps"] == [{"target": "p", "type": "blocks"}]), actor=None)),
         ("ask", "holds"): wrote([*ASK, "--deps", "relates-to:r-q", "--holds", "r-q"], graph_has(lambda plan: not plan["nodes"][0].get("deps") and plan["edges"] == [{"from_id": "r-q", "to_key": "item", "type": "blocks"}]), actor=None)})
@@ -18074,6 +18077,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("relates-to.free", {("link", "any"): wrote(["link", "r-item", "r-t", "--type", "relates-to"], batch_has("dep add r-item r-t relates-to"), actor=agent),
                             ("unlink", "any"): wrote(["unlink", "r-item", "r-t"], batch_has("dep remove r-item r-t"), issues=W(("r-item", "r-t", "relates-to")), actor=agent)})
     add("relates-to.types", {("task", "deps-type"): refused([*TASK, "--deps", "related:r-q"], "relates-to", actor=None),
+                             ("ask", "holds"): refused([*ASK, "--holds", "r-q", "--deps", "related:r-q"], "relates-to", actor=None),
                              ("link", "any"): refused(["link", "r-t", "r-t2", "--type", "discovered-from"], "found-in", actor=None),
                              })
     add("relates-to.pair", {("link", "any"): refused(["link", "r-t", "r-t2", "--type", "relates-to"], "linked already", issues=W(("r-t", "r-t2", "blocks")), actor=None)})

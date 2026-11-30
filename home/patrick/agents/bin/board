@@ -7967,9 +7967,10 @@ def plan_waits(plan: dict) -> list[tuple[str, str, str]]:
 
 
 def wait_precedence(plan: dict) -> set[frozenset]:
-    """A wait wins over a relates-to link of its pair (bd keeps one edge per pair), whatever declared the wait (--holds edges, a node's waits_on, plan
-    edges), as `wait` does for an existing pair: drops, in place, the relates-to links of each pair a wait covers, either direction, and returns the
-    waited pairs. Any other link of such a pair stays for `waited_pair_refusal`, and a blocking link for edge_rules (a contradictory wait is a cycle)."""
+    """A wait wins over a relates-to link of its pair (bd keeps one edge per pair), whatever declared the wait (--holds edges, a node's waits_on or
+    deps, plan edges), as `wait` does for an existing pair: drops, in place, the relates-to links of each pair a wait covers, either direction, and
+    returns the waited pairs. Every other link of such a pair is refused (`edge_rules` first for supersedes and unknown words, then
+    `waited_pair_refusal`); a blocking link stays for edge_rules (a contradictory wait is a cycle)."""
     def ends(edge): return edge.get('from_key') or edge.get('from_id'), edge.get('to_key') or edge.get('to_id')
     def gives_way(kind): return kind == 'relates-to'
     edges = plan.get('edges') or []
@@ -7983,8 +7984,10 @@ def wait_precedence(plan: dict) -> set[frozenset]:
     return waited
 
 
-def waited_pair_refusal(links: list[tuple[str, str, str]], waited: set[frozenset]) -> None:
-    """blocks.pair for a new plan: bd keeps one edge per pair, so a wait and a link other than relates-to on one pair cannot both be written."""
+def waited_pair_refusal(links: list[tuple[str, str, str]], parents: dict[str, list[str]], waited: set[frozenset]) -> None:
+    """blocks.pair for a new plan: bd keeps one edge per pair, so a wait and a link other than relates-to on one pair cannot both be written. A node's
+    parent field is a parent-child link of its pair too (`parents`, as plan_parents merges them)."""
+    links = [*links, *((child, parent, 'parent-child') for child, found in parents.items() for parent in found)]
     for a, b, kind in links:
         if not blocking(kind) and frozenset((a, b)) in waited:
             raise refuse('blocks.pair', f'{a} and {b}: a {kind} link and a wait on one pair, and bd keeps one edge per pair; only a relates-to link gives way to a wait: '
@@ -8426,7 +8429,7 @@ def create_plan(plan: dict, board: Board | None, verb: str = 'create', dry_run: 
         board = Board.load('all')
     loose = {node['key'] for node in nodes if (node.get('metadata') or {}).get(NO_COMMIT) is True}
     _, waits = edge_rules(board, links, verb, types, (), parents, fors={(waiter, target) for waiter, target, why in given if why}, loose=loose)
-    waited_pair_refusal(links, waited)
+    waited_pair_refusal(links, parents, waited)
     if shared is not None and acting() and (refusal := plan_queue_refusal(plan)):
         raise refusal
     if for_:
