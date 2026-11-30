@@ -406,7 +406,8 @@ def confirmations(b: Board, left: list[str]) -> list[Step]:
                 continue
             state = 'missing' if ruling is None else 'no decision' if ruling.get('issue_type') != 'decision' else ruling['status'] + (
                 f" ({meta(ruling).get('outcome') or decision_outcome(ruling, confirmed) or 'no outcome'})" if ruling['status'] == 'closed' else '')
-            left.append(Blocks(f'{qid}: a confirmation question of {rid}, which is {state}, not a ruling in force or planned: settle both by hand'))
+            left.append(Blocks(f'{qid}: a confirmation question of {rid}, which is {state}, not a ruling in force or planned'
+                               + (f', and the question is {shape}' if shape else '') + ': settle both by hand'))
             continue
         if shape:
             left.append(Blocks(f'{qid}: the confirmation question of {rid} is {shape}: judge it and its ruling by hand (close the question, or make it clear), then rerun'))
@@ -692,7 +693,7 @@ PLANNED_REASON = re.compile(r'\s*planned\b', re.IGNORECASE)  # "Planned in …",
 DROPPED_REASON = re.compile(r'\s*dropped\b', re.IGNORECASE)
 
 
-def decision_outcome(issue: dict, confirmed: set[str] = frozenset()) -> str | None:
+def decision_outcome(issue: dict, confirmed: set[str]) -> str | None:
     """A closed decision's outcome from what the record says; a ruling a confirmation question names, with no other outcome, is planned (a choice
     for `ratify`). None when it says none of these (it stays without one, nothing is guessed)."""
     why = str(issue.get('close_reason') or '')
@@ -769,7 +770,7 @@ def ratifications(b: Board, left: list[str]) -> list[Step]:
         if old['status'] != 'needs_ratification' or old.get('issue_type') == 'decision':
             continue
         cr = b.issues.get(b.cr_of(old['id']) or '', {})
-        if cr.get('status') == 'closed' and (meta(cr).get('outcome') == 'landed' or meta(cr).get('landing')) and cr.get('closed_at'):  # as the outcomes phase leaves it
+        if cr.get('status') == 'closed' and (meta(cr).get('outcome') or ('landed' if meta(cr).get('landing') else None)) == 'landed' and cr.get('closed_at'):  # as the outcomes phase leaves it
             landed.append((old['id'], cr))
             continue
         form = meta(old).get('ratification') or ('landing' if 'landing' in old.get('title', '').lower() else 'design')
@@ -779,10 +780,17 @@ def ratifications(b: Board, left: list[str]) -> list[Step]:
     oldest = min(cr['closed_at'] for _, cr in landed)
     key = BOARD_MODULE.looked_key()
     seen_at, _, seen_id = config_value(key).partition(' ')  # the marker is `<closed_at> <id>` (`landed`): one with no id is just before every landing of that instant
-    before = [] if seen_at and (seen_at, seen_id) <= (oldest, '') else [lambda: write('config', 'set', key, f'{oldest} ')]  # each close step carries it: none closes without the marker
+    marked = bool(seen_at) and (seen_at, seen_id) <= (oldest, '')  # an earlier marker stays
+
+    def mark() -> None:  # each close step starts with it, so none closes without the marker; the first one writes it
+        nonlocal marked
+        if not marked:
+            write('config', 'set', key, f'{oldest} ')
+            marked = True
+
     for item_id, cr in landed:
         steps.append((f'{item_id}: the open ratification of landed {cr["id"]} closes dropped, into agents board landed',
-                      Seq(*before, lambda i=item_id: write('close', i, '--force', '--reason', 'Moved to the landed review: agents board landed'), update(item_id, '--set-metadata', 'outcome=dropped'))))
+                      Seq(mark, lambda i=item_id: write('close', i, '--force', '--reason', 'Moved to the landed review: agents board landed'), update(item_id, '--set-metadata', 'outcome=dropped'))))
     return steps
 
 

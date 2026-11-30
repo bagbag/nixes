@@ -1773,13 +1773,17 @@ def t_migrate() -> None:
     rc, out, err = migrate('--apply')
     now = items(side)
     check(rc == 0 and all(now[rat]['status'] == 'closed' and (now[rat].get('metadata') or {}).get('outcome') == 'dropped' and 'agents board landed' in now[rat].get('close_reason', '') for _, rat in landed)
-          and setting(side, marker_key).split(' ')[0] == oldest,
+          and setting(side, marker_key).strip() == oldest,
           'migrate: an open ratification of a landed change request closes dropped into the landed review; the marker is just before the oldest landing',
           (setting(side, marker_key), oldest, [(now[r]['status'], now[r].get('close_reason')) for _, r in landed], err + out[-400:]))
     marker = setting(side, marker_key)
     _, rat3 = landed_with_ratification(3)
     check(migrate('--apply')[0] == 0 and items(side)[rat3]['status'] == 'closed' and setting(side, marker_key) == marker,
           'migrate: a later landing never moves the marker forward', (marker, setting(side, marker_key)))
+    raw(side, 'config', 'set', marker_key, '9999-12-31T00:00:00Z later')
+    cr4, rat4 = landed_with_ratification(4)
+    check(migrate('--apply')[0] == 0 and items(side)[rat4]['status'] == 'closed' and setting(side, marker_key).strip() == items(side)[cr4]['closed_at'],
+          'migrate: a marker later than the oldest landing moves back to just before it', setting(side, marker_key))
 
     rc, out, err = migrate('--apply')
     check(rc == 0 and out.startswith('0 conversion(s) applied') and 'old decision(s) kept without outcome (model.md:10)' in out and 'outcome' not in (items(side)[ids['unmapped']].get('metadata') or {}),

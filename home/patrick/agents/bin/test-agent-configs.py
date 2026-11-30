@@ -11393,7 +11393,7 @@ def test_board_model(root: Path) -> None:
     with patch.object(converter, "snapshot", lambda: json.loads(json.dumps(rows))):
         deck, left = converter.Board(), []
         steps = converter.partial_supersedes(deck, left)
-        if converter.decision_outcome(rows["old"]) != "planned" or steps or len(left) != 1 or isinstance(left[0], converter.Blocks) \
+        if converter.decision_outcome(rows["old"], set()) != "planned" or steps or len(left) != 1 or isinstance(left[0], converter.Blocks) \
                 or "dep add old new relates-to" not in left[0]:
             raise ValueError(f"an unmarked supersedes on a planned ruling stays whole, outcome planned, listed with its relink: {steps} {left}")
         # An older engine's session state: its settles join a decided record's answers, the open questions only (nixes-bdvj9).
