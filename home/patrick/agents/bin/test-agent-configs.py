@@ -4394,10 +4394,19 @@ def test_board(root: Path, board_env, part: str) -> None:
                     rewrite = Path(directory, "rewrite.md")
                     rewrite.write_text(draft.read_text(encoding="utf-8").replace("## Decision\nd\n", "## Decision\nnew decision\n"), encoding="utf-8")
                     fake = Fake(recorded)
+                    class Reading(Fake):  # keeps the text of each --body-file path as bd is called, before the temporary file is removed
+                        sent = []
+
+                        def __call__(self, command, **kwargs):
+                            if "--body-file" in command:
+                                path = command[command.index("--body-file") + 1]
+                                self.sent.append((path, Path(path).read_text(encoding="utf-8") if path != "-" else None))
+                            return super().__call__(command, **kwargs)
+                    reading = Reading(recorded)
                     with patch.object(board.sys, "stdin", io.StringIO(rewrite.read_text(encoding="utf-8"))):  # `-` reads stdin, stored through a temporary file
-                        code, output, _ = invoke(["ruling", "record", question, "--body-file", "-"], Fake(recorded), "lead0001", now="2026-10-31T10:00:00+00:00")
-                    if code:
-                        raise ValueError(f"board ruling record --body-file - must read the record from stdin: {code} {output!r}")
+                        code, output, _ = invoke(["ruling", "record", question, "--body-file", "-"], reading, "lead0001", now="2026-10-31T10:00:00+00:00")
+                    if code or len(reading.sent) != 1 or reading.sent[0][0] == "-" or reading.sent[0][1] != rewrite.read_text(encoding="utf-8"):
+                        raise ValueError(f"board ruling record --body-file - must hand bd a file holding the stdin text: {code} {output!r} {reading.sent}")
                     code, output, _ = invoke(["ruling", "record", question, "--body-file", str(rewrite)], fake, "lead0001", now="2026-10-31T10:00:00+00:00")
                     if code or [w[0] for w in fake.writes()] != ["update"] or "Decision kept" in output:
                         raise ValueError(f"board ruling record must not copy a replaced Decision into a comment: {fake.writes()} {output}")
