@@ -4925,6 +4925,10 @@ def test_board(root: Path, board_env, part: str) -> None:
                 created_bd = [a for a, _ in fake.calls if a[0] == "create"]
                 if code or output != "fx-new\n" or len(created_bd) != 1 or fake.graphs[-1].get("edges") != [{"from_id": ready, "to_key": "item", "type": "blocks"}]:
                     raise ValueError(f"ask --holds must write the held items' waits in the question's one create graph: {code} {output} {errors} {fake.calls}")
+                code, output, errors, fake = bd_create("--holds", ready, "--deps", f"relates-to:{ready}")
+                graph = fake.graphs[-1] if fake.graphs else {}
+                if code or graph.get("edges") != [{"from_id": ready, "to_key": "item", "type": "blocks"}] or graph["nodes"][0].get("deps"):
+                    raise ValueError(f"ask --holds X --deps relates-to:X: the one blocks edge replaces the node's relate in the graph: {code} {errors} {graph}")
                 code, output, errors, fake = bd_create("--holds", "none", "--dry-run")
                 if code or output != "valid\n" or fake.writes() or any(args[0] == "create" for args, _ in fake.calls):
                     raise ValueError(f"board create dry-run validates without writes: {code} {output} {errors} {fake.calls}")
@@ -5082,6 +5086,9 @@ def test_board(root: Path, board_env, part: str) -> None:
                     sent = [json.loads(Path(a[2]).read_text(encoding="utf-8")) for a, _ in fake.calls if a[0] == "create"]
                     if code or (extra_args and sent) or (not extra_args and [one.get("edges") for one in sent] != [[{"from_id": ready, "to_key": "q", "type": "blocks"}]]):
                         raise ValueError(f"--holds replaces a relates-to of the pair in the one graph: {code} {errors} {sent}")
+                code, output, errors, fake = bd_graph({"nodes": [dict(nodes[0], waits_on=[{"on": ready, "for": "its answer"}])], "edges": []}, "--holds", ready)
+                if code == 0 or "cycle" not in errors or any(a[0] == "create" for a, _ in fake.calls):
+                    raise ValueError(f"a decision waiting on the item it holds is refused by the cycle rule, nothing created: {code} {errors} {fake.calls}")
                 code, output, errors, fake = bd_graph({"nodes": waiting_t, "edges": []}, "--holds", ready)
                 if code or any((w[:2] == ["update", ready] and w[2:4] == ["--assignee", ""]) for w in fake.writes()) or not any(w[:3] == ["comments", "add", ready] for w in fake.writes()) or not any(w[:3] == ["comments", "add", "fx-task"] for w in fake.writes()) \
                         or not any(a[0] == "create" for a, _ in fake.calls):
