@@ -273,6 +273,7 @@ def mark(side: str) -> dict:
 
 
 CLOSED: list[str] = []  # the closed top-level records on clone a before it is shared (unshared's, and cr's landed change request when cr ran first)
+CHOICES: list[str] = []  # the choice records cr leaves in force on clone a: top-level too, so the share labels them (cr ran first)
 
 
 def t_unshared() -> None:
@@ -320,11 +321,11 @@ def t_share_join() -> None:
     held = next(i for i, issue in items('a').items() if issue.get('title') == 'unshared parent')
     run('a', 'claim', held, role='solo')
     rc, out, err, _ = run('a', 'share', '--yes', role='lead')  # another live session holds a top-level record: share's first label passes the hold rule (nixes-3se1p)
-    check(rc == 0 and 'queue:anna' in items('a')[held].get('labels', []) and f'{2 + len(CLOSED)} top-level' in out, "share: another session's held top-level record is labelled", err + out)
+    check(rc == 0 and 'queue:anna' in items('a')[held].get('labels', []) and f'{2 + len(CLOSED) + len(CHOICES)} top-level' in out, "share: another session's held top-level record is labelled", err + out)
     run('a', 'unclaim', held, '--resume', 'held across the share', role='solo')
     rc, out, err, _ = run('a', 'share', '--yes', role=None)
     check(rc == 0 and mark('a').get('remote') == 'origin', 'share --yes: default remote is the project repository, marked shared after the push', err + out)
-    check('queue:anna' in items('a')[held].get('labels', []) and '0 top-level' in out, 'share: existing top-level unlabelled items go to the sharer (the parent, the closed item and the decision record, which has no parent: 3, and the change request of cr when it ran first, in the lead\'s share above)', out)
+    check('queue:anna' in items('a')[held].get('labels', []) and '0 top-level' in out, 'share: existing top-level unlabelled items go to the sharer (the parent, the closed item and the decision record, which has no parent: 3, and, when cr ran first, its change request and its choice record, in the lead\'s share above)', out)
     check(all('queue:anna' in items('a')[closed].get('labels', []) for closed in CLOSED), 'share: closed top-level items are labelled too')
     rc, out, err, _ = run('a', 'share', role=None)
     check(rc == 0 and '0 top-level' in out and 'git emails' not in out, 'share again: quiet, nothing relabelled', err + out)
@@ -1261,6 +1262,7 @@ def t_cr() -> None:
     rc, out, err, _ = run('a', 'choose', cr, 'A choice', '--body-file', '-', stdin=record_text + '## Reversal\nundo it\n', role='agent')
     chosen = out.strip().splitlines()[0] if rc == 0 and out.strip() else ''
     row = items('a').get(chosen, {})
+    CHOICES.append(chosen)
     check(rc == 0 and row.get('status') == 'in_force' and not row.get('assignee') and (row.get('metadata') or {}).get('choice') == 'unratified'
           and any(d.get('depends_on_id') == cr and d.get('type') == 'relates-to' for d in row.get('dependencies') or []),
           'cr: choose writes the choice in force, unratified, released and linked to its change request in one call', err + out + str(row))
