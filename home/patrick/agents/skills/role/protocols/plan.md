@@ -138,7 +138,7 @@ Establish the outcome's contribution to its milestone:
   group them into [change requests](../../shared/change-requests.md#change-requests)
   (CRs): one CR per topic of a request, split only where the user would
   plausibly accept one part and reject another; five small cleanups are one
-  CR. Every item is added to its CR (`agents board add <cr>`, a graph node's `parent`); a CR carries its topic label. Split,
+  CR. Size each CR for one whole review. Every item is added to its CR (`agents board add <cr>`, a graph node's `parent`); a CR carries its topic label. Split,
   merge or reorder items for a cleaner end state.
 - Cut designed work under
   [Change requests](../../shared/change-requests.md#change-requests) Design.
@@ -175,6 +175,13 @@ Establish the outcome's contribution to its milestone:
 - Prefer vertical consumer paths. Foundation-only work names its concrete
   dependency, earliest runnable consumer checkpoint and why validation cannot
   happen there sooner.
+- Test each dependency's necessity and which assumptions could invalidate the
+  order; seek earlier deliverable or testable work. Make near-term work
+  actionable; keep later work coarse until its dependencies and assumptions
+  settle.
+- Before cutting, bring unresolved architecture, and chances to simplify the
+  agreed architecture with their consequences, to the user as questions (a
+  worker returns them to its invoker).
 - Justify and defer additions under the decision protocol's
   [End-state criteria](../../shared/decision-protocol.md#end-state-criteria).
   Implement together changes that would immediately reshape the same public
