@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""board: the agents' interface to a beads board (bd 1.3.1).
+"""board: the agents' interface to a beads board (bd 1.3.4).
 
 Run inside the repository. Each command reads the snapshot its view needs
 (`Board.load`): non-closed items for status views, `bd export` where closed

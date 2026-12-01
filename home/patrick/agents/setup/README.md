@@ -11,7 +11,7 @@ Claude Code console mod (round and board pane) and the `board` / `protocol` comm
     ./install.py --dry-run     # shows what would change
     ./install.py               # add --no-mod to skip the console mod
 
-Requires `python3` 3.11 or newer and `bd` (beads, tested with 1.3.1). Under an older `python3`
+Requires `python3` 3.11 or newer and `bd` (beads, tested with 1.3.4). Under an older `python3`
 (macOS ships 3.9) the installer continues with the newest `python3.N` on `PATH` that starts, else stops. It stops
 before changing anything when `bd` is missing, when a target is a symlink, or when a settings file
 isn't valid JSON or `config.toml` isn't valid TOML. Then restart Claude Code and Codex. Codex asks you to trust the changed hooks.
@@ -72,7 +72,9 @@ single-writer board instead. Pause the sessions writing to a board before conver
 rerun: it never re-creates a board, prints every setting it changes with its old and new
 value, and names `.git/info/exclude` lines that match tracked project files. Rerun it after an
 upgrade to bring existing boards to the current settings; on a shared board each person reruns it
-for the settings that stay on their machine.
+for the settings that stay on their machine. When board commands refuse and name `/board-migrate`, the
+upgrade changed the board model: run the board-migrate skill in that project (`/board-migrate` in
+Claude Code, `$board-migrate` in Codex).
 
 ## Shared boards
 

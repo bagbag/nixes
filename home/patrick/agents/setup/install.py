@@ -48,7 +48,7 @@ import time
 import tomllib
 from pathlib import Path
 
-BD_TESTED = "1.3.1"
+BD_TESTED = "1.3.4"
 MOD_VALUE = "~/.claude/mods/console"
 # The agents' write folders outside repositories, as (XDG variable, default under HOME, subpath): the state root
 # (bin/scratch, bin/session_registry.py) and the decision records (bin/protocol_engine/cli.py); the suite checks them.
