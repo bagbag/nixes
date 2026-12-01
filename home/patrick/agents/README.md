@@ -29,8 +29,7 @@ line:
 
 The build expands includes recursively into complete standalone skill files.
 Agent definitions take the same markers, resolved against `skills/`; the role
-files hold them (`review` takes `shared/review-method.md`; `verify` takes
-`shared/reuse-check.md`; every file-writing agent takes the report cap in
+files hold them (`review` and `verify` take `shared/reuse-check.md`; every file-writing agent takes the report cap in
 `shared/report.md`; worker limits come from one of `shared/limits-assessor.md`,
 `limits-implementer.md` or `limits-readonly.md`).
 Missing targets, escaping paths, cycles, frontmatter markers, and malformed or
@@ -199,7 +198,7 @@ integration needs specialist judgment; leads can write pattern-determined plans
 and continuation deltas directly.
 
 The [review protocol](skills/role/protocols/review.md) owns review gates and
-acceptance evidence; the [review method](skills/shared/review-method.md) (taken by the `review` role file for `review` and
+acceptance evidence; the [review method](skills/shared/roles/review.md) (the `review` role file, shared by `review` and
 `deep-review`) holds the numbered shared method, which invokes `step-back` across the whole artifact. The
 [decision protocol](skills/shared/decision-protocol.md) owns default decision authority, end-state criteria and concern
 classes; role files read it at runtime. Shared files:

@@ -10,7 +10,7 @@ A role is not a skill: a skill lists its method in every CLI's command menu, whe
 built-in `/plan`, and hiding it (`user-invocable: false`) makes a subagent's preload fail.
 
 - **Files.** `skills/shared/roles/<role>.md` holds what `definitions/<role>.md` held below its frontmatter; its includes
-  (`shared/limits-*.md`, `review-method.md`, ...) resolve as for every skill. `review` and `deep-review` share
+  (`shared/limits-*.md`, `reuse-check.md`, ...) resolve as for every skill. `review` and `deep-review` share
   `roles/review.md`. The `plan` file points at the plan protocol (Released rulings, Cut work), which owns how work is cut.
 - **Definitions.** The body is the include marker `<!-- @include shared/roles/<role>.md -->`; the definition keeps the
   runtime binding: model, effort, tools, sandbox, hooks.

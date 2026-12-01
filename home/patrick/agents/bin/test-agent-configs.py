@@ -254,12 +254,12 @@ def test_generated_agents(root: Path, generator) -> None:
                 raise ValueError(f"{path}: {target} changed resolved effort")
 
     # r17-q103: one review method and one reuse check, expanded into both runtimes' outputs.
-    method = (root / "skills" / "shared" / "review-method.md").read_text(encoding="utf-8")
+    method = (root / "skills" / "shared" / "roles" / "review.md").read_text(encoding="utf-8")
     reuse = (root / "skills" / "shared" / "reuse-check.md").read_text(encoding="utf-8")
     reuse_lines = [line for line in reuse.splitlines() if line.strip()]
     method_lines = [line for line in method.splitlines() if line.strip() and "@include" not in line]
     if "<!-- @include shared/reuse-check.md -->" not in method:
-        raise ValueError("review-method.md must take the reuse check by include")
+        raise ValueError("roles/review.md must take the reuse check by include")
     for name in ("review", "deep-review", "verify"):
         role = "review" if name == "deep-review" else name
         role_source = (root / "skills" / "shared" / "roles" / f"{role}.md").read_text(encoding="utf-8")
@@ -396,7 +396,7 @@ def test_skill_expander(root: Path, expander) -> None:
             raise ValueError("skill expander accepted an include cycle")
 
 
-SHARED_READ = re.compile(r"\$HOME/\.agents/skills/((?:shared|role/protocols)/[\w.-]+\.md)")
+SHARED_READ = re.compile(r"\$HOME/\.agents/skills/((?:shared(?:/roles)?|role/protocols)/[\w.-]+\.md)")
 MARKDOWN_LINK = re.compile(r"\]\((?P<target>[^)#\s]*)(?:#(?P<anchor>[^)\s]+))?\)")
 
 
@@ -11690,7 +11690,7 @@ def test_lens_names(root: Path) -> None:
     package = load_engine(root / "bin")
     engine = package.base
     step_back = (root / "skills" / "step-back" / "SKILL.md").read_text(encoding="utf-8")
-    method = (root / "skills" / "shared" / "review-method.md").read_text(encoding="utf-8")
+    method = (root / "skills" / "shared" / "roles" / "review.md").read_text(encoding="utf-8")
     words = (root / "claude" / "mods" / "console" / "hooks" / "words.ts").read_text(encoding="utf-8")
     problems = lens_problems(step_back, method, package.prepass.PREPASS_LENSES)
     problems += check_sets_problems(engine, words)

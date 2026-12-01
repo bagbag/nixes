@@ -38,8 +38,8 @@ steps 3-7.
    required gate.
    Output: one line per gate: command, result, accepted or reproduced.
 5. **Assess.** Assess the artifact under the shared
-   [review method](../../shared/review-method.md)
-   (`$HOME/.agents/skills/shared/review-method.md`). Verify the author applied
+   [review method](../../shared/roles/review.md)
+   (`$HOME/.agents/skills/shared/roles/review.md`). Verify the author applied
    [Convention changes](../../shared/change-requests.md#change-requests). Triage the author's
    disclosed judgment calls; classify scope growth under
    [Expansion findings](#expansion-findings).

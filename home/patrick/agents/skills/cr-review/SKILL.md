@@ -28,8 +28,8 @@ User review (accept.md).
    Output: ids and owners read; tip and base; one line per gate: command,
    result.
 2. **Assess** as review protocol step 5, under the shared
-   [review method](../shared/review-method.md)
-   (`$HOME/.agents/skills/shared/review-method.md`): confirmed defects, the
+   [review method](../shared/roles/review.md)
+   (`$HOME/.agents/skills/shared/roles/review.md`): confirmed defects, the
    author's disclosed judgment calls, expansion findings.
    Output: confirmed findings, risks and open questions with evidence.
 3. **Present** in chat under [Asking the user](../shared/asking.md#asking-the-user)
