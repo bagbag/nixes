@@ -98,9 +98,10 @@ One test: add `-k test_hook_registrations` (or a node id such as
 `pytest.ini`); `-s` shows the sizes `test_read_sizes` prints.
 
 The generator translates portable fields to the Claude Code, Codex and agy
-formats. Each definition declares its model tier (`model-tier`: `small`, `mid`, `large` or `xl`) and its Codex sandbox;
-Claude-specific tools and hooks remain optional adapter fields. New roles therefore cannot accidentally
-inherit write access or an unintended model.
+formats. Each definition declares its model tier (`model-tier`: `small`, `mid`,
+`large` or `xl`) and its Codex sandbox; Claude-specific tools and hooks remain
+optional adapter fields. New roles therefore cannot accidentally inherit write
+access or an unintended model.
 
 `effort` is the shared reasoning level; optional `claude-effort` and
 `codex-effort` override it for one tool. The resolved value is validated per
@@ -109,9 +110,12 @@ tool, since only Codex accepts `ultra`.
 Validation covers source instruction/description preservation, per-tool effort
 resolution, generated permissions, and local hooks. Live runtime enforcement requires separate checks.
 
-`definitions/models.toml` owns the model of each tier for each CLI (`claude`, `codex`, `agy`). A role's model for a CLI
-is its `<cli>-model` override (an exact model) when set, else the entry of its `<cli>-model-tier` override (a tier name),
-else the entry of its `model-tier`. Setting both overrides for one CLI fails generation, as does an unknown tier, a table missing a tier or CLI, an empty override, or an agy value outside `inherit`, `flash`, `pro`.
+`definitions/models.toml` owns the model of each tier for each CLI (`claude`,
+`codex`, `agy`). A role's model for a CLI is its `<cli>-model` override (an
+exact model) when set, else the entry of its `<cli>-model-tier` override (a
+tier name), else the entry of its `model-tier`. Setting both overrides for one
+CLI fails generation, as does an unknown tier, a table missing a tier or CLI,
+an empty override, or an agy value outside `inherit`, `flash`, `pro`.
 
 Scout and explore return discovery results in their responses. Other specialists
 can write assigned artifacts directly. Native configurations provide file-write

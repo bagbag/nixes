@@ -752,11 +752,11 @@ def test_model_tiers(root: Path, generator) -> None:
                 **{name: ("sonnet", "gpt-6-luna", "flash") for name in ("build", "transform", "verify")},
                 **{name: ("opus", "gpt-6.2-sol", "inherit")
                    for name in ("architect", "craft", "deep-review", "option-explorer", "plan", "second-opinion")}}
+    if set(expected) != {path.stem for path in (root / "definitions").glob("*.md")}:
+        raise ValueError("a role has no expected models")
     for path in (root / "definitions").glob("*.md"):
         if models(path) != expected[path.stem]:
             raise ValueError(f"{path.stem}: {models(path)}")
-    if set(expected) != {path.stem for path in (root / "definitions").glob("*.md")}:
-        raise ValueError("a role has no expected models")
 
 
 @pytest.mark.core

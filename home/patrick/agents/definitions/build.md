@@ -7,12 +7,12 @@ description: >-
   fully specifies goes to transform; work past the retry limit, or design the
   plan cannot settle, goes to craft.
 model-tier: mid
+codex-model-tier: small
 agy-model-tier: small
 effort: medium
 codex-effort: high
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, Skill
 codex-sandbox: workspace-write
-codex-model-tier: small
 ---
 
 <!-- @include shared/roles/build.md -->
