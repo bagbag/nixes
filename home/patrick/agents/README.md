@@ -1,10 +1,18 @@
 # Shared agent definitions
 
-`definitions/` is the source of truth for custom agent roles. Its Markdown
-files use Claude Code-compatible agent frontmatter as a practical superset;
-the prompt body and canonical lowercase role name are shared by both tools.
-Keep prompt wording provider-neutral; tool-specific settings belong in
-frontmatter adapter fields.
+`definitions/` is the source of truth for custom agent roles: the runtime
+binding of each role (model, effort, tools, sandbox, hooks) in Claude
+Code-compatible agent frontmatter as a practical superset, with the canonical
+lowercase role name shared by all tools. A role's method is a manual-only skill
+that its definition names in `skill:` (required): `review` and `deep-review` share
+skill `review`; `architect` and `second-opinion` use `architecture` and
+`assessment`, so the caller skills `/architect` and `/second-opinion` keep their
+names; every other role's skill is named after it. The generated Claude agent
+preloads the skill (`skills:`); the Codex agent holds its text inlined, after
+the definition's one-line body. The generator fails on a missing skill. Typing
+`/review` (Claude, agy) or `$review` (Codex) runs the method top-level. Keep
+wording provider-neutral; tool-specific settings belong in frontmatter adapter
+fields.
 
 `skills/` is the source and template tree for shared skills. Markdown files may
 include another skills-root-relative Markdown file with a marker on its own
@@ -15,8 +23,8 @@ line:
 ```
 
 The build expands includes recursively into complete standalone skill files.
-Agent definitions take the same markers, resolved against `skills/`
-(`review` and `deep-review` share `shared/review-method.md`; `verify` takes
+Agent definitions take the same markers, resolved against `skills/`; the role
+skills hold them (`review` takes `shared/review-method.md`; `verify` takes
 `shared/reuse-check.md`; every file-writing agent takes the report cap in
 `shared/report.md`; worker limits come from one of `shared/limits-assessor.md`,
 `limits-implementer.md` or `limits-readonly.md`).
@@ -186,7 +194,7 @@ integration needs specialist judgment; leads can write pattern-determined plans
 and continuation deltas directly.
 
 The [review protocol](skills/role/protocols/review.md) owns review gates and
-acceptance evidence; `review` and `deep-review` use the numbered shared method,
+acceptance evidence; the `review` skill (used by `review` and `deep-review`) holds the numbered shared method,
 which invokes `step-back` across the whole artifact. The [decision protocol](skills/shared/decision-protocol.md)
 owns default decision authority, end-state criteria and concern classes; agent
 definitions read it at runtime. Shared files:

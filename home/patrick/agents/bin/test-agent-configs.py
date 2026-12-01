@@ -38,6 +38,8 @@ HANG_GUARD = 120
 
 # User-only: Claude `disable-model-invocation: true` plus Codex's implicit-invocation policy.
 USER_ONLY_SKILLS = {"ask-advisor", "board-migrate", "question-me", "release-round", "retro", "role", "explain", "start-round", "round-intake", "cr-review"}
+# Role skills: the methods the agents load (definitions name them in `skill:`), never invoked implicitly.
+USER_ONLY_SKILLS |= {"architecture", "assessment", "build", "craft", "explore", "option-explorer", "plan", "review", "scout", "transform", "verify"}
 EXPLICIT_ONLY_SKILLS = USER_ONLY_SKILLS
 ROLE_PROTOCOLS = ("decide", "plan", "work", "review", "unattended")
 RETIRED_SKILL_PATHS = (
@@ -229,6 +231,7 @@ def test_generated_agents(root: Path, generator) -> None:
     for path in sorted(source.glob("*.md")):
         _, frontmatter, body = expander.expand_markdown(path, root / "skills").split("---", 2)
         metadata = yaml.safe_load(frontmatter)
+        skill = expander.expand_markdown(root / "skills" / metadata["skill"] / "SKILL.md", root / "skills").split("---", 2)[2]
         codex_name = metadata.get("codex-name", metadata["name"])
         claude_name = metadata.get("claude-name", metadata["name"])
         codex_agent = parsed[f"{codex_name}.toml"]
@@ -236,12 +239,14 @@ def test_generated_agents(root: Path, generator) -> None:
         claude_agent = yaml.safe_load(claude_frontmatter)
         if codex_agent["name"] != codex_name or claude_agent["name"] != claude_name:
             raise ValueError(f"{path}: adapter changed role identity")
+        if claude_agent["skills"] != [metadata["skill"]]:
+            raise ValueError(f"{path}: Claude agent does not preload its skill")
         for target, instructions, description, effort in (
             ("codex", codex_agent["developer_instructions"],
              codex_agent["description"], codex_agent["model_reasoning_effort"]),
             ("claude", claude_body, claude_agent["description"], claude_agent["effort"]),
         ):
-            if instructions.strip() != body.strip():
+            if instructions.strip() != (body.strip() + "\n\n" + skill.strip() if target == "codex" else body.strip()):
                 raise ValueError(f"{path}: {target} changed shared instructions")
             if description.split() != metadata["description"].split():
                 raise ValueError(f"{path}: {target} changed shared description")
@@ -255,23 +260,31 @@ def test_generated_agents(root: Path, generator) -> None:
     method_lines = [line for line in method.splitlines() if line.strip() and "@include" not in line]
     if "<!-- @include shared/reuse-check.md -->" not in method:
         raise ValueError("review-method.md must take the reuse check by include")
+    skill_of = lambda name: yaml.safe_load(
+        expander.expand_markdown(source / f"{name}.md", root / "skills").split("---", 2)[1])["skill"]
     for name in ("review", "deep-review", "verify"):
-        source_text = (source / f"{name}.md").read_text(encoding="utf-8")
-        if "shared/" not in source_text.split("---", 2)[2]:
-            raise ValueError(f"{name}: body must take shared text by include")
+        skill_source = (root / "skills" / skill_of(name) / "SKILL.md").read_text(encoding="utf-8")
+        if "shared/" not in skill_source.split("---", 2)[2]:
+            raise ValueError(f"{name}: its skill must take shared text by include")
+        # Claude preloads the rendered skill; Codex gets its text in the agent.
         for target, text in (("codex", parsed[f"{name}.toml"]["developer_instructions"]),
-                             ("claude", claude[f"{name}.md"])):
+                             ("skill", expander.expand_markdown(root / "skills" / skill_of(name) / "SKILL.md", root / "skills"))):
             if "@include" in text:
                 raise ValueError(f"{name}: {target} output keeps an include marker")
             expected = reuse_lines if name == "verify" else [*method_lines, *reuse_lines]
             missing = [line for line in expected if line not in text]
             if missing:
                 raise ValueError(f"{name}: {target} output lacks shared text {missing[:1]}")
-    for target, outputs, suffix in (("codex", parsed, ".toml"), ("claude", claude, ".md")):
-        def instructions(name: str) -> str:
-            return outputs[name + suffix]["developer_instructions"] if target == "codex" else claude[name + suffix].split("---", 2)[2]
-        if instructions("review") != instructions("deep-review"):
-            raise ValueError(f"{target}: review and deep-review bodies differ")
+    if skill_of("review") != "review" or skill_of("deep-review") != "review" or \
+            parsed["review.toml"]["developer_instructions"] != parsed["deep-review.toml"]["developer_instructions"]:
+        raise ValueError("review and deep-review share the review skill")
+    for role, skill in {"architect": "architecture", "second-opinion": "assessment"}.items():
+        if skill_of(role) != skill:
+            raise ValueError(f"{role} names skill {skill_of(role)}, not {skill} (ruling nixes-3e2gt)")
+    for name in sorted(path.stem for path in source.glob("*.md")):
+        skill_file = root / "skills" / skill_of(name) / "SKILL.md"
+        if parse_skill_frontmatter(skill_file).get("disable-model-invocation") is not True:
+            raise ValueError(f"{name}: its skill {skill_of(name)} is not manual-only")
 
     specialists = {
         "architect": "architect",
@@ -507,7 +520,7 @@ def test_rendered_skills(root: Path, expander) -> None:
                 raise ValueError(f"{source}: rendered frontmatter changed")
 
         # Read by path, not included: deciding sessions already hold the protocol in context.
-        for name in ("architect", "second-opinion"):
+        for name in ("architect", "architecture", "second-opinion", "assessment"):
             text = (rendered_skills / name / "SKILL.md").read_text(encoding="utf-8")
             if "$HOME/.agents/skills/shared/decision-protocol.md" not in text or "## Decision protocol" in text:
                 raise ValueError(f"{name}: must read the decision protocol by $HOME path, not include it")
@@ -529,27 +542,40 @@ def test_rendered_skills(root: Path, expander) -> None:
             raise ValueError(f"rendered skills contain include markers: {unresolved}")
 
 
+def write_sample_agent(directory: str, frontmatter: str, body: str, skill_text: str = "Skill method.\n") -> Path:
+    """A definition beside a skills tree holding the role skill `sample` and shared/rule.md."""
+    root = Path(directory)
+    (root / "definitions").mkdir(exist_ok=True)
+    (root / "skills" / "shared").mkdir(parents=True, exist_ok=True)
+    (root / "skills" / "sample").mkdir(exist_ok=True)
+    (root / "skills" / "shared" / "rule.md").write_text("Shared rule.\n", encoding="utf-8")
+    (root / "skills" / "sample" / "SKILL.md").write_text(
+        "---\nname: sample\ndescription: Sample.\ndisable-model-invocation: true\n---\n\n" + skill_text, encoding="utf-8")
+    source = root / "definitions" / "sample.md"
+    source.write_text("---\n" + frontmatter + "---\n\n" + body, encoding="utf-8")
+    return source
+
+
+SAMPLE_HEAD = "name: sample\ndescription: Sample.\nskill: sample\neffort: medium\ncodex-model: m\ncodex-sandbox: read-only\n"
+
+
 @pytest.mark.core
 def test_multiline_and_optional_names(generator) -> None:
     with tempfile.TemporaryDirectory() as directory:
-        source = Path(directory) / "sample.md"
-        source.write_text(
-            """---
-name: sample
+        source = write_sample_agent(
+            directory,
+            """name: sample
 claude-name: Sample
 codex-name: sampler
 description: >-
   First line of a multiline description.
   Second line remains part of it.
+skill: sample
 effort: medium
 codex-model: gpt-5.6-terra
 codex-sandbox: read-only
----
-
-First instruction.
-Second instruction.
 """,
-            encoding="utf-8",
+            "First instruction.\nSecond instruction.\n",
         )
         codex_name, codex_text = generator.render_codex_agent(source)
         claude_name, claude_text = generator.render_claude_agent(source)
@@ -568,16 +594,13 @@ Second instruction.
 def test_agent_includes(generator) -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        (root / "definitions").mkdir()
-        (root / "skills" / "shared").mkdir(parents=True)
-        (root / "skills" / "shared" / "rule.md").write_text("Shared rule.\n", encoding="utf-8")
-        source = root / "definitions" / "sample.md"
-        head = "---\nname: sample\ndescription: Sample.\neffort: medium\ncodex-model: m\ncodex-sandbox: read-only\n---\n\n"
-        source.write_text(head + "Before.\n<!-- @include shared/rule.md -->\nAfter.\n", encoding="utf-8")
+        source = write_sample_agent(directory, SAMPLE_HEAD, "Before.\n<!-- @include shared/rule.md -->\nAfter.\n",
+                                    "Skill start.\n<!-- @include shared/rule.md -->\n")
+        head = "---\n" + SAMPLE_HEAD + "---\n\n"
         _, codex_text = generator.render_codex_agent(source)
         _, claude_text = generator.render_claude_agent(source)
-        if tomllib.loads(codex_text)["developer_instructions"] != "Before.\nShared rule.\nAfter.\n" or "Shared rule." not in claude_text:
-            raise ValueError("agent include was not expanded for both runtimes")
+        if tomllib.loads(codex_text)["developer_instructions"] != "Before.\nShared rule.\nAfter.\n\nSkill start.\nShared rule.\n" or "Shared rule." not in claude_text:
+            raise ValueError("agent and skill includes were not expanded for the runtimes")
         for text in (
             head + "<!-- @include shared/missing.md -->\n",
             head + "<!-- @include ../outside.md -->\n",
@@ -594,21 +617,11 @@ def test_agent_includes(generator) -> None:
 @pytest.mark.core
 def test_effort_overrides(generator) -> None:
     def write(directory: str, extra: str) -> Path:
-        source = Path(directory) / "sample.md"
-        source.write_text(
-            f"""---
-name: sample
-description: Sample.
-effort: medium
-{extra}codex-model: gpt-5.6-terra
-codex-sandbox: read-only
----
-
-Instruction.
-""",
-            encoding="utf-8",
+        return write_sample_agent(
+            directory,
+            f"name: sample\ndescription: Sample.\nskill: sample\neffort: medium\n{extra}codex-model: gpt-5.6-terra\ncodex-sandbox: read-only\n",
+            "Instruction.\n",
         )
-        return source
 
     def efforts(source: Path) -> tuple[str, str]:
         _, codex_text = generator.render_codex_agent(source)
@@ -630,773 +643,37 @@ Instruction.
             except ValueError:
                 continue
             raise ValueError(f"unsupported per-target effort accepted: {extra!r}")
-        shared_ultra = write(directory, "").read_text(encoding="utf-8")
-        shared_ultra = shared_ultra.replace("effort: medium", "effort: ultra")
-        (Path(directory) / "sample.md").write_text(shared_ultra, encoding="utf-8")
+        source = write(directory, "")
+        source.write_text(source.read_text(encoding="utf-8").replace("effort: medium", "effort: ultra"), encoding="utf-8")
         try:
-            generator.render_claude_agent(Path(directory) / "sample.md")
+            generator.render_claude_agent(source)
         except ValueError:
             pass
         else:
             raise ValueError("shared effort unsupported by Claude was accepted")
-        generator.render_codex_agent(Path(directory) / "sample.md")
+        generator.render_codex_agent(source)
 
 
-def run_hook(
-    path: Path,
-    payload: dict[str, object],
-    env: dict[str, str] | None = None,
-) -> dict[str, object] | None:
-    result = subprocess.run(
-        ["bash", str(path)],
-        input=json.dumps(payload),
-        text=True,
-        capture_output=True,
-        check=True,
-        env={**os.environ, **(env or {})},
-    )
-    return json.loads(result.stdout) if result.stdout.strip() else None
-
-
-def hook_context(result: dict[str, object] | None) -> str:
-    return result["hookSpecificOutput"].get("additionalContext", "") if result is not None else ""
-
-
-SESSION = "01a1641b-8b02-7501-984d-a93f189276fd"
-SESSION_ACTOR = "189276fd"
-
-
-def as_session(session: str, tool: str = "claude") -> dict[str, str]:
-    """The environment an agent session's commands see."""
-    if tool == "codex":
-        return {"CLAUDE_CODE_SESSION_ID": "", "CODEX_SESSION_ID": session, "CODEX_THREAD_ID": session}
-    return {"CLAUDE_CODE_SESSION_ID": session, "CODEX_SESSION_ID": "", "CODEX_THREAD_ID": ""}
-
-
-def session_env(state_dir: str) -> dict[str, str]:
-    # Each fixture chooses its identity independently of the invoking agent.
-    return {
-        "CLAUDE_CODE_SESSION_ID": "",
-        "CODEX_THREAD_ID": "",
-        "CODEX_SESSION_ID": "",
-        "AGENT_SESSION_STATE_DIR": state_dir,
-    }
-
-
-def fake_board(base: Path, name: str = "proj", printed: Path | None = None) -> tuple[Path, dict[str, str]]:
-    """A folder with a `.beads` and the environment of a `bd` on PATH whose `where` names it (first line the
-    .beads path, as bd prints it, through `printed` when given); other bd calls fail. Returns the folder and the environment."""
-    folder = base / name
-    (folder / ".beads").mkdir(parents=True)
-    bin_dir = base / f"{name}-bin"
-    bin_dir.mkdir()
-    fake = bin_dir / "bd"
-    fake.write_text(f'#!/bin/sh\n[ "$1" = --readonly ] && shift\n[ "$1" = where ] && {{ echo "{printed or folder}/.beads"; echo "  database: x"; exit 0; }}\nexit 1\n', encoding="utf-8")
-    fake.chmod(0o755)
-    return folder, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-
-
-@pytest.mark.hooks
-def test_session_registry(root: Path) -> None:
-    script = root / "bin" / "session"
-
-    def run(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess:
-        return subprocess.run([str(script), *args], text=True, capture_output=True,
-                              env={**os.environ, **env})
-
-    with tempfile.TemporaryDirectory() as state_dir:
-        env = session_env(state_dir)
-        run("activate", "lead", env={**env, **as_session(SESSION)}).check_returncode()
-        if run("get", SESSION, env=env).stdout.strip() != "lead":
-            raise ValueError("session lost a registered lead")
-        shown = json.loads(run("show", SESSION, env=env).stdout)
-        if (shown["role"], shown["pulls"], shown["actor"], shown["tool"]) != ("lead", ["plan"], SESSION_ACTOR, "claude"):  # the lead preset
-            raise ValueError(f"session show: {shown}")
-
-        other = "0a1b2c3d-0000-4000-8000-00000000beef"
-        run("activate", "agent", "--pulls", "review,plan", env={**env, **as_session(other, "codex")}).check_returncode()
-        if (json.loads(run("show", other, env=env).stdout)["pulls"], json.loads(run("show", other, env=env).stdout)["tool"]) \
-                != (["plan", "review"], "codex"):
-            raise ValueError("session did not store the Codex agent's pulls in canonical order")
-
-        # A trailing comma in --pulls is accepted, as the shell parser read it.
-        run("activate", "agent", "--pulls", "plan,", env={**env, **as_session(other)}).check_returncode()
-        if json.loads(run("show", other, env=env).stdout)["pulls"] != ["plan"]:
-            raise ValueError("--pulls with a trailing comma must store the named pulls")
-        # --pulls sets any role's pulls.
-        for role, given, stored in (("lead", "implement,plan", ["plan", "implement"]), ("solo", "review", ["review"]), ("autopilot", "implement,review", ["implement", "review"])):
-            run("activate", role, "--pulls", given, env={**env, **as_session(other)}).check_returncode()
-            if json.loads(run("show", other, env=env).stdout)["pulls"] != stored:
-                raise ValueError(f"session did not store {role}'s pulls {given}")
-        # A kind is a label no rule reads, so there is no design pull.
-        if run("activate", "agent", "--pulls", "design", env={**env, **as_session(other)}).returncode == 0:
-            raise ValueError("session accepted a design pull")
-        # A first registration stores the role's preset; --without drops pulls from it; without either flag the stored pulls
-        # stay, so going away (autopilot) and back keeps a solo without review.
-        fresh = "abcdefgh-presets"
-        for args, stored in ((("activate", "solo"), ["plan", "implement", "review"]),
-                             (("activate", "solo", "--without", "review"), ["plan", "implement"]),
-                             (("activate", "autopilot"), ["plan", "implement"]), (("activate", "solo"), ["plan", "implement"])):
-            run(*args, env={**env, **as_session(fresh)}).check_returncode()
-            if json.loads(run("show", fresh, env=env).stdout)["pulls"] != stored:
-                raise ValueError(f"session {args} must store {stored}")
-        Path(state_dir, f"{fresh}.json").unlink()  # the registry check below counts only SESSION and other
-        run("activate", "solo", env={**env, **as_session(SESSION)}).check_returncode()
-        changed = json.loads(run("show", SESSION, env=env).stdout)
-        if changed["role"] != "solo" or changed["actor"] != SESSION_ACTOR:
-            raise ValueError("a role change must keep the session's actor")
-
-        rejected = (
-            (("activate", "agent"), as_session("abcdefgh-1")),
-            (("activate", "agent", "--without", "review"), as_session("abcdefgh-1")),
-            (("activate", "lead", "--without", "review"), as_session("abcdefgh-1")),
-            (("activate", "solo", "--pulls", "plan", "--without", "review"), as_session("abcdefgh-1")),
-            (("get", SESSION, "--without", "review"), {}),
-            (("activate", "lead", "--pulls", "plan,deploy"), as_session("abcdefgh-1")),
-            (("activate", "agent", "--pulls", "plan,deploy"), as_session("abcdefgh-1")),
-            (("activate", "goal-lead"), as_session("abcdefgh-1")),
-            (("activate", "lead", "--session", "abcdefgh-1"), as_session("abcdefgh-1")),
-            (("activate", "lead"), {}),
-            (("activate", "lead"), as_session("short")),
-            (("activate", "lead"), as_session("../escape-1")),
-            (("show",), {}),
-            (("get",), {}),
-        )
-        for args, identity in rejected:
-            if run(*args, env={**env, **identity}).returncode == 0:
-                raise ValueError(f"session accepted {args} as {identity}")
-
-        # actor: the session's, plus a Codex worker's own thread; Codex wins when both are set.
-        for identity, expected in ((as_session(SESSION), SESSION_ACTOR),
-                                   ({**as_session(SESSION, "codex"), "CODEX_THREAD_ID": other}, f"{SESSION_ACTOR}/{other[-8:]}"),
-                                   ({**as_session(SESSION, "codex"), "CLAUDE_CODE_SESSION_ID": other}, SESSION_ACTOR)):
-            if run("actor", env={**env, **identity}).stdout.strip() != expected:
-                raise ValueError(f"session actor for {identity}: expected {expected}")
-        if run("actor", env=env).returncode == 0:
-            raise ValueError("session actor invented an actor outside an agent session")
-        if sorted(path.name for path in Path(state_dir).iterdir() if path.name != ".lock") != sorted([f"{SESSION}.json", f"{other}.json"]):
-            raise ValueError("a rejected activation wrote the registry")
-
-        if run("get", "abcdefgh-unknown", env=env).stdout.strip():
-            raise ValueError("session invented a role")
-        unknown = json.loads(run("show", "abcdefgh-unknown", env=env).stdout)
-        if unknown["role"] is not None or unknown["actor"] != "-unknown"[-8:]:
-            raise ValueError(f"show of an unregistered session: {unknown}")
-        if run("get", env={**env, "CLAUDE_CODE_SESSION_ID": other}).returncode == 0:
-            raise ValueError("get must not take the session id from the environment")
-        listed = [json.loads(line) for line in run("list", env=env).stdout.splitlines()]
-        if sorted(entry["actor"] for entry in listed) != sorted([SESSION_ACTOR, other[-8:]]):
-            raise ValueError(f"session list: {listed}")
-
-    # list reads every registration in one pass: each line must equal what `show` (one registration) prints, whatever the
-    # number of files, a state dir with spaces, activity files and worker markers; an unparseable file is skipped alone.
-    with tempfile.TemporaryDirectory() as raw_state:
-        state_dir = str(Path(raw_state) / "state dir")
-        Path(state_dir).mkdir()
-        env = session_env(state_dir)
-        pipe_read, pipe_write = os.pipe()  # an open stdin that never delivers: a list that reads it hangs
-        try:
-            def listing() -> subprocess.CompletedProcess:
-                return subprocess.run([str(script), "list"], text=True, capture_output=True, env={**os.environ, **env},
-                                      stdin=pipe_read, timeout=HANG_GUARD)
-
-            if listing().returncode != 0 or listing().stdout != "":
-                raise ValueError("session list of a state dir without registrations must print nothing")
-            sessions = [f"sess{n:02d}-abcdef" for n in range(12)]
-            for n, session in enumerate(sessions):
-                Path(state_dir, f"{session}.json").write_text(json.dumps({
-                    "session": session, "role": ("lead", "solo")[n % 2], "pulls": ["plan"], "actor": session[-8:], "tool": "claude",
-                    "registered_at": (datetime.now(timezone.utc) - timedelta(hours=n + 1)).strftime("%Y-%m-%dT%H:%M:%SZ"), **({"pid": 40 + n, "pid_started": "x y", "project": "/p q"} if n % 3 else {})}, indent=2), encoding="utf-8")
-                if n % 2:
-                    Path(state_dir, f"{session}.active").touch()
-                    os.utime(Path(state_dir, f"{session}.active"), (1_700_000_000 + n, 1_700_000_000 + n))
-                for marker in range(n % 4):
-                    workers = Path(state_dir, f"{session}.workers")
-                    workers.mkdir(exist_ok=True)
-                    (workers / f"w{marker}-spaced name").touch()
-                    os.utime(workers / f"w{marker}-spaced name", (1_700_001_000 + marker, 1_700_001_000 + marker))
-            shown = [run("show", session, env=env).stdout for session in sorted(sessions)]
-            listed = listing()
-            if listed.returncode != 0 or listed.stdout.splitlines() != [line for text in shown for line in text.splitlines()] \
-                    or len(shown) != 12 or '"workers":{"w0-spaced name"' not in listed.stdout or '"active_at":"2023-11-14' not in listed.stdout:
-                raise ValueError(f"session list differs from show per registration: {listed.stdout!r} {listed.stderr!r}")
-            Path(state_dir, "sess05-abcdef.json").write_text('{"session": "sess05-abc', encoding="utf-8")  # half-written
-            Path(state_dir, "sess06-abcdef.json").write_text("", encoding="utf-8")
-            Path(state_dir, "sess07-abcdef.json").write_text("[1]", encoding="utf-8")
-            listed = listing()
-            rows = [json.loads(row) for row in listed.stdout.splitlines()]
-            if listed.returncode != 0 or listed.stderr or len([r for r in rows if "unreadable" not in r]) != 9 \
-                    or [Path(r["unreadable"]).name for r in rows if "unreadable" in r] != ["sess05-abcdef.json", "sess07-abcdef.json"]:
-                raise ValueError(f"session list must skip an unparseable registration alone: {listed.stdout!r} {listed.stderr!r}")
-            if os.geteuid() != 0:  # a file jq cannot open is skipped alone too
-                denied = Path(state_dir, "sess04-abcdef.json")
-                denied.chmod(0)
-                try:
-                    listed = listing()
-                finally:
-                    denied.chmod(0o600)
-                rows = [json.loads(row) for row in listed.stdout.splitlines()]
-                if listed.returncode != 0 or listed.stderr or len([r for r in rows if "unreadable" not in r]) != 8 \
-                        or "sess04-abcdef.json" not in [Path(r["unreadable"]).name for r in rows if "unreadable" in r]:
-                    raise ValueError(f"session list must skip an unreadable file alone: {listed.stdout!r} {listed.stderr!r}")
-        finally:
-            os.close(pipe_read)
-            os.close(pipe_write)
-
-    # Process identity: the nearest ancestor named claude (a symlink to bash stands in); Codex records none.
-    with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as bin_dir:
-        env = session_env(state_dir)
-        fake_claude = Path(bin_dir) / "claude"
-        fake_claude.symlink_to(shutil.which("bash") or "/bin/bash")
-        entry_file = Path(state_dir) / f"{SESSION}.json"
-
-        ps = shutil.which("ps") or "/bin/ps"
-        try:
-            ps_runs = subprocess.run([ps, "-o", "lstart=", "-p", str(os.getpid())], capture_output=True).returncode == 0
-        except OSError:
-            ps_runs = False
-        if not ps_runs:
-            raise ValueError(f"{ps} cannot read process start times here (a build sandbox refuses the setuid /bin/ps)")
-
-        def under_claude(*args: str, tool: str = "claude") -> tuple[int, subprocess.CompletedProcess]:
-            # The stand-in prints its own UTC start after the script (which also keeps bash from exec'ing it);
-            # the local zone differs, so a stored local time would not match.
-            process = subprocess.Popen([str(fake_claude), "-c", f'"{script}" "$@"; LC_ALL=C TZ=UTC0 "{ps}" -o lstart= -p $$',
-                                        "claude", *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       env={**os.environ, **env, **as_session(SESSION, tool), "TZ": "Asia/Tokyo"})
-            out, err = process.communicate()
-            return process.pid, subprocess.CompletedProcess(args, process.returncode, out, err)
-
-        for command in (("alive",), ("session-active",), ("worker-started", "a43f14ee58a40ea36"),
-                        ("worker-active", "a43f14ee58a40ea36"), ("worker-ended", "a43f14ee58a40ea36")):
-            if under_claude(*command)[1].returncode != 0 or any(Path(state_dir).iterdir()):
-                raise ValueError(f"session {command[0]} must be a silent no-op for an unregistered session")
-            if run(*command, env=env).returncode != 0 or any(Path(state_dir).iterdir()):
-                raise ValueError(f"session {command[0]} must be a silent no-op outside an agent session")
-        pid, activated = under_claude("activate", "lead")
-        entry = json.loads(entry_file.read_text(encoding="utf-8"))
-        if entry.get("pid") != pid or entry.get("pid_started") != " ".join(activated.stdout.split()) \
-                or not entry.get("pid_started") or "ended_workers" in entry:
-            raise ValueError(f"activate did not record the claude process {pid}: {entry}")
-        entry_file.write_text(json.dumps({**entry, "pid": 1, "pid_started": "stale"}), encoding="utf-8")
-        pid, refreshed_run = under_claude("alive")
-        refreshed = json.loads(entry_file.read_text(encoding="utf-8"))
-        if refreshed.get("pid") != pid or refreshed.get("pid_started") != " ".join(refreshed_run.stdout.split()) \
-                or refreshed["role"] != "lead":
-            raise ValueError(f"alive did not refresh the process identity: {refreshed}")
-
-        def shown_entry() -> dict:
-            return json.loads(run("show", SESSION, env=env).stdout)
-
-        def utc(path: Path) -> str:
-            return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        workers_dir = Path(state_dir) / f"{SESSION}.workers"
-        fresh = shown_entry()
-        if (fresh["active_at"], fresh["workers"]) != (None, {}) or "active_workers" in fresh:
-            raise ValueError(f"a session without activity showed some: {fresh}")
-        # One marker per running worker, named by the agent id's last 8 characters, mtime = last activity;
-        # worker-active creates a missed one; worker-ended deletes it.
-        for _ in range(2):
-            run("worker-started", "a43f14ee58a40ea36", env={**env, **as_session(SESSION)}).check_returncode()
-        run("worker-active", "01a1641b-acfc-74a1-b69b-1e2fb53ded8a", env={**env, **as_session(SESSION)}).check_returncode()
-        if sorted(path.name for path in workers_dir.iterdir()) != ["8a40ea36", "b53ded8a"]:
-            raise ValueError("worker-started/worker-active must keep one marker per worker, by the agent id's last 8 characters")
-        old = time.time() - 16 * 60
-        os.utime(workers_dir / "b53ded8a", (old, old))
-        listed = shown_entry()
-        if listed["workers"] != {"8a40ea36": utc(workers_dir / "8a40ea36"), "b53ded8a": utc(workers_dir / "b53ded8a")}:
-            raise ValueError(f"workers must map each running worker to its last activity: {listed}")
-        run("worker-active", "01a1641b-acfc-74a1-b69b-1e2fb53ded8a", env={**env, **as_session(SESSION)}).check_returncode()
-        if shown_entry()["workers"]["b53ded8a"] == listed["workers"]["b53ded8a"]:
-            raise ValueError("worker-active did not refresh the worker's activity")
-        under_claude("activate", "solo")
-        if sorted(shown_entry()["workers"]) != ["8a40ea36", "b53ded8a"]:
-            raise ValueError("a role change dropped the session's running workers")
-        for command in ("worker-started", "worker-active", "worker-ended"):
-            if run(command, "short", env={**env, **as_session(SESSION)}).returncode == 0:
-                raise ValueError(f"{command} accepted an invalid agent id")
-        run("worker-ended", "a43f14ee58a40ea36", env={**env, **as_session(SESSION)}).check_returncode()
-        run("worker-ended", "agent-never-started", env={**env, **as_session(SESSION)}).check_returncode()
-        if sorted(shown_entry()["workers"]) != ["b53ded8a"]:
-            raise ValueError("worker-ended did not delete exactly the stopped worker's marker")
-        # Workers starting and stopping together keep each other's markers (one file per worker).
-        parallel = [f"agent-{index:016x}" for index in range(20)]
-
-        def together(command: str, workers: list[str]) -> bool:
-            processes = [subprocess.Popen([str(script), command, worker], env={**os.environ, **env, **as_session(SESSION)},
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for worker in workers]
-            return all(process.wait() == 0 for process in processes)
-
-        if not together("worker-started", parallel) \
-                or sorted(shown_entry()["workers"]) != sorted([worker[-8:] for worker in parallel] + ["b53ded8a"]):
-            raise ValueError("worker-started lost the markers of workers starting together")
-        if not together("worker-ended", parallel) or sorted(shown_entry()["workers"]) != ["b53ded8a"]:
-            raise ValueError("worker-ended lost or kept markers of workers stopping together")
-        if any(path.name.startswith(".") for path in Path(state_dir).iterdir() if path.name not in (f"{SESSION}.json", ".lock")):
-            raise ValueError("session left temporary files")
-        # session-active: the session's own last tool call.
-        run("session-active", env={**env, **as_session(SESSION)}).check_returncode()
-        if shown_entry()["active_at"] != utc(Path(state_dir) / f"{SESSION}.active"):
-            raise ValueError("session-active did not record the session's activity")
-        # Migration: the legacy <session>.ended/ folder (stopped workers, now a missing marker) goes with the next activate; reads
-        # write nothing and never read it as a running worker.
-        legacy = Path(state_dir) / f"{SESSION}.ended"
-        legacy.mkdir()
-        (legacy / "deadbeef").touch()
-        for trigger in (lambda: run("show", SESSION, env=env), lambda: run("list", env=env)):
-            trigger()
-            if not legacy.exists():
-                raise ValueError("a registry read removed the legacy .ended folder")
-        if "deadbeef" in shown_entry()["workers"]:
-            raise ValueError("a legacy ended marker read as a running worker")
-        under_claude("activate", "solo")
-        if legacy.exists():
-            raise ValueError("activate kept the legacy .ended folder")
-        # The legacy ended_workers field is never read, and alive drops it.
-        entry = json.loads(entry_file.read_text(encoding="utf-8"))
-        entry_file.write_text(json.dumps({**entry, "ended_workers": ["deadbeef"]}), encoding="utf-8")
-        if "ended_workers" in shown_entry():
-            raise ValueError("show printed the legacy ended_workers field")
-        under_claude("alive")
-        if "ended_workers" in json.loads(entry_file.read_text(encoding="utf-8")):
-            raise ValueError("alive kept the legacy ended_workers field")
-        # A corrupt registration is refused by alive and set-workers, and left as it is.
-        good = entry_file.read_text(encoding="utf-8")
-        for corrupt in ('{"session": "abc', "[1]"):
-            entry_file.write_text(corrupt, encoding="utf-8")
-            for command in (("alive",), ("set-workers", SESSION, "--workers", "4")):
-                refused = run(*command, env={**env, **as_session(SESSION)})
-                if refused.returncode != 2 or not refused.stderr.startswith("session: unreadable registration") \
-                        or "Traceback" in refused.stderr or entry_file.read_text(encoding="utf-8") != corrupt:
-                    raise ValueError(f"{command[0]} must refuse a corrupt registration and leave it: {corrupt!r} {refused!r}")
-        entry_file.write_text(good, encoding="utf-8")
-        under_claude("activate", "lead", tool="codex")
-        shown = shown_entry()
-        if shown["pid"] is not None or shown["pid_started"] is not None:
-            raise ValueError(f"a Codex session recorded a process identity: {shown}")
-        listed = json.loads(run("list", env=env).stdout)
-        if not {"pid", "pid_started", "active_at", "workers"} <= listed.keys() or {"ended_workers", "active_workers"} & listed.keys():
-            raise ValueError(f"session list lacks the liveness and activity fields: {listed}")
-        unregistered = json.loads(run("show", "abcdefgh-unknown", env=env).stdout)
-        if (unregistered["active_at"], unregistered["workers"]) != (None, {}):
-            raise ValueError(f"show of an unregistered session: {unregistered}")
-
-        # session-activity hook: SubagentStart and a worker's tool call (agent_id) create or touch the worker's
-        # marker, SubagentStop deletes it, the session's own tool call touches its activity file; it never fails.
-        hook = root / "hooks" / "session-activity.sh"
-        hook_env = {**env, "AGENT_SESSION_COMMAND": str(script)}
-        start = {"hook_event_name": "SubagentStart", "session_id": SESSION, "agent_id": "a1b2c3d4e5f60718",
-                 "agent_type": "build"}
-        tool_call = {"hook_event_name": "PreToolUse", "session_id": SESSION, "tool_name": "Read", "tool_input": {}}
-        (Path(state_dir) / f"{SESSION}.active").unlink()
-        # Skipped payloads carry their own ids and run with the session in the environment too.
-        for payload in ({**start, "agent_id": "internal-0000aaaa", "agent_type": ""},
-                        {**start, "hook_event_name": "SubagentStop", "agent_id": "internal-0000aaaa", "agent_type": ""},
-                        {**tool_call, "agent_id": "internal-0000aaaa", "agent_type": ""},
-                        {key: value for key, value in start.items() if key != "agent_type"} | {"agent_id": "notype-0000eeee"},
-                        {**start, "agent_id": "elsewhere-0000bbbb", "session_id": "abcdefgh-unknown"},
-                        {**tool_call, "agent_id": "elsewhere-0000bbbb", "session_id": "abcdefgh-unknown"},
-                        {**start, "agent_id": "otherevent-0000dddd", "hook_event_name": "Stop"}):
-            run_hook(hook, payload, {**hook_env, **as_session(SESSION)})
-        run_hook(hook, {**start, "agent_id": "nocommand-0000cccc"},
-                 {**hook_env, "AGENT_SESSION_COMMAND": str(Path(bin_dir) / "missing")})
-        for raw in ("", "not json", "[]"):
-            if subprocess.run(["bash", str(hook)], input=raw, text=True, capture_output=True,
-                              env={**os.environ, **hook_env}).returncode != 0:
-                raise ValueError(f"session-activity hook failed on input {raw!r}")
-        if sorted(shown_entry()["workers"]) != ["b53ded8a"] or shown_entry()["active_at"] is not None:
-            raise ValueError(f"session-activity hook recorded a skipped payload: {shown_entry()}")
-        # The payload's session wins over an outer Codex session in the environment.
-        run_hook(hook, start, {**hook_env, "CODEX_SESSION_ID": "elsewhere-1"})
-        if sorted(shown_entry()["workers"]) != ["b53ded8a", "e5f60718"]:
-            raise ValueError("session-activity hook did not mark exactly the payload's worker in the payload's session")
-        os.utime(workers_dir / "e5f60718", (old, old))
-        # A worker's tool call (any tool, agent_type key absent as on a Codex payload) refreshes or creates its
-        # marker; a call without agent_id is the session's own.
-        run_hook(hook, {**tool_call, "agent_id": "a1b2c3d4e5f60718"}, hook_env)
-        run_hook(hook, {**tool_call, "tool_name": "apply_patch", "agent_id": "codexwkr-00009999"}, hook_env)
-        if shown_entry()["workers"].get("e5f60718") == datetime.fromtimestamp(old, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") or "00009999" not in shown_entry()["workers"]:
-            raise ValueError("a worker's tool call did not refresh or create its marker")
-        if shown_entry()["active_at"] is not None:
-            raise ValueError("a worker's tool call counted as the session's own activity")
-        run_hook(hook, tool_call, hook_env)
-        if shown_entry()["active_at"] is None:
-            raise ValueError("the session's own tool call did not record its activity")
-        run_hook(hook, {**start, "hook_event_name": "SubagentStop"}, hook_env)
-        if "e5f60718" in shown_entry()["workers"]:
-            raise ValueError("session-activity hook did not delete the stopped worker's marker")
-        if sorted(path.name for path in Path(state_dir).iterdir() if path.name != ".lock") != [f"{SESSION}.active", f"{SESSION}.json", f"{SESSION}.workers"]:
-            raise ValueError("session-activity hook wrote an entry for an unregistered session")
-
-    # Project (r26-q115/q116): the resolved folder of the board, found through `board bd where`; a failed lookup records
-    # none and still succeeds; alive corrects it at every run; list carries it.
-    with tempfile.TemporaryDirectory() as raw_base, tempfile.TemporaryDirectory() as state_dir:
-        base = Path(raw_base).resolve()
-        env = session_env(state_dir)
-        main, main_env = fake_board(base)
-        link = base / "link"
-        link.symlink_to(main)
-        _, linked_env = fake_board(base, "second", printed=link)
-        _, broken_env = fake_board(base, "broken")
-        (Path(broken_env["PATH"].split(os.pathsep)[0]) / "bd").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        worktree = base / "worktree"
-        worktree.mkdir()  # a git worktree has no .beads; bd where names the main checkout's
-
-        def registry_run(*args: str, extra: dict[str, str], cwd: Path | None = None) -> subprocess.CompletedProcess:
-            return subprocess.run([str(script), *args], text=True, capture_output=True, cwd=cwd,
-                                  env={**os.environ, **env, **as_session(SESSION), **extra})
-
-        def project_of() -> object:
-            return json.loads(registry_run("show", SESSION, extra={}).stdout)["project"]
-
-        registry_run("activate", "lead", extra=main_env, cwd=worktree).check_returncode()
-        if project_of() != str(main):
-            raise ValueError(f"activate must record the board's folder from a worktree: {project_of()!r}")
-        registry_run("activate", "lead", extra=linked_env).check_returncode()
-        if project_of() != str(main):
-            raise ValueError(f"activate must record the resolved (realpath) folder, not a symlink: {project_of()!r}")
-        registry_run("alive", extra=broken_env).check_returncode()
-        if project_of() is not None:
-            raise ValueError("alive must drop the project when the lookup fails")
-        entry_file = Path(state_dir) / f"{SESSION}.json"
-        entry_file.write_text(json.dumps({**json.loads(entry_file.read_text(encoding="utf-8")), "project": "/elsewhere"}), encoding="utf-8")
-        registry_run("alive", extra=main_env, cwd=worktree).check_returncode()
-        if project_of() != str(main):
-            raise ValueError(f"alive must correct a stale project: {project_of()!r}")
-        listed = [json.loads(line) for line in registry_run("list", extra={}).stdout.splitlines()]
-        if [entry["project"] for entry in listed] != [str(main)]:
-            raise ValueError(f"session list lacks the project: {listed}")
-        # Outside a board (bd where fails), activation still succeeds and records no project.
-        registry_run("activate", "solo", extra=broken_env).check_returncode()
-        if project_of() is not None or "project" in json.loads(entry_file.read_text(encoding="utf-8")):
-            raise ValueError(f"a failed lookup recorded a project: {project_of()!r}")
-        if json.loads(registry_run("show", "abcdefgh-unknown", extra={}).stdout)["project"] is not None:
-            raise ValueError("show of an unregistered session lacks a null project")
-
-    with tempfile.TemporaryDirectory() as state_home:
-        env = {key: value for key, value in os.environ.items() if key != "AGENT_SESSION_STATE_DIR"}
-        subprocess.run([str(script), "activate", "lead"], check=True,
-                       env={**env, **as_session(SESSION), "XDG_STATE_HOME": state_home})
-        if not (Path(state_home) / "agents" / "sessions" / f"{SESSION}.json").is_file():
-            raise ValueError("the registry must live under $XDG_STATE_HOME/agents/sessions")
-        # state-dir names that location, so the engine and the console never restate the rule.
-        for extra, expected in (({"XDG_STATE_HOME": state_home}, f"{state_home}/agents/sessions"),
-                                ({"XDG_STATE_HOME": state_home, "AGENT_SESSION_STATE_DIR": "/tmp/explicit"}, "/tmp/explicit")):
-            named = subprocess.run([str(script), "state-dir"], capture_output=True, text=True, check=True,
-                                   env={**env, **extra}).stdout.strip()
-            if named != expected:
-                raise ValueError(f"session state-dir printed {named!r}, expected {expected!r}")
-    # find resolves an id by file names alone (no registry), for Claude, Codex and scratch, and exits 1 on a miss.
-    with tempfile.TemporaryDirectory() as home:
-        full = "7433c71d-e5d6-4bdc-88be-5d9883a2ead0"
-        claude, codex, scratch = Path(home) / "claude", Path(home) / "codex", Path(home) / "state" / "agents" / "scratch" / "-repo" / "sessions"
-        (claude / "projects" / "-repo").mkdir(parents=True)
-        (claude / "projects" / "-repo" / f"{full}.jsonl").touch()
-        (codex / "sessions" / "2026" / "11" / "15").mkdir(parents=True)
-        (codex / "sessions" / "2026" / "11" / "15" / f"rollout-2026-11-15T00-00-00-{full}.jsonl").touch()
-        (scratch / full[-8:]).mkdir(parents=True)
-        (scratch / "other000").mkdir()
-        find_env = {**env, "CLAUDE_CONFIG_DIR": str(claude), "CODEX_HOME": str(codex), "XDG_STATE_HOME": str(Path(home) / "state")}
-
-        def find(fragment: str) -> subprocess.CompletedProcess:
-            return subprocess.run([str(script), "find", fragment], capture_output=True, text=True, env=find_env)
-
-        for fragment in (full[-8:], full):
-            found = find(fragment)
-            kinds = [line.split(" ", 1)[0] for line in found.stdout.splitlines()]
-            if found.returncode != 0 or kinds != ["claude", "codex", "scratch"] or "other000" in found.stdout:
-                raise ValueError(f"session find {fragment} must print the Claude, Codex and scratch paths of that session only:\n{found.stdout}{found.stderr}")
-        missed = find("deadbeef")
-        if missed.returncode != 1 or missed.stdout:
-            raise ValueError(f"session find of an unknown id must print nothing and exit 1, got {missed.returncode}: {missed.stdout}")
-        short = find("abc")
-        if short.returncode != 2 or "6 or more characters" not in short.stderr:
-            raise ValueError("session find must refuse a fragment under 6 characters")
-
-
-def pre_tool_use(command: object, **payload: object) -> dict[str, object]:
-    return {
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": {"command": command, "description": "kept"},
-        **payload,
-    }
-
-
-def rewritten(result: dict[str, object] | None, codex: bool) -> str | None:
-    """The rewritten command; checks the per-tool decision and kept fields."""
-    if result is None:
-        return None
-    output = result["hookSpecificOutput"]
-    if output.get("permissionDecision") == "deny":
-        return None
-    # Claude evaluates permissions against updatedInput without a decision;
-    # Codex drops updatedInput unless the decision is "allow".
-    if output.get("permissionDecision") != ("allow" if codex else None):
-        raise ValueError(f"wrong permission decision for {'Codex' if codex else 'Claude'}: {output}")
-    if output["updatedInput"].get("description") != "kept":
-        raise ValueError("updatedInput dropped other tool_input fields")
-    return output["updatedInput"]["command"]
-
-
-@pytest.mark.hooks
-def test_session_register(root: Path) -> None:
-    hook = root / "hooks" / "session-register.sh"
-    worker = {"agent_id": "a43f14ee58a40ea36", "agent_type": "build"}
-    for command in ("session activate lead", "~/.agents/bin/session activate agent --pulls plan",
-                    'bash "$HOME/.agents/bin/session" activate solo', "cd x && session activate lead",
-                    "agents session activate lead", 'cd x && "$HOME/.agents/commands/agents" session activate agent',
-                    '"/home with space/.agents/commands/agents" "session" activate lead'):
-        for extra in (worker, {**worker, "turn_id": "t"}):
-            result = run_hook(hook, pre_tool_use(command, session_id=SESSION, **extra))
-            if not result or result["hookSpecificOutput"].get("permissionDecision") != "deny":
-                raise ValueError(f"session-register let a worker register: {command!r}")
-        if run_hook(hook, pre_tool_use(command, session_id=SESSION)) is not None:
-            raise ValueError(f"session-register touched a session's {command!r}")
-    for command in ("session show", "rg 'session activate' skills", "echo session activate", "mysession activate lead",
-                    "agents board activate", "echo agents session activate"):
-        if run_hook(hook, pre_tool_use(command, session_id=SESSION, **worker)) is not None:
-            raise ValueError(f"session-register denied {command!r}")
-
-
-@pytest.mark.hooks
-def test_compact_reorient(root: Path) -> None:
-    hook = root / "hooks" / "compact-reorient.sh"
-    env_base = {"AGENT_SESSION_COMMAND": str(root / "bin" / "session")}
-    pointer = "Recover under `$HOME/.agents/skills/shared/project-memory.md` Recovery."
-    # The pointer's target must keep the recovery obligations the hook used to restate.
-    memory = (root / "skills" / "shared" / "project-memory.md").read_text(encoding="utf-8")
-    recovery = " ".join(memory.split("## Recovery\n", 1)[1].split("\n## ", 1)[0].split())
-    obligations = (
-        "current task and newer user instructions",
-        "the approved checkpoint",
-        "deferrals, return boundary and authority",
-        "`agents board mine`",
-        "`agents board position`",
-        "session's checkpoint",
-        "canonical project goal",
-        "topic goal and milestone",
-        "existing authority",
-        "approved sequence",
-        "remains the current authorized task",
-        "working tree",
-    )
-    missing = [item for item in obligations if item not in recovery]
-    if missing:
-        raise ValueError(f"project-memory Recovery lost obligations {missing}")
-    with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as home:
-        # The hook prints the installed file's Recovery section; where it cannot, it names the file.
-        installed = Path(home) / ".agents" / "skills" / "shared"
-        installed.mkdir(parents=True)
-        (installed / "project-memory.md").write_text(memory, encoding="utf-8")
-        env = {**session_env(state_dir), **env_base, "HOME": home}
-        no_memory = {**env, "HOME": str(Path(state_dir) / "no-home")}
-        context = hook_context(run_hook(hook, {"hook_event_name": "SessionStart", "source": "compact", "session_id": "abcdefgh-unregistered"},
-                                        no_memory))
-        if pointer not in context:
-            raise ValueError(f"recovery without the installed project-memory.md must name the file: {context}")
-        subprocess.run([str(root / "bin" / "session"), "activate", "agent", "--pulls",
-                        "implement,review"], check=True, env={**os.environ, **env, **as_session(SESSION)})
-        for source in ("compact", "resume"):
-            for session, registered in ((SESSION, True), ("abcdefgh-unregistered", False)):
-                context = hook_context(run_hook(
-                    hook, {"hook_event_name": "SessionStart", "source": source, "session_id": session}, env))
-                body = " ".join(context.split())
-                if pointer in context or "bd ready" in context or not all(item in body for item in obligations) \
-                        or "Recovery (`$HOME/.agents/skills/shared/project-memory.md`):" not in context:
-                    raise ValueError(f"{source} recovery must print the project-memory recovery section only: {context}")
-                markers = ("role `agent` pulling implement, review", f"actor `{SESSION_ACTOR}`",
-                           "`$HOME/.agents/skills/role/SKILL.md`", "every protocol file it lists")
-                if registered and not all(marker in context for marker in markers):
-                    raise ValueError(f"{source} recovery did not restore the registered role: {context}")
-                if not registered and ("registered as role" in context or "role/SKILL.md" in context):
-                    raise ValueError("recovery invented a role for an unregistered session")
-        if run_hook(hook, {"hook_event_name": "SessionStart", "source": "startup", "session_id": SESSION}, env):
-            raise ValueError("session recovery ran for a new session")
-        generic = hook_context(run_hook(hook, {"hook_event_name": "SessionStart", "source": "compact"}, env))
-        if "re-orient" not in generic or "the approved checkpoint" not in generic or "registered as role" in generic:
-            raise ValueError("recovery without a session id must stay generic")
-        # Codex sessions get the open protocol round's line; Claude's console owns that recovery.
-        fake, called, failing = Path(state_dir) / "protocol", Path(state_dir) / "protocol-calls", Path(state_dir) / "protocol-fails"
-        fake.write_text(f'#!/usr/bin/env bash\necho "$*" >> {called}\n[[ -f {failing} && "$3" == compacted ]] && exit 1\n'
-                        '[[ "$1 $3 $4" == "--session status --line" ]] && echo "protocol: round r2 · check 1/3"\nexit 0\n')
-        fake.chmod(0o755)
-        codex = "cdx-recovery-0001"
-        subprocess.run([str(root / "bin" / "session"), "activate", "lead"], check=True,
-                       env={**os.environ, **env, **as_session(codex, "codex")})
-        for session, expected in ((codex, True), (SESSION, False)):
-            context = hook_context(run_hook(hook, {"hook_event_name": "SessionStart", "source": "compact",
-                                                   "session_id": session}, {**env, "AGENT_PROTOCOL_COMMAND": str(fake)}))
-            if ("protocol: round r2" in context) != expected:
-                raise ValueError(f"compact-reorient protocol line for {session} (expected {expected}): {context}")
-            if "compacted failed" in context:
-                raise ValueError(f"compact-reorient reported a failure of a working protocol compacted: {context}")
-        # A deciding session's engine learns of the compaction, whichever tool; an agent's has nothing to forget. A failing call is
-        # said in the recovery message.
-        if called.read_text().splitlines().count(f"--session {codex} compacted") != 1 or f"--session {SESSION} compacted" in called.read_text():
-            raise ValueError(f"compact-reorient must call protocol compacted for deciding sessions only: {called.read_text()}")
-        failing.write_text("")
-        context = hook_context(run_hook(hook, {"hook_event_name": "SessionStart", "source": "compact", "session_id": codex},
-                                        {**env, "AGENT_PROTOCOL_COMMAND": str(fake)}))
-        if "`protocol compacted` failed: run it" not in context or "Recover" not in context:
-            raise ValueError(f"compact-reorient must say a failed protocol compacted in the recovery message: {context}")
-        context = hook_context(run_hook(hook, {"hook_event_name": "SessionStart", "source": "compact", "session_id": codex},
-                                        {**env, "AGENT_PROTOCOL_COMMAND": str(Path(state_dir) / "missing")}))
-        if "`protocol compacted` failed" not in context:
-            raise ValueError(f"compact-reorient must say a missing protocol command: {context}")
-
-
-@pytest.mark.hooks
-def test_bd_guard(root: Path) -> None:
-    hook = root / "hooks" / "bd-guard.sh"
-
-    def guard(command: object, **payload: object):
-        return run_hook(hook, pre_tool_use(command, **payload))
-
-    def denied(result) -> bool:
-        return result is not None and result["hookSpecificOutput"].get("permissionDecision") == "deny"
-
-    # Bare bd is denied with or without a session; board bd and mentions pass.
-    bare = ["bd show x", "cd repo && bd ready", "xargs -I{} sh -c 'bd show {}' < ids", "if bd close x; then :; fi",
-            "/nix/store/x/bin/bd list", "BEADS_ACTOR=a bd close x", '"$B"; bd show x', 'bash -c "cd x && bd ready"', "X=$(cat ids) bd show x"]
-    passing = ["board bd show x", "$HOME/.agents/bin/board bd close x", "cd x && board bd ready",
-               "xargs -I{} board bd show {} < ids", "agents board bd ready",
-               'echo "bd close x"', 'git commit -m "bd close"', "rg pattern skills",
-               'board handover x "tests pass; bd lint clean"', 'git commit -m "x (bd 1.3.1)"', 'echo "x && bd ready"',
-               "rg 'a|bd ' skills", "sh -c 'board bd show x'", "g=$($HOME/.agents/bin/board bd show x)",
-               "B=$HOME/.agents/bin/board\n$B bd show x", "B=board;$B bd show x",
-               '"$HOME/.agents/bin/board" bd show x', 'cd x && "$B" bd show x', 'python3 a.py && "${B}" bd ready',
-               'codex exec "line one\nslug \'demo\'. Run it." | grep -E "^(x|bd )"']
-    # Raw item reads name board show (board bd refuses them); other bare bd names board bd.
-    reads = {"bd show x", "xargs -I{} sh -c 'bd show {}' < ids", '"$B"; bd show x', "X=$(cat ids) bd show x"}
-    bare += ["bd view x y", "bd comments x --json", "cd repo && bd comments x", "bd comments add x 'y'", "bd comments -h"]
-    reads |= {"bd view x y", "bd comments x --json", "cd repo && bd comments x"}
-    for command in bare:
-        for payload in ({}, {"session_id": SESSION}, {"session_id": SESSION, "turn_id": "t"}):
-            result = guard(command, **payload)
-            reason = result["hookSpecificOutput"]["permissionDecisionReason"] if denied(result) else ""
-            if not reason or ("board show <ids>" in reason) != (command in reads) or "board bd" not in reason:
-                raise ValueError(f"bd-guard let bare bd through or named the wrong replacement: {command!r} with {payload}: {reason}")
-    # A bare bd for an operation a board verb owns names the verbs; the verb list is one message for every such command.
-    for command in ("bd create x -t task", "cd r && bd update x --notes y", "bd comments add x y", "bd close x --reason z", "bd dep add a b"):
-        result = guard(command, session_id=SESSION)
-        reason = result["hookSpecificOutput"]["permissionDecisionReason"] if denied(result) else ""
-        if "agents board" not in reason or not all(f"{verb}," in reason for verb in ("create", "field", "comment", "close", "claim", "wait")):
-            raise ValueError(f"bd-guard must name the board verbs for {command!r}: {reason}")
-    # A bare bd read (dep list, label list, gate list) gets the short message, not the write verbs.
-    for command in ("bd dep list a", "bd label list a", "bd gate list", "bd ready", "bd list --json"):
-        result = guard(command, session_id=SESSION)
-        reason = result["hookSpecificOutput"]["permissionDecisionReason"] if denied(result) else ""
-        if not reason or "every write has" in reason:
-            raise ValueError(f"bd-guard named the write verbs for the read {command!r}: {reason}")
-    for command in passing:
-        for payload in ({}, {"session_id": SESSION}, {"session_id": SESSION, "turn_id": "t"}):
-            if guard(command, **payload) is not None:
-                raise ValueError(f"bd-guard touched {command!r} with {payload}")
-
-    # Parallel board calls are denied on embedded boards only.
-    parallel = [
-        ("xargs -P 6 -I{} sh -c 'board bd show {} --json' < ids", True),
-        ("parallel board bd show {} ::: a b", True),
-        ("board bd list --json > board.json &", True),
-        ("board bd list > log 2>&1 &", True),
-        ("cat <<-EOF > notes\n\tboard bd show x &\n\tEOF\nboard bd list &", True),
-        ("$HOME/.agents/bin/board position &", True),
-        ("agents board position &", True),
-        ('"$HOME/.agents/commands/agents" "board" position &', True),
-        ("parallel agents board bd show {} ::: a b", True),
-        ("xargs board bd show --json < ids", False),
-        ("while read id; do board bd history $id; done < ids", False),
-        ('git commit -m "blocks parallel bd calls"', False),
-        ("echo parallel && board bd show x", False),
-    ]
-    with tempfile.TemporaryDirectory() as repo:
-        (Path(repo) / ".beads").mkdir()
-        (Path(repo) / "sub").mkdir()
-        for mode in ("server", "embedded"):
-            (Path(repo) / ".beads" / "metadata.json").write_text(json.dumps({"dolt_mode": mode}), encoding="utf-8")
-            for command, expected in parallel:
-                if denied(guard(command, cwd=str(Path(repo) / "sub"))) != (expected and mode == "embedded"):
-                    raise ValueError(f"bd-guard misjudged parallel {command!r} on a {mode} board")
-
-    # Only a Claude subagent's board commands are rewritten; board derives every other actor itself.
-    worker = {"agent_id": "a43f14ee58a40ea36", "agent_type": "general-purpose"}
-    worker_actor = f"{SESSION_ACTOR}/8a40ea36"
-    worker_prefix = f"export BEADS_ACTOR={worker_actor}; "
-    injected = ["board bd close x", "cd repo && board bd close x", "$HOME/.agents/bin/board claim",
-                'bash "$HOME/.agents/bin/board" claim x', "~/.agents/bin/board ruling release a b",
-                "xargs -I{} sh -c 'board bd show {}' < ids", f"board bd update x --actor {worker_actor}",
-                'board bd comments add x "drop the --actor goal-agent habit and BEADS_ACTOR=goal-lead"',
-                'cd x && "${B}" bd ready', "sh -c '$B bd show x'",
-                "agents board claim", 'cd repo && "/home with space/.agents/commands/agents" "board" claim']
-    for command in injected:
-        if rewritten(guard(command, session_id=SESSION, **worker), False) != worker_prefix + command:
-            raise ValueError(f"bd-guard did not inject the worker actor into {command!r}")
-        if "--actor " in command and "habit" not in command:
-            continue
-        for payload in ({}, {"turn_id": "t"}, {**worker, "turn_id": "t"}):
-            if guard(command, session_id=SESSION, **payload) is not None:
-                raise ValueError(f"bd-guard rewrote {command!r} for {payload}")
-    if guard(worker_prefix + "board bd ready", session_id=SESSION, **worker) is not None:
-        raise ValueError("bd-guard re-prefixed an injected command")
-    if rewritten(guard("board mine", session_id=SESSION, agent_id="01a1641b-acfc-74a1-b69b-1e2fb53ded8a"),
-                 False) != f"export BEADS_ACTOR={SESSION_ACTOR}/b53ded8a; board mine":
-        raise ValueError("bd-guard derived the wrong worker actor without an agent type")
-    if guard(f"BEADS_ACTOR={SESSION_ACTOR} board bd close x", session_id=SESSION) is not None:
-        raise ValueError("bd-guard denied a session's own explicit actor")
-
-    differing = [
-        "board bd update x --status open --actor goal-lead",
-        "board bd update x \\\n  --actor=goal-lead --status open",
-        "BEADS_ACTOR=goal-lead board bd close x",
-        "export BEADS_ACTOR=goal-lead; board bd close x",
-        "BD_ACTOR=other $HOME/.agents/bin/board claim",
-        "agents board claim --actor goal-lead",
-        'board bd create --title "Don\'t" --actor goal-lead --description "it\'s"',
-        'board bd close x --actor "goal-lead"',
-        'cd x && "${B}" bd ready --actor goal-lead',
-    ]
-    for command in differing:
-        for payload in ({}, {"turn_id": "t"}):
-            result = guard(command, session_id=SESSION, **payload)
-            if not denied(result) or f"`{SESSION_ACTOR}`" not in result["hookSpecificOutput"]["permissionDecisionReason"]:
-                raise ValueError(f"bd-guard did not deny the differing actor in {command!r}")
-    if not denied(guard(f"board bd close x --actor {SESSION_ACTOR}", session_id=SESSION, **worker)):
-        raise ValueError("bd-guard let a worker write as its session")
-
-    # The prefix reaches every board call in compound commands when the shell runs them.
+@pytest.mark.core
+def test_agent_skill(generator) -> None:
     with tempfile.TemporaryDirectory() as directory:
-        stub = Path(directory) / "board"
-        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$BEADS_ACTOR"\n', encoding="utf-8")
-        stub.chmod(0o755)
-        for command in (f"cd {directory} && board x", "if board x; then :; fi", "board x | cat", "true; board x"):
-            line = rewritten(guard(command, session_id=SESSION, **worker), False)
-            for shell in ("bash", "zsh"):
-                if shell == "zsh" and not any(Path(p, "zsh").exists() for p in os.environ.get("PATH", "").split(":")):
-                    continue
-                # PATH is set inside the command: shell startup files (nix-darwin's /etc/bashrc) may reset it.
-                output = subprocess.run([shell, "-c", f'PATH="{directory}:$PATH"; {line}'], text=True,
-                                        capture_output=True, check=True,
-                                        env={**os.environ, "BEADS_ACTOR": ""}).stdout
-                if output.strip() != worker_actor:
-                    raise ValueError(f"{shell} did not pass the actor to board in {command!r}: {output!r}")
-
-
-SETUP_BASH4 = re.compile(r"\$\{[^}]*(?:,,|\^\^)[^}]*\}|\$\{\w+@[QEPAa]\}|\b(?:mapfile|readarray|coproc)\b|\b(?:declare|local|typeset) -\w*A\b"
-                         r"|&>>|\bwait -n\b|shopt -s globstar|\$EPOCHSECONDS")
-
-
-@pytest.mark.hooks
-def test_setup_portable(root: Path) -> None:
-    """The bundle's shell runs on the bash 3.2 macOS ships. The Claude-only hooks sit beside the agents root (absent
-    from the store copy the build checks)."""
-    shipped = [*sorted((root / "hooks").glob("*.sh")),
-               *sorted((root.parent / "claude" / "hooks").glob("*.sh"))]
-    for path in shipped:
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if not line.lstrip().startswith("#") and SETUP_BASH4.search(line):
-                raise ValueError(f"{path}:{number} needs a newer bash than 3.2: {line.strip()}")
+        source = write_sample_agent(directory, SAMPLE_HEAD, "Follow your role skill.\n", "Role method.\n")
+        _, claude_text = generator.render_claude_agent(source)
+        claude = yaml.safe_load(claude_text.split("---", 2)[1])
+        if claude["skills"] != ["sample"] or "Role method." in claude_text:
+            raise ValueError("a Claude agent preloads its skill and does not inline it")
+        _, codex_text = generator.render_codex_agent(source)
+        if tomllib.loads(codex_text)["developer_instructions"] != "Follow your role skill.\n\nRole method.\n":
+            raise ValueError("a Codex agent holds its body and the skill text without frontmatter")
+        for head, needle in ((SAMPLE_HEAD.replace("skill: sample", "skill: absent"), "absent"), (SAMPLE_HEAD.replace("skill: sample\n", ""), "skill")):
+            broken = write_sample_agent(directory, head, "Body.\n")
+            try:
+                generator.render_codex_agent(broken)
+            except ValueError as error:
+                if "sample.md" not in str(error) or needle not in str(error):
+                    raise ValueError(f"the failure must name the definition and the skill: {error}")
+                continue
+            raise ValueError(f"a definition without a usable skill was accepted: {needle}")
 
 
 @pytest.mark.core

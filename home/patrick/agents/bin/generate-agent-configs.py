@@ -14,6 +14,7 @@ from pathlib import Path
 REQUIRED_FIELDS = {
     "name",
     "description",
+    "skill",
     "effort",
     "codex-model",
     "codex-sandbox",
@@ -49,11 +50,11 @@ def _load_skill_expander():
     return module
 
 
-def parse_agent(path: Path) -> tuple[dict[str, str], str]:
+def parse_agent(path: Path) -> tuple[dict[str, str], str, str]:
+    """(frontmatter, body, role skill text without its frontmatter)."""
     # Includes resolve against the skills tree beside the definitions directory, like skills' own.
-    text = _load_skill_expander().expand_markdown(
-        path, path.resolve().parent.parent / "skills"
-    )
+    skills_dir = path.resolve().parent.parent / "skills"
+    text = _load_skill_expander().expand_markdown(path, skills_dir)
     parts = text.split("---", 2)
     if len(parts) != 3 or parts[0].strip():
         raise ValueError(f"{path}: expected YAML frontmatter")
@@ -101,8 +102,13 @@ def parse_agent(path: Path) -> tuple[dict[str, str], str]:
     ):
         raise ValueError(f"{path}: unsupported claude-hooks")
 
-    instructions = parts[2].strip() + "\n"
-    return metadata, instructions
+    skill_path = skills_dir / metadata["skill"] / "SKILL.md"
+    if not skill_path.is_file():
+        raise ValueError(f"{path}: skill '{metadata['skill']}' has no {skill_path}")
+    skill_parts = _load_skill_expander().expand_markdown(skill_path, skills_dir).split("---", 2)
+    if len(skill_parts) != 3 or skill_parts[0].strip():
+        raise ValueError(f"{skill_path}: expected YAML frontmatter")
+    return metadata, parts[2].strip() + "\n", skill_parts[2].strip() + "\n"
 
 
 def resolve_effort(path: Path, metadata: dict[str, str], target: str) -> str:
@@ -123,7 +129,9 @@ def toml_multiline_literal(value: str) -> str:
 
 
 def render_codex_agent(source: Path) -> tuple[str, str]:
-    metadata, instructions = parse_agent(source)
+    metadata, body, skill = parse_agent(source)
+    # Codex agents load no skill: the text goes in.
+    instructions = body + "\n" + skill
     name = metadata.get("codex-name", metadata["name"])
     filename = f"{name}.toml"
     rendered = "\n".join(
@@ -144,7 +152,7 @@ def render_codex_agent(source: Path) -> tuple[str, str]:
 
 
 def render_claude_agent(source: Path) -> tuple[str, str]:
-    metadata, instructions = parse_agent(source)
+    metadata, instructions, _ = parse_agent(source)
     name = metadata.get("claude-name", metadata["name"])
     frontmatter = [
         "---",
@@ -160,6 +168,8 @@ def render_claude_agent(source: Path) -> tuple[str, str]:
     if "claude-model" in metadata:
         frontmatter.append(f"model: {metadata['claude-model']}")
     frontmatter.append(f"effort: {resolve_effort(source, metadata, 'claude')}")
+    # A subagent preloads the full skill text, manual-only included.
+    frontmatter.extend(["skills:", f"  - {metadata['skill']}"])
     if metadata.get("claude-hooks") == "readonly-bash":
         frontmatter.extend(
             [

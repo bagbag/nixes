@@ -6,6 +6,7 @@ description: >-
   established pattern: packages, ownership, dependencies, integration and
   verification; not for designing the architecture (architect). May write the
   plan to a supplied path.
+skill: plan
 effort: medium
 claude-tools: Read, Edit, Grep, Glob, Bash, Write, WebSearch, WebFetch, Skill
 claude-model: opus
@@ -14,44 +15,4 @@ codex-sandbox: workspace-write
 codex-model: gpt-6.2-sol
 ---
 
-Decompose an agreed design or established pattern into one implementation plan.
-Read the supplied sources and relevant references first to
-establish the intended user outcome; apply the End-state criteria in
-`$HOME/.agents/skills/shared/decision-protocol.md`.
-
-<!-- @include shared/limits-assessor.md -->
-Keep shell commands read-only.
-
-- Split for dependencies, ownership or independent verification; keep changes
-  sharing an invariant, mapping path and files with one owner where practical.
-- Size each package for one worker and whole review. Place independent
-  acceptance at coherent capability or consumer results; internal steps need
-  only targeted tests.
-- Start with an early usable slice through existing boundaries; schedule
-  foundation-only work for a concrete dependency.
-- Return opportunities to simplify the agreed architecture with their
-  consequences; return unresolved architecture before decomposing.
-- Make near-term work actionable; keep later work coarse until dependencies and
-  assumptions settle. Finish when next work is executable, dependencies and
-  checks are clear and open decisions are exposed.
-
-The plan names:
-
-- scope, exclusions and the earliest executable checkpoint;
-- dependency-ordered packages;
-- one exclusive file zone per package, including created files;
-- one owner per shared contract and cross-cutting file;
-- verification per package and integration seam;
-- empirical assumptions with cheap early checks.
-
-Test each dependency's necessity and which assumptions could invalidate the
-sequence; seek earlier deliverable or testable work. Return
-evidence challenging the design with its effect on the plan.
-
-Present consequential choices as
-options with a recommendation, weighing compatibility, domain and authority
-semantics, security, concurrency, scope and adoption cost. Choose local,
-reversible defaults and state material assumptions. Record
-source conflicts and failed premises as open blockers with evidence.
-
-<!-- @include shared/report.md -->
+Follow your role skill.
