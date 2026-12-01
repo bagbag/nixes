@@ -4,6 +4,10 @@
 #   trailing &): each bd call holds the embedded database and blocks every
 #   other beads command. Boards whose .beads/metadata.json (searched from the
 #   payload cwd upward) says "dolt_mode": "server" take concurrent calls.
+# - Denies a board command piped into something that a `&&` or `||` then follows:
+#   the pipeline's exit status is the last command's, so the chain runs on a
+#   refused board write. An unchained pipe still shows the refusal; a command
+#   line starting with `set -o pipefail` is exempt.
 # - Denies bare bd: agents run it as `board bd`, which sets the actor and
 #   starts the server.
 # - Prefixes a Claude subagent's board commands with `export BEADS_ACTOR=<actor>; `:
@@ -82,6 +86,13 @@ fi
 # assignment or `-c '` (sh -c '...').
 position='(^|[;&|(`]|\$\(|-c[[:space:]]+['\''"]|(xargs|then|do|else|if|while|until|time|env|command|exec|nohup|bash|sh|zsh|python3?|!)[[:space:]]|[[:alnum:]_]+=([^[:space:];&|()]|\$\([^)]*\))*[[:space:]])'
 word='([[:space:];&|)'\''"]|$)'
+# A piped board command hides its exit status from a following && or ||. Lines were joined with `;`, fd redirections (2>&1) are not pipes.
+piped_chain="$position[[:space:]]*$board_call([[:space:]][^;\&|]*)?\\|[^|][^;]*(&&|\\|\\|)"
+if ! grep -Eq '^[[:space:]]*set[[:space:]]+-o[[:space:]]+pipefail' <<<"$stripped" &&
+  sed -E 's/[0-9]*>&[0-9-]*|&>//g' <<<"$stripped" | grep -Eq "$piped_chain"; then
+  deny 'a pipe hides the board command'\''s exit status from the && or || after it. Run the follow-up as its own call, or start with `set -o pipefail;`.'
+fi
+
 # Bare bd: quoted text is data, except `sh -c '...'` bodies, which run.
 bare="$position[[:space:]]*([^[:space:];&|()'\"]*/)?bd$word"
 bodies=$(grep -Eo -- "-c[[:space:]]+('[^']*'|\"[^\"]*\")" <<<"$cmd" | sed -E 's/^-c[[:space:]]+.(.*).$/\1/' || true)

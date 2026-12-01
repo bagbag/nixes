@@ -1491,6 +1491,22 @@ def test_bd_guard(root: Path) -> None:
                 if denied(guard(command, cwd=str(Path(repo) / "sub"))) != (expected and mode == "embedded"):
                     raise ValueError(f"bd-guard misjudged parallel {command!r} on a {mode} board")
 
+    # A piped board command followed by && or || hides its exit status from the chain; an unchained pipe shows the refusal.
+    chained = ["agents board field apply x | tail -3 && agents board comment x y", "agents board x 2>&1 | tail && Y",
+               "agents board x | grep -q z || Y", "cd r && board x |& tail && Y", "agents board x |\\\n tail && Y", "(agents board x | tail) && Y"]
+    unchained = ["agents board x | tail -3", "agents board x; Y", "agents board x | tail; Y && Z", "set -o pipefail; agents board x | tail && Y",
+                 "agents board x && Y", "agents board x && Y | tail", "agents board x 2>&1 && Y", "agents board x || Y | tail",
+                 "out=$(agents board x) && Y", "echo board | tail && Y", "git log | grep bd && Y",
+                 "agents board comment x <<EOF\nboard x | tail && Y\nEOF"]
+    for command in chained:
+        for payload in ({}, {"session_id": SESSION}, {"session_id": SESSION, "turn_id": "t"}):
+            result = guard(command, **payload)
+            if not denied(result) or "pipe hides" not in result["hookSpecificOutput"]["permissionDecisionReason"]:
+                raise ValueError(f"bd-guard let a piped board chain through: {command!r} with {payload}")
+    for command in unchained:
+        if guard(command, session_id=SESSION) is not None:
+            raise ValueError(f"bd-guard denied an unchained or pipefail board command: {command!r}")
+
     # Only a Claude subagent's board commands are rewritten; board derives every other actor itself.
     worker = {"agent_id": "a43f14ee58a40ea36", "agent_type": "general-purpose"}
     worker_actor = f"{SESSION_ACTOR}/8a40ea36"
