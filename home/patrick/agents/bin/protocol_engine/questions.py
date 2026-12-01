@@ -68,7 +68,7 @@ def question_errors(q: dict, where: str, marks: bool = True, parts: tuple[str, .
     because = q.get('leanBecause')
     if q.get('strength') == 'lean' and not (isinstance(because, dict) and not schema.problems(schema.LeanBecause, because, 'cause', 'detail')):
         errors.append(f'{where}: a lean names its cause: `leanBecause` {{"cause": "preference" (what the choice depends on) or '
-                      '"evidence" (the unchecked fact and how to check it), "detail": "…"}')
+                      '"evidence" (the fact, and what you tried or why no check within reach settles it), "detail": "…"}')
     elif q.get('strength') == 'lean' and because['cause'] == 'preference' and (
             because.get('flipsIf') is None or schema.problems(schema.LeanBecause, because, 'flipsIf')):
         errors.append(f'{where}: a preference lean says what you would have to value to pick another option: `leanBecause.flipsIf`')

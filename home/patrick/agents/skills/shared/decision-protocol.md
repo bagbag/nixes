@@ -133,15 +133,16 @@ for each when asked or recorded:
   open round stays a premise.
 
 Otherwise it is a lean that names its cause: `preference` (what the choice
-depends on) or `evidence` (the unchecked fact and how to check it). Before a
-lean goes out, and again on Think more, aim it at strong: redo the question
-from scratch, walk a realistic consumer through it, and probe or count the
-deciding fact where one run settles it. A lean still resting on the person's
+depends on) or `evidence` (a fact no read or run within reach settles; name
+what you read or ran and what it lacked, or why the check is out of reach,
+such as the person's environment or data or a costly or irreversible run).
+Before a lean goes out, and again on Think more, aim it at strong: redo the
+question from scratch, walk a realistic consumer through it, and read, probe
+or count what settles the deciding fact. A lean still resting on the person's
 values then asks the value question as its text, options unchanged, still
 recommending on merits, with `flipsIf` naming what they would have to value to
-pick another option. A question of fact is evidence; one you cannot check
-stays an evidence lean naming the check, marked unverified. Write the marks as
-`strong: <option>`, `lean (unverified: <fact>): <option>` or
+pick another option. Write the marks as `strong: <option>`,
+`lean (unverified: <fact>; <check tried, or why out of reach>): <option>` or
 `lean (your call: <what it depends on>): <option>`.
 
 ### Others' input

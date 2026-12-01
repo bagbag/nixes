@@ -336,7 +336,7 @@ def stage_example(first_selected: str | None) -> dict:
                            'premises': '<optional: grounded premises>', 'rulings': [{'ruling': '<your ruling>', 'why': '<what it meets, why no material trade-off remains>', 'alternative': '<strongest alternative>',
                                                                                     'fails': '<what it fails>', 'evidence': '<source>'}],
                            'note': '<optional>', 'recommendation': 'A', 'strength': 'lean',
-                           'leanBecause': {'cause': 'evidence', 'detail': '<the unchecked fact and how to check it>'},
+                           'leanBecause': {'cause': 'evidence', 'detail': '<the fact, and what you tried or why no check within reach settles it>'},
                            'waitsOn': []}]}
 
 

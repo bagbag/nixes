@@ -20,16 +20,18 @@ source; push back and recommend the established practice.
 
 ## Protocol
 
-Steps 3–13 are the lenses; each outputs its findings, or
-`nothing: checked <what>`.
+Steps 3–13 are the lenses; each outputs its findings with their evidence
+(source, run or item), or `nothing: checked <what>`. Verify a claim a finding
+rests on under step 2 before using it.
 
 1. **Frame.** Name the focus, current recommendation, artifact or outcome, and
    the goal one level up.
    Output: the focus and goal being judged.
 2. **Premises.** List every fact the recommendation and options rely on:
    current behavior, consumers, constraints, and what other owners already do.
-   Confirm or refute each from current source or a run and cite it; ask each
-   premise you cannot verify as a question, and rest no recommendation on it.
+   Confirm or refute each from current source, or from a run wherever one
+   settles it, and cite it; ask the user only for facts they alone hold. Rest no
+   recommendation on an unverified premise.
    Output: verified and unverified premises with sources.
 3. **Goal (`goal`).** Judge against the goal behind the request and the real
    problem behind the ask.
@@ -58,6 +60,7 @@ Steps 3–13 are the lenses; each outputs its findings, or
     an earlier recommendation, stop and list the decisive trade-offs.
     Output: what was rechecked or `no change`, or the cycle and its decisive
     trade-offs.
-15. **Result.** Output: the end state with its decisive reasons, the dropped
-    options and why, the questions on premises you could not verify, and the
-    later needs.
+15. **Result.** Output: the end state as strong or a lean under
+    Recommendation strength in `$HOME/.agents/skills/shared/decision-protocol.md`,
+    with the evidence for each criterion; the dropped options and why; the
+    questions on premises you could not verify; and the later needs.
