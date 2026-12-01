@@ -252,7 +252,7 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-SESSION_ENVIRONMENT = ('CODEX_SESSION_ID', 'CODEX_THREAD_ID', 'CLAUDE_CODE_SESSION_ID')  # a session's ids; none set: a person's terminal
+SESSION_ENVIRONMENT = ('CODEX_SESSION_ID', 'CODEX_THREAD_ID', 'CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID')  # a session's ids; none set: a person's terminal
 
 
 def derived_actor() -> str | None:

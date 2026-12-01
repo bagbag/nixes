@@ -1,11 +1,11 @@
-"""Session role registry shared by Codex and Claude Code: the one owner of its format, lock and prune. One JSON file per
+"""Session role registry shared by Codex, Claude Code and agy: the one owner of its format, lock and prune. One JSON file per
 session id under a persistent state dir, so a resumed session keeps its role. bin/session is its command line; the protocol
 engine and bin/board import the read functions (state_dir, actor, show, entries, ended). Functions take the environment as an
 argument: the engine runs calls with different environments in one process.
 
-activate and actor take the session from the environment; Codex's variables win, so a Codex session started from Claude is
-itself (a Claude session started from Codex is not: it inherits CODEX_SESSION_ID). The session-register hook keeps workers from
-registering. activate and alive record the Claude Code process (pid, pid_started) so board position can tell a gone session, and
+activate and actor take the session from the environment; Codex's variables win, then Claude Code's, then agy's, so a Codex
+session started from Claude is itself (a Claude session started from Codex is not: it inherits CODEX_SESSION_ID; likewise an
+agy session started from either). The session-register hook keeps workers from registering. activate and alive record the Claude Code process (pid, pid_started) so board position can tell a gone session, and
 the project (the resolved folder of the board: `board bd where`) so it lists only the sessions of its own. Codex records no
 process: the nearest `codex` ancestor can be an app-server daemon shared by many sessions or a per-command `codex sandbox`
 helper, so Codex holds keep the idle hint.
@@ -90,18 +90,21 @@ def state_dir(env) -> str:
 
 
 def environment_session(env) -> tuple[str, str, str] | None:
-    """(session id, tool, Codex thread) of the agent session running this command (board-core.md#actors-and-holds), or None."""
+    """(session id, tool, Codex thread) of the agent session running this command (board-core.md#actors-and-holds), or None. Codex's
+    variables win over Claude Code's, and those over agy's (ANTIGRAVITY_CONVERSATION_ID, set for the commands agy runs)."""
     if env.get('CODEX_SESSION_ID'):
         return env['CODEX_SESSION_ID'], 'codex', env.get('CODEX_THREAD_ID', '')
     if env.get('CLAUDE_CODE_SESSION_ID'):
         return env['CLAUDE_CODE_SESSION_ID'], 'claude', ''
+    if env.get('ANTIGRAVITY_CONVERSATION_ID'):
+        return env['ANTIGRAVITY_CONVERSATION_ID'], 'agy', ''
     return None
 
 
 def from_environment(env) -> tuple[str, str, str]:
     found = environment_session(env)
     if found is None:
-        raise RegistryError('no agent session: run inside Claude Code or Codex')
+        raise RegistryError('no agent session: run inside Claude Code, Codex or agy')
     if not valid_id(found[0]):
         raise RegistryError(f"invalid session id '{found[0]}'")
     return found

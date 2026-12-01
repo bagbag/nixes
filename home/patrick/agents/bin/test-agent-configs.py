@@ -748,6 +748,7 @@ def session_env(state_dir: str) -> dict[str, str]:
         "CLAUDE_CODE_SESSION_ID": "",
         "CODEX_THREAD_ID": "",
         "CODEX_SESSION_ID": "",
+        "ANTIGRAVITY_CONVERSATION_ID": "",
         "AGENT_SESSION_STATE_DIR": state_dir,
     }
 
@@ -763,6 +764,31 @@ def fake_board(base: Path, name: str = "proj", printed: Path | None = None) -> t
     fake.write_text(f'#!/bin/sh\n[ "$1" = --readonly ] && shift\n[ "$1" = where ] && {{ echo "{printed or folder}/.beads"; echo "  database: x"; exit 0; }}\nexit 1\n', encoding="utf-8")
     fake.chmod(0o755)
     return folder, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+
+
+@pytest.mark.hooks
+def test_session_registry_agy(root: Path) -> None:
+    conversation = "b6a9c1d2-0000-4000-8000-0123456789ab"
+    with tempfile.TemporaryDirectory() as state_dir:
+        env = {**os.environ, **session_env(state_dir)}
+
+        def tool_of(session: str, **variables: str) -> str:
+            subprocess.run([str(root / "bin" / "session"), "activate", "agent", "--pulls", "plan"], env={**env, **variables},
+                           text=True, capture_output=True, check=True)
+            return json.loads(subprocess.run([str(root / "bin" / "session"), "show", session], env=env, text=True,
+                                             capture_output=True, check=True).stdout)["tool"]
+
+        if tool_of(conversation, ANTIGRAVITY_CONVERSATION_ID=conversation) != "agy":
+            raise ValueError("a session with only ANTIGRAVITY_CONVERSATION_ID registers as agy")
+        # agy's variable is the weakest: a session started from Claude or Codex keeps its own, so the precedence stays as before.
+        if tool_of(SESSION, ANTIGRAVITY_CONVERSATION_ID=conversation, **as_session(SESSION)) != "claude":
+            raise ValueError("Claude's variable wins over agy's")
+        if tool_of(SESSION, ANTIGRAVITY_CONVERSATION_ID=conversation, **as_session(SESSION, "codex")) != "codex":
+            raise ValueError("Codex's variable wins over agy's")
+        scratch = subprocess.run([str(root / "bin" / "scratch"), "dir"], env={**env, "BEADS_ACTOR": "", "ANTIGRAVITY_CONVERSATION_ID": conversation, "HOME": state_dir},
+                                 text=True, capture_output=True, check=True)
+        if Path(scratch.stdout.strip()).name != conversation[-8:]:
+            raise ValueError(f"scratch dir inside agy must be named after the conversation: {scratch.stdout}")
 
 
 @pytest.mark.hooks
