@@ -159,11 +159,11 @@ def headline(ctx: Context) -> str:
     for event in [*ctx.store.written, *ctx.store.pending]:
         if event['event'] == 'recorded':
             if not recorded:
-                said.append(None)  # keeps the place of the merged "recorded q1, q2"
-            recorded.append(event['question'])
+                said.append(None)  # keeps the place of the merged "recorded q1, q2; not recorded q3"
+            recorded.append(event)
         elif text := words.log_text(event):
             said.append(text)
-    said = [f"recorded {', '.join(recorded)}" if word is None else word for word in said]
+    said = [words.recorded_line(recorded, targets=False) if word is None else word for word in said]
     r = ctx.round
     return words.headline(words.headline_label(r['id'], r['protocol'] == 'release', r['title'] if r['protocol'] == 'release' else None), said, next_words(ctx))
 

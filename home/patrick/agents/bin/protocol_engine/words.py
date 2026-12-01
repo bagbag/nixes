@@ -811,10 +811,14 @@ def log_text(event: dict) -> str | None:
     }.get(kind)
 
 
-def recorded_line(events: list[dict]) -> str:
-    """Consecutive `recorded` events as one line: `recorded q39, q40 → fx-1, fx-2`, or `→ files` when none reached the board."""
-    targets = list(dict.fromkeys(e.get('board') or 'file' for e in events))
-    return f"recorded {', '.join(e.get('question') for e in events)} → " + ('files' if targets == ['file'] else ', '.join(targets))
+def recorded_line(events: list[dict], targets: bool = True) -> str:
+    """Consecutive `recorded` events as one line: `recorded q39, q40 → fx-1, fx-2` (`→ files` when none reached the board), then
+    the failed writes as `not recorded q41`; `targets`: False drops the arrows (the headline)."""
+    done, failed = [e for e in events if e['ok']], [e for e in events if not e['ok']]
+    places = list(dict.fromkeys(e.get('board') or 'file' for e in done))
+    arrow = (' → ' + ('files' if places == ['file'] else ', '.join(places))) if targets else ''
+    return '; '.join([*([f"recorded {', '.join(e.get('question') for e in done)}{arrow}"] if done else []),
+                      *([f"not recorded {', '.join(e.get('question') for e in failed)}"] if failed else [])])
 
 
 def show_markdown(r: dict | None, next_step: str | None) -> str:

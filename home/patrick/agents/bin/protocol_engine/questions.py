@@ -196,11 +196,30 @@ def settles_status_errors(q_keys: list[tuple[str, str]], status: dict[str, str |
             "replace it (`supersedes`)" for qid, key in q_keys if status.get(key) not in (None, 'open')]
 
 
+def board_status_errors(q_keys: list[tuple[str, str]], rows: dict[str, dict]) -> list[str]:
+    """A question records onto its `board` item only while it is an open or decided decision (what Collect offers): Record's
+    `ruling record` takes no other. Each refusal names the item's own route."""
+    errors = []
+    for qid, key in q_keys:
+        row = rows.get(key) or {}
+        status = row.get('status')
+        if row.get('issue_type') != 'decision' or status in (None, 'open', 'decided', 'closed'):  # closed, unknown, non-decision: refused already
+            continue
+        if (row.get('metadata') or {}).get('choice') == 'unratified':
+            route = f"a choice awaiting the user's verdict takes `agents board ratify {key} yes|no`, not a round question"
+        elif status == 'in_force':
+            route = f"to revise it, stage a draft (`board`: null) and report {key} `supersedes` at Related"
+        else:  # deferred
+            route = f"undefer it first (`agents board undefer {key}`)"
+        errors.append(f'{qid}: {key} is {status}, so no record can be written onto it: {route}')
+    return errors
+
+
 def admit_question_set(ctx: Context, changed: list[dict]) -> None:
     """After all of a report's changes: one refusal lists every join and set error, then the outside items join. An open
     decision named in an unanswered question's `board` or `settles` joins, claimed as at Select: a live session's hold is
-    refused, a gone session's taken over; closed, unknown and non-decision items are refused. A boardless round has nothing
-    to join: coverage_errors refuses its unknown keys."""
+    refused, a gone session's taken over; closed, unknown and non-decision items are refused, and so is a `board` item Record
+    cannot write onto (board_status_errors). A boardless round has nothing to join: coverage_errors refuses its unknown keys."""
     r = ctx.round
     errors, outside, rows, gone = [], [], {}, {}
     if ctx.board and r['selected']:
@@ -208,12 +227,13 @@ def admit_question_set(ctx: Context, changed: list[dict]) -> None:
         named = [key for q in questions(ctx, 'draft', 'held', 'ready') for key in ([q['board']] if q['board'] else []) + (q.get('settles') or [])]
         outside = [key for key in dict.fromkeys(named) if key not in known]
     if outside:
-        rows = ctx.board.json('show', *outside, '--json', '--field', 'issue_type', '--field', 'status', '--field', 'title', '--field', 'assignee')
+        rows = ctx.board.json('show', *outside, '--json', '--field', 'issue_type', '--field', 'status', '--field', 'title', '--field', 'assignee', '--field', 'metadata')
         errors = [f'{key} is unknown or closed, so it cannot join the round' for key in outside if (rows.get(key) or {}).get('status') in (None, 'closed')]
         settling = [(q['id'], key) for q in questions(ctx, 'draft', 'held', 'ready') for key in q.get('settles') or [] if key in outside]
         errors += settles_status_errors([(qid, key) for qid, key in settling if (rows.get(key) or {}).get('status') != 'closed'],
                                         {key: (rows.get(key) or {}).get('status') for key in outside})
         errors += non_decision_errors(ctx, outside)
+        errors += board_status_errors([(q['id'], q['board']) for q in questions(ctx, 'draft', 'held', 'ready') if q['board'] in outside], rows)
         live, gone = split_holds(ctx, {key: (rows.get(key) or {}).get('assignee') or '' for key in outside})
         errors += [f'{key} is held by {holder}, a live session, so it cannot join the round' for key, holder in live.items()]
         r['selected'] = [*r['selected'], *outside]  # coverage counts them; a refusal saves nothing

@@ -12940,8 +12940,9 @@ def test_protocol(root: Path, part: str) -> None:
             if any(a[:1] == ["defer"] and a[1] == "fx-u5" for a in rows) or ["defer", "fx-n5"] != next((a[:2] for a in rows if a[:1] == ["defer"]), None) \
                     or item_status("fx-u5") != "decided":
                 raise ValueError(f"a deferred question must defer a new item, not the decided record it would extend: {rows}")
-            # Beta3 (review round 2): the same for a released record, which a deferral must not move either.
-            qid = replacing("Betathree point", ["fx-u12"], {"fx-u12": "extend"}, items={"fx-u12": released_record}, newIds=["fx-n12"])
+            # Beta3 (review round 2): the same for a released record it would revise (nixes-ddhx7: `supersedes`, the one route onto a
+            # released record), which a deferral must not move either.
+            qid = replacing("Betathree point", ["fx-u12"], {"fx-u12": "supersedes"}, items={"fx-u12": released_record}, newIds=["fx-n12"])
             answered()
             calls()
             proto("say", "--origin", "composer", stdin={"text": "put the betathree point off"}, cwd=repo)
@@ -13141,7 +13142,8 @@ def test_protocol(root: Path, part: str) -> None:
             calls()
             report = {"records": {qid: {"rationale": "Replaces fx-u9.", "ruleOwner": "o"}}}
             out = proto("step", stdin=report, cwd=repo).stdout
-            if "Not recorded" not in out or "board ruling record fx-n7" not in out or shown(cwd=repo)["step"] != "record" or item_status("fx-u9") != "decided":
+            if "Not recorded" not in out or "board ruling record fx-n7" not in out or shown(cwd=repo)["step"] != "record" or item_status("fx-u9") != "decided" \
+                    or f"not recorded {qid}" not in out.splitlines()[0] or re.search(rf"(?<!not )recorded {qid}\b", out.splitlines()[0]):
                 raise ValueError(f"a failed close must leave the question unrecorded:\n{out}")
             patch_config(fail=[])
             out = proto("step", stdin=report, cwd=repo).stdout
@@ -13261,6 +13263,23 @@ def test_protocol(root: Path, part: str) -> None:
                     needle="fx-bug is a bug, not a decision: stage a draft", cwd=repo)
             proto("step", stdin={**ROUND_INFO, "questions": [question("Place?", board=None, **{"for": pasted})]}, cwd=repo)
             proto("abandon", cwd=repo)
+            # nixes-ddhx7: Record's ruling record takes only an open or decided decision, so a `board` item in any other status is
+            # refused when it would join the round, with its route (a choice record goes to ratify), and never claimed.
+            configure(items={"fx-chc": {"status": "in_force", "issue_type": "decision", "title": "A choice", "metadata": {"choice": "unratified"}},
+                             "fx-rul": {"status": "in_force", "issue_type": "decision", "title": "A ruling", "metadata": {}},
+                             "fx-old": {"status": "closed", "issue_type": "decision", "title": "An old ruling"},
+                             "fx-dfr": {"status": "deferred", "issue_type": "decision", "title": "A deferred question"}})
+            for item, needle in (("fx-chc", "agents board ratify fx-chc yes|no"), ("fx-rul", "report fx-rul `supersedes` at Related"),
+                                 ("fx-old", "fx-old is unknown or closed"), ("fx-dfr", "agents board undefer fx-dfr")):
+                out = proto("start", "round", stdin={"points": ["Settled?"]}, cwd=repo).stdout
+                pasted = re.search(r"(pt\d+) \[pasted\]", out).group(1)
+                proto("step", stdin={"classes": {pasted: "user"}}, cwd=repo)
+                proto("step", stdin={"select": [pasted]}, cwd=repo)
+                calls()
+                refused("step", stdin={**ROUND_INFO, "questions": [question("Settled?", board=item, **{"for": pasted})]}, needle=needle, cwd=repo)
+                if any(engine_verb(c) == "claim" for c in calls()):
+                    raise ValueError(f"a refused board item must not be claimed: {item}")
+                proto("abandon", cwd=repo)
             # agents r11-q41: Record writes each question onto its board item, so a second live question on one item is refused
             # at Stage and by an update, naming the draft route.
             out = proto("start", "round", stdin={"points": ["Split the decision?"]}, cwd=repo).stdout
