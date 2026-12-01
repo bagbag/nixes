@@ -97,11 +97,12 @@ names an `agents board` verb as the fix. Scripts:
 `$HOME/.agents/skills/board-migrate/scripts/`, run from the project checkout.
 
 1. **Inspect.** Ask the user to pause every session that writes the board.
-   Run `agents board check --limit 0` and `agents board holders`; save one
-   `agents board bd export` as `board-baseline.jsonl` in `agents scratch dir
-   --shared board-migrate`.
+   Run `agents board check --limit 0` and `agents board holders`; record the
+   restore point (`agents board bd --raw --yes sql "select hashof('HEAD')"`)
+   and save one `agents board bd export` as `board-baseline.jsonl` in
+   `agents scratch dir --shared board-migrate`.
    Output: the user's pause, deviation classes with counts, holds, the
-   baseline path.
+   restore point, the baseline path.
 2. **Setup.** Run `agents board setup`.
    Output: the settings it changed.
 3. **Preview.** Run `python3 -u <scripts>/convert-stored-forms.py --rehearse`
@@ -261,10 +262,9 @@ the script from the project checkout, in a registered lead or solo session:
 1. **Inventory.** `convert-design-checkpoints.py inventory --mapping <file>`
    (the file goes in `agents scratch dir --shared board-migrate`).
    Output: the rows; the draft mapping path.
-2. **Approve.** Save an `agents board bd export` backup beside the mapping.
-   Show the user the rows, the `manual:` lines, each `ends:` line (a hold
+2. **Approve.** Show the user the rows, the `manual:` lines, each `ends:` line (a hold
    from before the switch, which apply ends: its holder cannot unclaim before
-   the marker) and each `hold`; the user approves the mapping, the backup and any live review exits. A scratch
+   the marker) and each `hold`; the user approves the mapping and any live review exits. A scratch
    reference or a missing provenance line alone approves no text: bring each
    to the user. The user sets `approved_by` in the mapping and removes or
    edits rows.
@@ -283,7 +283,7 @@ the script from the project checkout, in a registered lead or solo session:
    `edge:` line naming a held waiter.
    Output: each step done, or who it waits on.
 6. **Verify.** Run `convert-design-checkpoints.py verify` until it reports
-   the conversion complete. Keep the backup until the marker is written.
+   the conversion complete.
    Output: the verify result.
 
 ## Scratch
@@ -310,8 +310,11 @@ log in `agents scratch dir`.
    Tell the user sessions may resume.
    Output: rewritten item and memory counts, the paths rewritten by hand.
 
-## Tool facts (bd 1.3.1)
+## Tool facts (bd 1.3.4)
 
+- Undo a Model run on an unshared board: `agents board bd --raw --yes sql
+  "call dolt_reset('--hard','<restore point>')"`, then rerun from Setup. If
+  the Dolt store itself fails, import the baseline into a fresh board.
 - Comments are permanent. Read them as JSON with
   `agents board show <id> --json --field comments`.
 - Merge duplicates after import as [Work items](../shared/board-core.md#work-items) says for redundant items.
