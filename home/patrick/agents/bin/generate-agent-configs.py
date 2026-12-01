@@ -27,6 +27,9 @@ OPTIONAL_FIELDS = {
     "claude-model",
     "codex-model",
     "agy-model",
+    "claude-model-tier",
+    "codex-model-tier",
+    "agy-model-tier",
     "claude-hooks",
     "claude-effort",
     "codex-effort",
@@ -86,8 +89,11 @@ def load_models(path: Path) -> dict[str, dict[str, str]]:
 
 
 def resolve_model(path: Path, metadata: dict[str, str], target: str) -> str:
-    """The role's override for the CLI, else its tier's table entry."""
-    return metadata.get(f"{target}-model") or load_models(path.parent / "models.toml")[metadata["model-tier"]][target]
+    """The CLI's exact-model override, else the table entry of its tier override, else of the role's tier."""
+    if f"{target}-model" in metadata:
+        return metadata[f"{target}-model"]
+    tier = metadata.get(f"{target}-model-tier", metadata["model-tier"])
+    return load_models(path.parent / "models.toml")[tier][target]
 
 
 def parse_agent(path: Path) -> tuple[dict[str, str], str]:
@@ -134,9 +140,12 @@ def parse_agent(path: Path) -> tuple[dict[str, str], str]:
         raise ValueError(f"{path}: name must match the lowercase filename")
     if metadata["codex-sandbox"] not in CODEX_SANDBOXES:
         raise ValueError(f"{path}: unsupported codex-sandbox")
-    if metadata["model-tier"] not in TIERS:
-        raise ValueError(f"{path}: unsupported model-tier: {metadata['model-tier']}")
+    for field in ("model-tier", *(f"{target}-model-tier" for target in TARGETS)):
+        if field in metadata and metadata[field] not in TIERS:
+            raise ValueError(f"{path}: unsupported {field}: {metadata[field]}")
     for target in TARGETS:
+        if f"{target}-model" in metadata and f"{target}-model-tier" in metadata:
+            raise ValueError(f"{path}: {target}-model and {target}-model-tier are both set; set one")
         if f"{target}-model" in metadata and not metadata[f"{target}-model"]:
             raise ValueError(f"{path}: {target}-model must not be empty")
     if metadata.get("agy-model", "inherit") not in AGY_MODELS:

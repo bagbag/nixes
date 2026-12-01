@@ -729,7 +729,11 @@ def test_model_tiers(root: Path, generator) -> None:
         source = write_sample_agent(directory, SAMPLE_HEAD + "agy-model: pro\n", "Body.\n")
         if models(source) != ("c-large", "x-large", "pro"):
             raise ValueError(f"agy-model must override only agy: {models(source)}")
-        for extra in ("claude-model:\n", "codex-model:\n", "agy-model:\n", "agy-model: huge\n"):
+        source = write_sample_agent(directory, SAMPLE_HEAD + "claude-model-tier: xl\ncodex-model-tier: small\nagy-model-tier: small\n", "Body.\n")
+        if models(source) != ("c-xl", "x-small", "flash"):
+            raise ValueError(f"a tier override must resolve per CLI: {models(source)}")
+        for extra in ("claude-model:\n", "codex-model:\n", "agy-model:\n", "agy-model: huge\n", "codex-model-tier: huge\n", "agy-model-tier:\n",
+                      "claude-model-tier: xl\nclaude-model: own\n", "codex-model-tier: small\ncodex-model: own\n", "agy-model-tier: small\nagy-model: flash\n"):
             if not fails(write_sample_agent(directory, SAMPLE_HEAD + extra, "Body.\n")):
                 raise ValueError(f"invalid override accepted: {extra!r}")
         source = write_sample_agent(directory, SAMPLE_HEAD, "Body.\n")

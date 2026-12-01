@@ -110,8 +110,8 @@ Validation covers source instruction/description preservation, per-tool effort
 resolution, generated permissions, and local hooks. Live runtime enforcement requires separate checks.
 
 `definitions/models.toml` owns the model of each tier for each CLI (`claude`, `codex`, `agy`). A role's model for a CLI
-is its `claude-model`, `codex-model` or `agy-model` override when set, else its tier's entry. Generation fails on an
-unknown tier, a table missing a tier or CLI, an empty override, or an agy value outside `inherit`, `flash`, `pro`.
+is its `<cli>-model` override (an exact model) when set, else the entry of its `<cli>-model-tier` override (a tier name),
+else the entry of its `model-tier`. Setting both overrides for one CLI fails generation, as does an unknown tier, a table missing a tier or CLI, an empty override, or an agy value outside `inherit`, `flash`, `pro`.
 
 Scout and explore return discovery results in their responses. Other specialists
 can write assigned artifacts directly. Native configurations provide file-write

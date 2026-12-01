@@ -6,11 +6,11 @@ description: >-
   mirroring existing code. Returns ambiguous instances to the invoker; an
   approach still to choose is build's.
 model-tier: mid
-agy-model: flash
+agy-model-tier: small
 effort: medium
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, Skill
 codex-sandbox: workspace-write
-codex-model: gpt-6-luna
+codex-model-tier: small
 ---
 
 <!-- @include shared/roles/transform.md -->
