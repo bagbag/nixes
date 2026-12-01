@@ -1,4 +1,4 @@
-# Claude Code + Codex agent setup
+# Claude Code, Codex and agy agent setup
 
 Shared skills, agent roles, hooks and global instructions for Claude Code and Codex (the global
 instructions and agent roles for the Antigravity CLI, `agy`, too), plus the

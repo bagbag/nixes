@@ -28,7 +28,6 @@ OPTIONAL_FIELDS = {
     "claude-hooks",
     "claude-effort",
     "codex-effort",
-    "agy-model",
 }
 
 CLAUDE_HOOKS = {"readonly-bash"}
@@ -112,8 +111,6 @@ def parse_agent(path: Path) -> tuple[dict[str, str], str]:
         raise ValueError(f"{path}: codex-model must not be empty")
     if metadata["agy-tier"] not in AGY_TIERS:
         raise ValueError(f"{path}: unsupported agy-tier: {metadata['agy-tier']}")
-    if "agy-model" in metadata and not metadata["agy-model"]:
-        raise ValueError(f"{path}: agy-model must not be empty")
     if (
         "claude-hooks" in metadata
         and metadata["claude-hooks"] not in CLAUDE_HOOKS
@@ -215,7 +212,6 @@ def agy_tools(path: Path, metadata: dict[str, str]) -> list[str]:
 def render_agy_agent(source: Path) -> tuple[str, str]:
     metadata, body = parse_agent(source)
     name = metadata["name"]
-    # The sandbox policy is agy's default.
     tools = agy_tools(source, metadata)
     frontmatter = [
         "---",

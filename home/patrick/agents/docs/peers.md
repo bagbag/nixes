@@ -27,8 +27,7 @@ folder, `~/.gemini/config/agents/` (the workspace form `.agents/agents/` takes t
 - **Frontmatter.** `name` (the canonical one, not `claude-name`/`codex-name`), `description`, `tools`, `model`,
   `commandExecutionPolicy`. Body: the expanded method.
 - **`model`.** The definition's `agy-tier` (required): `inherit`, `flash` or `pro`. Roles on Codex's `gpt-6-luna` take
-  `flash`, the others `pro`. `agy-model` (optional, none set yet) names the exact model slug `agents peer` passes with
-  `--model` (`agy models` lists them); it does not reach the agent file.
+  `flash`, the others `pro`.
 - **`tools`.** `claude-tools` mapped: `Read` `read_file`, `Edit` `edit_file`, `Write` `write_file`, `Bash`
   `run_command`, `WebSearch` `search_web`, `Agent` `invoke_subagent`, `send_message` and `manage_subagents`; no
   `claude-tools` means all of them. `Grep`, `Glob`, `WebFetch` and `Skill` have no agy tool (`run_command` covers

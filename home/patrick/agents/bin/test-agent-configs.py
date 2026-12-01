@@ -675,9 +675,8 @@ def test_agy_agents(root: Path, generator) -> None:
         empty = generator.render_agy_agent(write_sample_agent(directory, SAMPLE_HEAD + "claude-tools: Skill, Grep\n", "Body.\n"))[1]
         if yaml.safe_load(empty.split("---", 2)[1])["tools"] != []:
             raise ValueError("an agy agent whose tools all drop out renders an empty list, not null")
-        generator.render_agy_agent(write_sample_agent(directory, SAMPLE_HEAD + "agy-model: some-model\n", "Body.\n"))
         for head, what in ((SAMPLE_HEAD + "claude-tools: Read, Telepathy\n", "unknown tool"), (SAMPLE_HEAD.replace("pro", "huge"), "unknown tier"),
-                           (SAMPLE_HEAD.replace("agy-tier: pro\n", ""), "missing tier"), (SAMPLE_HEAD + "agy-model:\n", "empty agy-model")):
+                           (SAMPLE_HEAD.replace("agy-tier: pro\n", ""), "missing tier")):
             try:
                 generator.render_agy_agent(write_sample_agent(directory, head, "Body.\n"))
             except ValueError:
@@ -9744,7 +9743,7 @@ else:
     print("[]")
 """, encoding="utf-8")
         (fake_bin / "bd").chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if k not in NO_SESSION and k != "BEADS_ACTOR"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE_CODE_SESSION", "ANTIGRAVITY_")) and k != "BEADS_ACTOR"}
         env.update(PATH=f"{fake_bin}:{env['PATH']}", CLAUDE_CODE_SESSION_ID="c-9999aaaa")
 
         def run_fake(*args, stdin="", described=True):
@@ -9981,7 +9980,7 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
         (fake_bin / "bd").write_text(f'#!/bin/sh\necho "$BEADS_ACTOR $*" >> {calls}\n'
                                      'if [ -n "$FAKE_BD_READONLY" ]; then echo "Error: operation \'x\' is not allowed in read-only mode" >&2; exit 1; fi\nexit 7\n', encoding="utf-8")
         (fake_bin / "bd").chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if k not in NO_SESSION and k != "BEADS_ACTOR"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE_CODE_SESSION", "ANTIGRAVITY_")) and k != "BEADS_ACTOR"}
         env.update(PATH=f"{fake_bin}:{env['PATH']}", CLAUDE_CODE_SESSION_ID="c-9999aaaa")
 
         def run_board(*args, **extra):

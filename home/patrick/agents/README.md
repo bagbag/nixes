@@ -14,8 +14,7 @@ tool-specific settings belong in frontmatter adapter fields.
 - **agy.** `--target agy` writes `~/.gemini/config/agents/<name>.md`:
   `agy-tier` (`inherit`, `flash`, `pro`; required) as `model`, `claude-tools`
   mapped to agy tool names (an entry with no mapping fails generation: agy
-  rejects an unknown tool name), `commandExecutionPolicy: sandbox`. `agy-model`
-  (optional) names the exact model `agents peer` passes.
+  rejects an unknown tool name), `commandExecutionPolicy: sandbox`.
 - **Global instructions.** `AGENTS.md` also installs as `~/.gemini/AGENTS.md`;
   agy truncates a rule file above 24,000 bytes and a test holds it under.
 
@@ -198,8 +197,7 @@ integration needs specialist judgment; leads can write pattern-determined plans
 and continuation deltas directly.
 
 The [review protocol](skills/role/protocols/review.md) owns review gates and
-acceptance evidence; the [review method](skills/shared/roles/review.md) (the `review` role file, shared by `review` and
-`deep-review`) holds the numbered shared method, which invokes `step-back` across the whole artifact. The
+acceptance evidence; the [review method](skills/shared/roles/review.md) holds the numbered shared method, which invokes `step-back` across the whole artifact. The
 [decision protocol](skills/shared/decision-protocol.md) owns default decision authority, end-state criteria and concern
 classes; role files read it at runtime. Shared files:
 [reviewers](skills/shared/reviewers.md) (selection, briefing, independence,
