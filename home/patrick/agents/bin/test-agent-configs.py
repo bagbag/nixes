@@ -737,11 +737,15 @@ def test_model_tiers(root: Path, generator) -> None:
             if not fails(write_sample_agent(directory, SAMPLE_HEAD + extra, "Body.\n")):
                 raise ValueError(f"invalid override accepted: {extra!r}")
         source = write_sample_agent(directory, SAMPLE_HEAD, "Body.\n")
-        for broken in (good.replace("[xl]", "[xxl]"), good.replace('agy = "pro"', 'agy = "huge"'), good.replace('codex = "x-mid"\n', ""),
+        for broken in (good.replace("[xl]", "[xxl]"), good + '\n[xxl]\nclaude = "a"\ncodex = "b"\nagy = "pro"\n', good.replace('agy = "pro"', 'agy = "huge"'), good.replace('codex = "x-mid"\n', ""),
                        good.replace('claude = "c-small"', 'claude = ""')):
             table.write_text(broken, encoding="utf-8")
             if not fails(source):
                 raise ValueError(f"invalid model table accepted: {broken!r}")
+        overridden = write_sample_agent(directory, SAMPLE_HEAD + "claude-model: a\ncodex-model: b\nagy-model: pro\n", "Body.\n")
+        table.write_text(good.replace("[xl]", "[xxl]"), encoding="utf-8")
+        if not fails(overridden):
+            raise ValueError("exact-model overrides must not skip the model table check")
     # The real table and definitions: every role's models as the item rules.
     expected = {"scout": ("haiku", "gpt-6-luna", "flash"), "explore": ("haiku", "gpt-6-luna", "flash"),
                 "review": ("sonnet", "gpt-6.1-terra", "inherit"),

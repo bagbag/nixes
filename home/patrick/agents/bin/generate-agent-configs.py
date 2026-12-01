@@ -150,7 +150,7 @@ def parse_agent(path: Path) -> tuple[dict[str, str], str]:
             raise ValueError(f"{path}: {target}-model must not be empty")
     if metadata.get("agy-model", "inherit") not in AGY_MODELS:
         raise ValueError(f"{path}: unsupported agy-model: {metadata['agy-model']}")
-    resolve_model(path, metadata, "agy")
+    load_models(path.parent / "models.toml")  # an exact-model override never skips the table check
     if (
         "claude-hooks" in metadata
         and metadata["claude-hooks"] not in CLAUDE_HOOKS

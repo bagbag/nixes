@@ -1,4 +1,4 @@
-# Model per tier and CLI. A definition names a tier (`model-tier`); `claude-model`, `codex-model` and `agy-model` override one CLI.
+# Model per tier and CLI. A definition names a tier (`model-tier`); `<cli>-model-tier` (a tier) or `<cli>-model` (an exact model) overrides one CLI.
 # agy takes only inherit (the session's model), flash or pro: it skips an agent with any other value.
 [small]
 claude = "haiku"
