@@ -33,6 +33,7 @@ let
       ./claude/settings.json
       ./codex/config.toml
       ./codex/hooks.json
+      ./agy/hooks.json
     ];
   };
   # What the tests run on: the build's checks and the flake's agent-tests dev shell (nix develop .#agent-tests).
@@ -71,6 +72,13 @@ let
     "git-stash-guard.sh"
     "bd-guard.sh"
     "session-register.sh"
+    "session-activity.sh"
+  ];
+  # agy-hook.sh adapts agy's hook payloads and decisions to the guards it runs beside it.
+  agyHooks = [
+    "agy-hook.sh"
+    "git-stash-guard.sh"
+    "bd-guard.sh"
     "session-activity.sh"
   ];
   # Installed under ~/.agents/bin; the rest of agents/bin is build and test tooling. protocol_engine and
@@ -120,14 +128,16 @@ let
           --output "$out/skills"
 
         # What agents.nix links into the home, built from the tree the suite just passed.
-        mkdir -p "$out/bin" "$out/commands" "$out/hooks/claude" "$out/hooks/codex" "$out/mods"
+        mkdir -p "$out/bin" "$out/commands" "$out/hooks/claude" "$out/hooks/codex" "$out/hooks/agy" "$out/mods"
         cp ${buildSrc}/commands/agents "$out/commands/"
         for f in ${toString tools}; do cp -r ${buildSrc}/bin/"$f" "$out/bin/"; done
         for f in ${toString claudeHooks}; do cp ${buildSrc}/hooks/"$f" "$out/hooks/claude/"; done
         for f in ${toString claudeOwnHooks}; do cp ${claudeSrc}/hooks/"$f" "$out/hooks/claude/"; done
         for f in ${toString codexHooks}; do cp ${buildSrc}/hooks/"$f" "$out/hooks/codex/"; done
+        for f in ${toString agyHooks}; do cp ${buildSrc}/hooks/"$f" "$out/hooks/agy/"; done
         cp ${buildSrc}/AGENTS.md "$out/AGENTS.md"
         cp ${./codex/hooks.json} "$out/codex-hooks.json"
+        cp ${./agy/hooks.json} "$out/agy-hooks.json"
         cp -r ${buildSrc}/claude/mods/console "$out/mods/console"
         # Not part of an installed mod: tests, and the API types Claude lays into the working tree.
         chmod -R u+w "$out/mods" "$out/bin"
@@ -155,7 +165,7 @@ let
   setup = runCommand "agent-setup-${version}" { nativeBuildInputs = [ jq ]; } ''
     name=claude-codex-setup-${version}
     files=$name/files
-    mkdir -p "$files/.claude/hooks" "$files/.claude/mods" "$files/.codex/hooks" "$files/.gemini/config" "$files/.agents/bin" "$files/.agents/commands" "$name/settings"
+    mkdir -p "$files/.claude/hooks" "$files/.claude/mods" "$files/.codex/hooks" "$files/.gemini/config" "$files/.gemini/hooks" "$files/.agents/bin" "$files/.agents/commands" "$name/settings"
 
     cp ${src}/setup/install.py ${src}/setup/README.md "$name/"
     echo ${version} > "$name/VERSION"
@@ -170,6 +180,8 @@ let
     cp -r ${artifacts}/claude "$files/.claude/agents"
     cp -r ${artifacts}/codex "$files/.codex/agents"
     cp -r ${artifacts}/agy "$files/.gemini/config/agents"
+    cp ${artifacts}/agy-hooks.json "$files/.gemini/config/hooks.json"
+    cp ${artifacts}/hooks/agy/* "$files/.gemini/hooks/"
     cp ${artifacts}/hooks/claude/* "$files/.claude/hooks/"
     cp ${artifacts}/hooks/codex/* "$files/.codex/hooks/"
     cp -r ${artifacts}/bin/* "$files/.agents/bin/"
@@ -199,6 +211,7 @@ in
     claudeHooks
     claudeOwnHooks
     codexHooks
+    agyHooks
     tools
     ;
 }

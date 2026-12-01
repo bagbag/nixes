@@ -31,6 +31,7 @@ in
       home.file =
         storeLinks ".claude/hooks" "hooks/claude" (agentPackage.claudeHooks ++ agentPackage.claudeOwnHooks)
         // storeLinks ".codex/hooks" "hooks/codex" agentPackage.codexHooks
+        // storeLinks ".gemini/hooks" "hooks/agy" agentPackage.agyHooks
         // lib.listToAttrs (
           map (
             name: lib.nameValuePair ".agents/bin/${name}" { source = "${agentPackage.pinnedBin}/bin/${name}"; }
@@ -66,6 +67,8 @@ in
   # skills come from ~/.agents/skills below. Not the directories above them: they hold agy's own settings and state.
   home.file.".gemini/AGENTS.md".source = "${agentArtifacts}/AGENTS.md";
   home.file.".gemini/config/agents".source = "${agentArtifacts}/agy";
+  # agy's hooks.json is ours whole, like Codex's; the hook scripts it calls link into ~/.gemini/hooks (not config/: agy's own files).
+  home.file.".gemini/config/hooks.json".source = "${agentArtifacts}/agy-hooks.json";
 
   # settings.json is written by Claude Code itself (atomic write: temp file
   # + rename, one readlink deep). home.file's mkOutOfStoreSymlink goes

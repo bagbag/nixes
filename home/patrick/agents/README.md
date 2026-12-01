@@ -62,7 +62,7 @@ on its own:
 
 `../agents-package.nix` builds the store artifacts (the Claude Code, Codex and agy
 representations, the rendered skill tree, the hooks, Codex's hook
-registrations and the global instructions, `AGENTS.md`) and `pinnedBin` (the
+registrations, agy's hook registration and the global instructions, `AGENTS.md`) and `pinnedBin` (the
 `bin/` tools and the dispatcher); Home Manager links them at activation
 (`../agents.nix`), and generated files do not live in Git. Edits to any of them take effect only at
 `darwin-rebuild switch`. Only `../claude/settings.json` (Claude's hook
@@ -236,7 +236,7 @@ for someone without this nix config: new files must be tracked first, and a
 `-dirty` version names a build with uncommitted changes. `../agents-package.nix` owns what ships and builds this
 machine's links from the same lists, so a shipped hook or tool is added in one
 place; hook registrations come from `../claude/settings.json` and
-`../codex/hooks.json`, so only this setup's hooks belong in them.
+`../codex/hooks.json` (agy's: `../agy/hooks.json`, through `hooks/agy-hook.sh`; see `docs/peers.md`), so only this setup's hooks belong in them.
 
 `setup/install.py` (its use: `setup/README.md`) is stdlib-only Python that stays parseable
 by macOS's 3.9, so its version message (or its re-run under a newer `python3.N`) reaches the user;

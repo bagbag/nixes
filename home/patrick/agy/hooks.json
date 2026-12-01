@@ -1,0 +1,23 @@
+{
+  "agents": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bash \"$HOME/.gemini/hooks/agy-hook.sh\"",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.gemini/hooks/agy-hook.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

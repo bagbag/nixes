@@ -2322,6 +2322,51 @@ def test_guard_hooks(root: Path) -> None:
             raise ValueError(f"readonly-guard: output into scratch passes, elsewhere it is denied: {command}: {decision}")
 
 
+@pytest.mark.hooks
+def test_agy_hook(root: Path) -> None:
+    """agy's adapter: guards on run_command answer agy's decision shape, other tools and SessionStart get theirs, the
+    activity mark follows the conversation id, and the shipped hooks.json calls a script that exists."""
+    hook = root / "hooks" / "agy-hook.sh"
+
+    def tool_call(name: str, **args: object) -> dict[str, object]:
+        return {"hookEventName": "PreToolUse", "conversationId": SESSION, "cwd": "/tmp", "toolCall": {"id": "t", "name": name, "args": args}}
+
+    with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as bin_dir:
+        env = {**session_env(state_dir), "ANTIGRAVITY_CONVERSATION_ID": SESSION}
+        for command, expected in (("git stash push", {"decision": "deny"}), ("AGENT_ALLOW_STASH=1 git stash push", {"decision": "ask"}),
+                                  ("bd list", {"decision": "deny"}), ("ls", {"decision": "allow"})):
+            answer = run_hook(hook, tool_call("run_command", CommandLine=command), env)
+            if answer is None or answer.get("decision") != expected["decision"] or (expected["decision"] != "allow" and not answer.get("reason")):
+                raise ValueError(f"agy-hook answered {answer} for {command!r}")
+        if run_hook(hook, tool_call("read_file", Path="git stash push"), env) != {"decision": "allow"}:
+            raise ValueError("agy-hook guarded a tool that is not run_command")
+
+        subprocess.run([str(root / "bin" / "session"), "activate", "solo"], check=True, env={**os.environ, **env}, capture_output=True)
+        activity = Path(state_dir, f"{SESSION}.active")
+        if activity.exists():
+            raise ValueError("the fixture started with an activity mark")
+        run_hook(hook, tool_call("read_file", Path="x"), env)
+        if not activity.exists():
+            raise ValueError("agy-hook did not touch the conversation's activity mark")
+
+        fake = Path(bin_dir, "bd")
+        fake.write_text("#!/bin/sh\n[ \"$1\" = prime ] && printf '%s' '{\"hookSpecificOutput\":{\"additionalContext\":\"remembered\"}}'\n", encoding="utf-8")
+        fake.chmod(0o755)
+        start = {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/tmp"}
+        steps = run_hook(hook, start, {**env, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+        if steps != {"injectSteps": [{"systemMessage": {"systemMessage": "remembered"}}]}:
+            raise ValueError(f"agy-hook SessionStart injected {steps}")
+
+    config = root.parent / "agy" / "hooks.json"
+    if config.is_file():
+        for groups in json.loads(config.read_text(encoding="utf-8")).values():
+            for event, handlers in groups.items():
+                for handler in (h for g in handlers for h in g.get("hooks", [g])):
+                    for name in re.findall(r'\$HOME/\.gemini/hooks/([\w.-]+)', handler["command"]):
+                        if not (root / "hooks" / name).is_file():
+                            raise ValueError(f"agy hooks.json {event} runs hooks/{name}, which does not exist")
+
+
 @pytest.mark.board
 def test_shared_board(root: Path) -> None:
     """Shared-board rules with bd faked; bin/test-shared-board.py runs the same behaviour through real clones, which the
@@ -7239,7 +7284,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         subprocess.run(["git", "rebase", "-q", "main"], cwd=wt, capture_output=True)
                         Path(wt, "cfl.txt").write_text(ten.replace("5\n", "5\nOTHER\nNEW\n"), encoding="utf-8")
                         git("add", "cfl.txt", cwd=wt)
-                        subprocess.run(["git", "-c", "core.editor=true", "rebase", "--continue"], cwd=wt, capture_output=True, check=True)
+                        subprocess.run(["git", "rebase", "--continue"], cwd=wt, capture_output=True, check=True, env={**os.environ, "GIT_EDITOR": "true"})
                         issues[0]["metadata"].update(base_sha=at_main())
                         fake = Fake(issues)
                         _, output, _ = invoke(["cr", "refresh", "cfl"], fake, "lead0001")
@@ -7455,7 +7500,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             raise ValueError(f"F5: a conflict must stop the rebase and remember its target: {code} {errors} {marker}")
                         Path(k_wt, "f5.txt").write_text("resolved\n", encoding="utf-8")
                         git("add", "f5.txt", cwd=k_wt)
-                        subprocess.run(["git", "-c", "core.editor=true", "rebase", "--continue"], cwd=k_wt, check=True, capture_output=True)
+                        subprocess.run(["git", "rebase", "--continue"], cwd=k_wt, check=True, capture_output=True, env={**os.environ, "GIT_EDITOR": "true"})
                         Path(b_wt, "f5-later.txt").write_text("later\n", encoding="utf-8")  # the base is rewritten again before the rerun
                         git("add", "f5-later.txt", cwd=b_wt)
                         git("commit", "-q", "--amend", "-m", "f5b: rewritten", cwd=b_wt)

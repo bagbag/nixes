@@ -53,14 +53,27 @@ folder, `~/.gemini/config/agents/` (the workspace form `.agents/agents/` takes t
   the peers CR.
 - **Sessions.** `session_registry.py` registers `ANTIGRAVITY_CONVERSATION_ID` as tool `agy`, after Codex's and Claude
   Code's variables (an agy started from either inherits theirs, as a Claude started from Codex does). `agents scratch dir`
-  inside agy names its folder after the conversation id's last 8 characters. agy has no hooks adapter yet (nixes-fh2vf):
-  no process identity or activity marker is recorded.
+  inside agy names its folder after the conversation id's last 8 characters.
+- **Hooks adapter.** `hooks/agy-hook.sh` is agy's one hook entry (`agy/hooks.json`, installed whole as
+  `~/.gemini/config/hooks.json`; the scripts it calls sit beside it in `~/.gemini/hooks/`). It turns agy's camelCase payload
+  into Claude's and the verdict back into agy's `decision`/`reason`. `PreToolUse` on every tool: `session-activity.sh` touches
+  the conversation's activity mark; on `run_command` it also runs `git-stash-guard.sh` and `bd-guard.sh` (so rules added to
+  `bd-guard.sh` reach agy), the first deny or ask wins, anything else answers `allow` (agy requires a decision). `SessionStart`:
+  the beads memories the other two load, as an injected system message. No counterpart: `compact-reorient.sh` (agy has no
+  compaction event, `SessionStart` does not fire on resume, and `PreInvocation` invocation 0 repeats every turn),
+  `session-register.sh` (agy payloads carry no worker id) and `session alive` (the registry records a process only for
+  Claude Code). agy's `ask` decision prompts the user, so the stash marker works as in Claude.
+- **Board tests inside agy.** agy sets `GIT_EDITOR=false`, which overrides `core.editor`; the two tests that continue a rebase
+  set `GIT_EDITOR=true` in the command's environment.
 
 ## Validation
 
 Verified 1.12.2026 against generated output: the setup bundle holds the `.gemini` files; `install.py --dry-run` against a
 temp HOME lists them; `agy --agent scout -p ...` in a workspace holding the generated `.agents/agents` quotes its
 method and runs with the mapped tools; `agents scratch dir` with the agy variable names the conversation folder.
+Hooks (agy 1.5.21, a workspace `.agents/hooks.json` pointing at the adapter): `git stash push` and bare `bd list` came back
+denied with the guards' reasons, `echo hi` ran, and a session-activate call inside agy registered tool `agy` with the
+conversation's last 8 characters as actor. Hook handlers get `ANTIGRAVITY_CONVERSATION_ID` in their environment.
 
 Open until the next switch installs the setup:
 

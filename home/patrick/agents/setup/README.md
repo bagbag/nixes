@@ -27,7 +27,8 @@ The installer:
 1. Backs up everything it replaces or removes to `~/.agent-config-backup/<timestamp>/`.
 2. Copies the skills, agents, hooks, dispatcher, private tools and console mod. Your own files next to
    them stay untouched. agy reads the skills from `~/.agents/skills` and the agents from
-   `~/.gemini/config/agents/`.
+   `~/.gemini/config/agents/`; its hooks go to `~/.gemini/hooks/`, and `~/.gemini/config/hooks.json` is replaced whole
+   (the old file is in the backup; a hook of yours there goes back in by hand).
 3. **Replaces your global instructions** (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`). Your old
    ones are in the backup; merge what you want to keep back by hand. An upgrade replaces them again.
 4. Removes files the previous install shipped and this one doesn't, using
