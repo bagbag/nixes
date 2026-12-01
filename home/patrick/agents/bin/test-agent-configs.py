@@ -5805,12 +5805,12 @@ def test_board(root: Path, board_env, part: str) -> None:
                 command = ["return", "fx-ovo.c1", "revise the design", "--ruling", ruling_id]
                 reserve = ["update", "fx-ovo.c1", "--assignee", "plan0001", "--if-assignee", "", "--if-status", "in_review", "--json"]
 
-                def planner_return_fixture(status="in_review", holder="", ruling_holder="plan0001", released=True, affected=True):
+                def planner_return_fixture(status="in_review", holder="", ruling_holder="plan0001", released=True, affected=True, author="zzzz9999"):
                     child = {**agent_design, "id": "fx-ovo.c1.d", "status": "open",
                              "dependencies": [{"issue_id": "fx-ovo.c1.d", "depends_on_id": "fx-ovo.c1", "type": "parent-child"}]}
                     if affected:
                         child["dependencies"].append({"issue_id": child["id"], "depends_on_id": ruling_id, "type": "blocks"})
-                    rows = variant(**{"CR ready": {"status": status, "assignee": holder, "metadata": {"author": "zzzz9999"}},
+                    rows = variant(**{"CR ready": {"status": status, "assignee": holder, "metadata": {"author": author}},
                                       "Released ruling": {"status": "in_force" if released else "decided", "assignee": ruling_holder}})
                     return [*rows, child]
 
@@ -5823,6 +5823,11 @@ def test_board(root: Path, board_env, part: str) -> None:
                         or writes[-1] != ["comments", "add", "fx-ovo.c1", "board return: findings as items: fx-new"] \
                         or not any(w[0] == "create" and f"{ruling_id}: revise the design" in " ".join(w) for w in fake.writes()):
                     raise ValueError(f"planner return must reserve, reopen the CR, and record its ruling: {errors} {writes}")
+                # A return is no review verdict: the planner whose session handed the CR over returns it too.
+                fake = Fake(planner_return_fixture(author="plan0001"))
+                code, _, errors = invoke(command, fake, "plan0001")
+                if code or not any(w[:4] == ["update", "fx-ovo.c1", "--status", "open"] for w in fake.writes()):
+                    raise ValueError(f"the author's planner session must return its own CR for a ruling: {code} {errors}")
                 for actor, changes in (("plan0001", {"status": "passed"}), ("plan0001", {"holder": "bbbb2222"}),
                                        ("plan0001", {"ruling_holder": ""}), ("plan0001", {"released": False}),
                                        ("plan0001", {"affected": False}), ("aaaa1111", {"ruling_holder": "aaaa1111"})):

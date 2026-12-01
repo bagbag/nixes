@@ -6639,11 +6639,15 @@ def request_review(board: Board, args) -> int:
     return 0
 
 
+PLANNER_RETURN = frozenset({'non-author'})
+
+
 def reserve_planner_return(board: Board, cr: dict, ruling_id: str, actor: str) -> None:
     """Reserve an unclaimed review before returning it for a ruling."""
     if cr['status'] != 'in_review':  # the return --ruling row's From, read before the claim that reserves it (the row's Held is then the caller)
         raise refuse('status.return', f"{cr['id']}: --ruling requires an unclaimed change request in review")
-    move(cr, 'claim', board=board, actor=actor, write=False)  # unheld, by an agent session that is no author (status.row)
+    # A return is no review verdict: the review claim's author check does not apply to this reservation.
+    move(cr, 'claim', board=board, actor=actor, agreed=PLANNER_RETURN, write=False)  # unheld, by an agent session (status.row)
     if why := table_refusal(board, cr, 'return --ruling'):  # status.who-planner: the row's Who, before any write
         raise why
     ruling = board.by_id.get(ruling_id) or {}
@@ -6653,7 +6657,7 @@ def reserve_planner_return(board: Board, cr: dict, ruling_id: str, actor: str) -
         raise refusal
     if not any(ruling_id in board.blockers.get(item['id'], ()) for item in board.cr_items(cr['id'])):
         raise refuse('status.return', f'{ruling_id}: it does not hold any open item of {cr["id"]}; make the affected items wait on it first (agents board wait <item> --on {ruling_id})')
-    move(cr, 'claim', board=board, actor=actor)
+    move(cr, 'claim', board=board, actor=actor, agreed=PLANNER_RETURN)
 
 
 def finding_title(text: str) -> str:
