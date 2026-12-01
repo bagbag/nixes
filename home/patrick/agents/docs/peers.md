@@ -30,8 +30,7 @@ folder, `~/.gemini/config/agents/` (the workspace form `.agents/agents/` takes t
   `model-tier` in `definitions/models.toml`. Only `inherit`, `flash` and `pro` are valid; agy skips an agent with any
   other value. Measured on agy 1.5.21: `flash` is `gemini-4-hydrogen-tiered-high`, `pro` is
   `gemini-4-hydrogen-tiered-xhigh`, `inherit` is the session's model (Neon by default). The agent's `model` applies
-  only when it runs as a subagent; a top-level `agy --agent` run takes the session's model. Small roles and transform
-  (`agy-model-tier: small`) take `flash`; the others `inherit`.
+  only when it runs as a subagent; a top-level `agy --agent` run takes the session's model.
 - **`tools`.** `claude-tools` mapped: `Read` `read_file`, `Edit` `edit_file`, `Write` `write_file`, `Bash`
   `run_command`, `WebSearch` `search_web`, `Agent` `invoke_subagent`, `send_message` and `manage_subagents`; no
   `claude-tools` means all of them. `Grep`, `Glob`, `WebFetch` and `Skill` have no agy tool (`run_command` covers

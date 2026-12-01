@@ -747,9 +747,9 @@ def test_model_tiers(root: Path, generator) -> None:
         if not fails(overridden):
             raise ValueError("exact-model overrides must not skip the model table check")
     # The real table and definitions: every role's models as the item rules.
-    expected = {"scout": ("haiku", "gpt-6-luna", "flash"), "explore": ("haiku", "gpt-6-luna", "flash"),
-                "review": ("sonnet", "gpt-6.1-terra", "inherit"), "transform": ("sonnet", "gpt-6-luna", "flash"),
-                **{name: ("sonnet", "gpt-6-luna", "inherit") for name in ("build", "verify")},
+    expected = {**{name: ("haiku", "gpt-6-luna", "flash") for name in ("explore", "scout", "transform")},
+                **{name: ("sonnet", "gpt-6.1-terra", "inherit") for name in ("review", "verify")},
+                "build": ("sonnet", "gpt-6-luna", "inherit"),
                 **{name: ("opus", "gpt-6.2-sol", "inherit")
                    for name in ("architect", "craft", "deep-review", "option-explorer", "plan", "second-opinion")}}
     if set(expected) != {path.stem for path in (root / "definitions").glob("*.md")}:

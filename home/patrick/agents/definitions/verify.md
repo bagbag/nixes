@@ -7,9 +7,7 @@ description: >-
   verification commands with their declared side effects, and write the
   verdict to an assigned path.
 model-tier: mid
-codex-model-tier: small
 effort: medium
-codex-effort: high
 claude-tools: Agent, Read, Edit, Write, Grep, Glob, Bash, WebSearch, WebFetch, Skill
 codex-sandbox: workspace-write
 ---
