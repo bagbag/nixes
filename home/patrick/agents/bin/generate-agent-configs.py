@@ -120,7 +120,8 @@ def parse_agent(path: Path) -> tuple[dict[str, str], str]:
     ):
         raise ValueError(f"{path}: unsupported claude-hooks")
 
-    return metadata, parts[2].strip() + "\n"
+    body = parts[2].strip()
+    return metadata, body + "\n" if body else ""
 
 
 def resolve_effort(path: Path, metadata: dict[str, str], target: str) -> str:
@@ -161,6 +162,11 @@ def render_codex_agent(source: Path) -> tuple[str, str]:
     return filename, rendered
 
 
+def markdown_document(frontmatter: list[str], body: str) -> str:
+    """Frontmatter lines (opening marker included) and the body; an empty body leaves no blank lines after the closing marker."""
+    return "\n".join([*frontmatter, "---", *(["", body] if body else [""])])
+
+
 def render_claude_agent(source: Path) -> tuple[str, str]:
     metadata, instructions = parse_agent(source)
     name = metadata.get("claude-name", metadata["name"])
@@ -190,8 +196,7 @@ def render_claude_agent(source: Path) -> tuple[str, str]:
                 "          timeout: 10",
             ]
         )
-    frontmatter.extend(["---", "", instructions])
-    return f"{name}.md", "\n".join(frontmatter)
+    return f"{name}.md", markdown_document(frontmatter, instructions)
 
 
 def agy_tools(path: Path, metadata: dict[str, str]) -> list[str]:
@@ -223,11 +228,8 @@ def render_agy_agent(source: Path) -> tuple[str, str]:
         *(["tools:", *(f"  - {tool}" for tool in tools)] if tools else ["tools: []"]),
         f"model: {metadata['agy-tier']}",
         "commandExecutionPolicy: sandbox",
-        "---",
-        "",
-        body,
     ]
-    return f"{name}.md", "\n".join(frontmatter)
+    return f"{name}.md", markdown_document(frontmatter, body)
 
 
 RENDERERS = {"claude": render_claude_agent, "codex": render_codex_agent, "agy": render_agy_agent}

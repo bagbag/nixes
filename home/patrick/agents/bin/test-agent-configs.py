@@ -706,6 +706,11 @@ def test_agent_role_file(generator) -> None:
         _, codex_text = generator.render_codex_agent(source)
         if tomllib.loads(codex_text)["developer_instructions"] != "Role method.\n":
             raise ValueError("a Codex agent holds its expanded method")
+        empty = write_sample_agent(directory, SAMPLE_HEAD, "")
+        for render in (generator.render_claude_agent, generator.render_agy_agent):
+            if not render(empty)[1].endswith("\n---\n"):
+                raise ValueError(f"{render.__name__}: an empty body leaves blank lines after the frontmatter")
+        write_sample_agent(directory, SAMPLE_HEAD, "<!-- @include shared/roles/sample.md -->\n")
         (Path(directory) / "skills" / "shared" / "roles" / "sample.md").unlink()
         try:
             generator.render_codex_agent(source)
@@ -9739,7 +9744,7 @@ else:
     print("[]")
 """, encoding="utf-8")
         (fake_bin / "bd").chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE_CODE_SESSION")) and k != "BEADS_ACTOR"}
+        env = {k: v for k, v in os.environ.items() if k not in NO_SESSION and k != "BEADS_ACTOR"}
         env.update(PATH=f"{fake_bin}:{env['PATH']}", CLAUDE_CODE_SESSION_ID="c-9999aaaa")
 
         def run_fake(*args, stdin="", described=True):
@@ -9976,7 +9981,7 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
         (fake_bin / "bd").write_text(f'#!/bin/sh\necho "$BEADS_ACTOR $*" >> {calls}\n'
                                      'if [ -n "$FAKE_BD_READONLY" ]; then echo "Error: operation \'x\' is not allowed in read-only mode" >&2; exit 1; fi\nexit 7\n', encoding="utf-8")
         (fake_bin / "bd").chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE_CODE_SESSION")) and k != "BEADS_ACTOR"}
+        env = {k: v for k, v in os.environ.items() if k not in NO_SESSION and k != "BEADS_ACTOR"}
         env.update(PATH=f"{fake_bin}:{env['PATH']}", CLAUDE_CODE_SESSION_ID="c-9999aaaa")
 
         def run_board(*args, **extra):
@@ -11135,7 +11140,7 @@ def test_session_prune(root: Path) -> None:
                                            env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"}).stdout.split())
     with tempfile.TemporaryDirectory() as state:
         env = {**os.environ, "AGENT_SESSION_STATE_DIR": state}
-        for name in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+        for name in NO_SESSION:
             env.pop(name, None)
 
         def register(session: str, registered: str, pid: object, started: str | None) -> None:

@@ -117,7 +117,7 @@ class Env:
 
     def environ(self, session: bool = True, **extra) -> dict:
         env = {k: v for k, v in os.environ.items()
-               if k not in SESSION_ENVIRONMENT and not k.startswith(('CODEX_', 'CLAUDE', 'BEADS_', 'XDG_', 'AGENT_', 'SCRATCH_', 'GIT_'))}
+               if k not in SESSION_ENVIRONMENT and not k.startswith(('BEADS_', 'XDG_', 'AGENT_', 'SCRATCH_', 'GIT_'))}
         env.update(HOME=self.home, XDG_STATE_HOME=self.state, AGENT_SESSION_STATE_DIR=self.sessions,
                    AGENT_BOARD_COMMAND=self.board, FAKE_BOARD_ITEMS=self.items,
                    GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
