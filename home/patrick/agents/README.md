@@ -12,7 +12,7 @@ tool-specific settings belong in frontmatter adapter fields.
   `roles/review.md`. A top-level session or a peer follows it by path,
   `$HOME/.agents/skills/shared/roles/<role>.md`.
 - **agy.** `--target agy` writes `~/.gemini/config/agents/<name>.md`:
-  `agy-tier` (`inherit`, `flash`, `pro`; required) as `model`, `claude-tools`
+  the resolved model (`inherit`, `flash` or `pro`) as `model`, `claude-tools`
   mapped to agy tool names (an entry with no mapping fails generation: agy
   rejects an unknown tool name), `commandExecutionPolicy: sandbox`.
 - **Global instructions.** `AGENTS.md` also installs as `~/.gemini/AGENTS.md`;
@@ -98,9 +98,9 @@ One test: add `-k test_hook_registrations` (or a node id such as
 `pytest.ini`); `-s` shows the sizes `test_read_sizes` prints.
 
 The generator translates portable fields to the Claude Code, Codex and agy
-formats. Each definition declares its Codex model and sandbox and its agy tier; Claude-specific models, tools, and hooks
-remain optional adapter fields. New roles therefore cannot accidentally
-inherit write access or an unintended Codex model.
+formats. Each definition declares its model tier (`model-tier`: `small`, `mid`, `large` or `xl`) and its Codex sandbox;
+Claude-specific tools and hooks remain optional adapter fields. New roles therefore cannot accidentally
+inherit write access or an unintended model.
 
 `effort` is the shared reasoning level; optional `claude-effort` and
 `codex-effort` override it for one tool. The resolved value is validated per
@@ -109,8 +109,9 @@ tool, since only Codex accepts `ultra`.
 Validation covers source instruction/description preservation, per-tool effort
 resolution, generated permissions, and local hooks. Live runtime enforcement requires separate checks.
 
-Each role's `codex-model` field owns its model selection; validation requires
-an explicit, nonempty model without pinning a particular selection.
+`definitions/models.toml` owns the model of each tier for each CLI (`claude`, `codex`, `agy`). A role's model for a CLI
+is its `claude-model`, `codex-model` or `agy-model` override when set, else its tier's entry. Generation fails on an
+unknown tier, a table missing a tier or CLI, an empty override, or an agy value outside `inherit`, `flash`, `pro`.
 
 Scout and explore return discovery results in their responses. Other specialists
 can write assigned artifacts directly. Native configurations provide file-write

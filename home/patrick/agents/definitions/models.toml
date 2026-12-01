@@ -1,0 +1,21 @@
+# Model per tier and CLI. A definition names a tier (`model-tier`); `claude-model`, `codex-model` and `agy-model` override one CLI.
+# agy takes only inherit (the session's model), flash or pro: it skips an agent with any other value.
+[small]
+claude = "haiku"
+codex = "gpt-6-luna"
+agy = "flash"
+
+[mid]
+claude = "sonnet"
+codex = "gpt-6.1-terra"
+agy = "inherit"
+
+[large]
+claude = "opus"
+codex = "gpt-6.2-sol"
+agy = "inherit"
+
+[xl]
+claude = "fable"
+codex = "gpt-6.2-astra"
+agy = "inherit"

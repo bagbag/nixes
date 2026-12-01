@@ -5,10 +5,10 @@ description: >-
   pattern sweeps, transcriptions, doc sync, formatting, and small code changes
   mirroring existing code. Returns ambiguous instances to the invoker; an
   approach still to choose is build's.
-agy-tier: flash
+model-tier: mid
+agy-model: flash
 effort: medium
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, Skill
-claude-model: sonnet
 codex-sandbox: workspace-write
 codex-model: gpt-6-luna
 ---

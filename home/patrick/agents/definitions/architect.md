@@ -6,13 +6,11 @@ description: >-
   feature, module or API; not for implementation plans (plan), widening the
   solution space (option-explorer) or assessing a design, plan or architecture
   (review). May write the design to a supplied path.
-agy-tier: pro
+model-tier: large
 effort: high
 claude-tools: Agent, Read, Edit, Grep, Glob, Bash, Write, WebSearch, WebFetch, Skill
-claude-model: opus
 claude-hooks: readonly-bash
 codex-sandbox: workspace-write
-codex-model: gpt-6.2-sol
 ---
 
 <!-- @include shared/roles/architect.md -->

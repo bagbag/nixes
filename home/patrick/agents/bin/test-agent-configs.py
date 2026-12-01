@@ -554,6 +554,7 @@ def write_sample_agent(directory: str, frontmatter: str, body: str, role_text: s
     """A definition beside a skills tree holding the role file shared/roles/sample.md and shared/rule.md."""
     root = Path(directory)
     (root / "definitions").mkdir(exist_ok=True)
+    (root / "definitions" / "models.toml").write_text(SAMPLE_MODELS, encoding="utf-8")
     (root / "skills" / "shared" / "roles").mkdir(parents=True, exist_ok=True)
     (root / "skills" / "shared" / "rule.md").write_text("Shared rule.\n", encoding="utf-8")
     (root / "skills" / "shared" / "roles" / "sample.md").write_text(role_text, encoding="utf-8")
@@ -562,7 +563,9 @@ def write_sample_agent(directory: str, frontmatter: str, body: str, role_text: s
     return source
 
 
-SAMPLE_HEAD = "name: sample\ndescription: Sample.\nagy-tier: pro\neffort: medium\ncodex-model: m\ncodex-sandbox: read-only\n"
+SAMPLE_MODELS = "".join(f'[{tier}]\nclaude = "c-{tier}"\ncodex = "x-{tier}"\nagy = "{agy}"\n\n'
+                        for tier, agy in (("small", "flash"), ("mid", "inherit"), ("large", "inherit"), ("xl", "pro")))
+SAMPLE_HEAD = "name: sample\ndescription: Sample.\nmodel-tier: large\neffort: medium\ncodex-sandbox: read-only\n"
 
 
 @pytest.mark.core
@@ -576,9 +579,8 @@ codex-name: sampler
 description: >-
   First line of a multiline description.
   Second line remains part of it.
-agy-tier: pro
+model-tier: large
 effort: medium
-codex-model: gpt-5.6-terra
 codex-sandbox: read-only
 """,
             "First instruction.\nSecond instruction.\n",
@@ -625,7 +627,7 @@ def test_effort_overrides(generator) -> None:
     def write(directory: str, extra: str) -> Path:
         return write_sample_agent(
             directory,
-            f"name: sample\ndescription: Sample.\nagy-tier: pro\neffort: medium\n{extra}codex-model: gpt-5.6-terra\ncodex-sandbox: read-only\n",
+            f"name: sample\ndescription: Sample.\nmodel-tier: large\neffort: medium\n{extra}codex-sandbox: read-only\n",
             "Instruction.\n",
         )
 
@@ -667,7 +669,7 @@ def test_agy_agents(root: Path, generator) -> None:
         name, text = generator.render_agy_agent(source)
         frontmatter = yaml.safe_load(text.split("---", 2)[1])
         if name != "sample.md" or frontmatter != {
-                "name": "sample", "description": "Sample.", "model": "pro", "commandExecutionPolicy": "sandbox",
+                "name": "sample", "description": "Sample.", "model": "inherit", "commandExecutionPolicy": "sandbox",
                 "tools": ["read_file", "run_command", "search_web", "invoke_subagent", "send_message", "manage_subagents"]}:
             raise ValueError(f"agy frontmatter: {name} {frontmatter}")
         if text.split("---", 2)[2] != "\n\nRole method.\n":
@@ -675,8 +677,8 @@ def test_agy_agents(root: Path, generator) -> None:
         empty = generator.render_agy_agent(write_sample_agent(directory, SAMPLE_HEAD + "claude-tools: Skill, Grep\n", "Body.\n"))[1]
         if yaml.safe_load(empty.split("---", 2)[1])["tools"] != []:
             raise ValueError("an agy agent whose tools all drop out renders an empty list, not null")
-        for head, what in ((SAMPLE_HEAD + "claude-tools: Read, Telepathy\n", "unknown tool"), (SAMPLE_HEAD.replace("pro", "huge"), "unknown tier"),
-                           (SAMPLE_HEAD.replace("agy-tier: pro\n", ""), "missing tier")):
+        for head, what in ((SAMPLE_HEAD + "claude-tools: Read, Telepathy\n", "unknown tool"), (SAMPLE_HEAD.replace("large", "huge"), "unknown tier"),
+                           (SAMPLE_HEAD + "agy-model: huge\n", "unknown agy model"), (SAMPLE_HEAD.replace("model-tier: large\n", ""), "missing tier")):
             try:
                 generator.render_agy_agent(write_sample_agent(directory, head, "Body.\n"))
             except ValueError:
@@ -693,6 +695,60 @@ def test_agy_agents(root: Path, generator) -> None:
     size = len((root / "AGENTS.md").read_bytes())
     if size > AGY_RULE_FILE_LIMIT:
         raise ValueError(f"AGENTS.md is {size} bytes; agy truncates a rule file above {AGY_RULE_FILE_LIMIT}")
+
+
+@pytest.mark.core
+def test_model_tiers(root: Path, generator) -> None:
+    def models(source: Path) -> tuple[str, str, str]:
+        return (yaml.safe_load(generator.render_claude_agent(source)[1].split("---", 2)[1])["model"],
+                tomllib.loads(generator.render_codex_agent(source)[1])["model"],
+                yaml.safe_load(generator.render_agy_agent(source)[1].split("---", 2)[1])["model"])
+
+    def fails(source: Path) -> bool:
+        try:
+            models(source)
+        except ValueError:
+            return True
+        return False
+
+    with tempfile.TemporaryDirectory() as directory:
+        source = write_sample_agent(directory, SAMPLE_HEAD, "Body.\n")
+        table = source.with_name("models.toml")
+        good = table.read_text(encoding="utf-8")
+        for tier, expected in (("small", ("c-small", "x-small", "flash")), ("mid", ("c-mid", "x-mid", "inherit")),
+                               ("large", ("c-large", "x-large", "inherit")), ("xl", ("c-xl", "x-xl", "pro"))):
+            source.write_text(f"---\n{SAMPLE_HEAD.replace('large', tier)}---\n\nBody.\n", encoding="utf-8")
+            if models(source) != expected:
+                raise ValueError(f"tier {tier}: {models(source)}")
+        source = write_sample_agent(directory, SAMPLE_HEAD + "claude-model: own\n", "Body.\n")
+        if models(source) != ("own", "x-large", "inherit"):
+            raise ValueError(f"claude-model must override only Claude: {models(source)}")
+        source = write_sample_agent(directory, SAMPLE_HEAD + "codex-model: own\n", "Body.\n")
+        if models(source) != ("c-large", "own", "inherit"):
+            raise ValueError(f"codex-model must override only Codex: {models(source)}")
+        source = write_sample_agent(directory, SAMPLE_HEAD + "agy-model: pro\n", "Body.\n")
+        if models(source) != ("c-large", "x-large", "pro"):
+            raise ValueError(f"agy-model must override only agy: {models(source)}")
+        for extra in ("claude-model:\n", "codex-model:\n", "agy-model:\n", "agy-model: huge\n"):
+            if not fails(write_sample_agent(directory, SAMPLE_HEAD + extra, "Body.\n")):
+                raise ValueError(f"invalid override accepted: {extra!r}")
+        source = write_sample_agent(directory, SAMPLE_HEAD, "Body.\n")
+        for broken in (good.replace("[xl]", "[xxl]"), good.replace('agy = "pro"', 'agy = "huge"'), good.replace('codex = "x-mid"\n', ""),
+                       good.replace('claude = "c-small"', 'claude = ""')):
+            table.write_text(broken, encoding="utf-8")
+            if not fails(source):
+                raise ValueError(f"invalid model table accepted: {broken!r}")
+    # The real table and definitions: every role's models as the item rules.
+    expected = {"scout": ("haiku", "gpt-6-luna", "flash"), "explore": ("haiku", "gpt-6-luna", "flash"),
+                "review": ("sonnet", "gpt-6.1-terra", "inherit"),
+                **{name: ("sonnet", "gpt-6-luna", "flash") for name in ("build", "transform", "verify")},
+                **{name: ("opus", "gpt-6.2-sol", "inherit")
+                   for name in ("architect", "craft", "deep-review", "option-explorer", "plan", "second-opinion")}}
+    for path in (root / "definitions").glob("*.md"):
+        if models(path) != expected[path.stem]:
+            raise ValueError(f"{path.stem}: {models(path)}")
+    if set(expected) != {path.stem for path in (root / "definitions").glob("*.md")}:
+        raise ValueError("a role has no expected models")
 
 
 @pytest.mark.core

@@ -6,11 +6,11 @@ description: >-
   returns consequential decisions to the invoker. An exact result the brief
   fully specifies goes to transform; work past the retry limit, or design the
   plan cannot settle, goes to craft.
-agy-tier: flash
+model-tier: mid
+agy-model: flash
 effort: medium
 codex-effort: high
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, Skill
-claude-model: sonnet
 codex-sandbox: workspace-write
 codex-model: gpt-6-luna
 ---

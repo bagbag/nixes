@@ -8,15 +8,15 @@ import importlib.util
 import json
 import sys
 import textwrap
+import tomllib
 from pathlib import Path
 
 
 REQUIRED_FIELDS = {
     "name",
     "description",
-    "agy-tier",
+    "model-tier",
     "effort",
-    "codex-model",
     "codex-sandbox",
 }
 
@@ -25,13 +25,17 @@ OPTIONAL_FIELDS = {
     "codex-name",
     "claude-tools",
     "claude-model",
+    "codex-model",
+    "agy-model",
     "claude-hooks",
     "claude-effort",
     "codex-effort",
 }
 
 CLAUDE_HOOKS = {"readonly-bash"}
-AGY_TIERS = {"inherit", "flash", "pro"}
+AGY_MODELS = {"inherit", "flash", "pro"}
+TIERS = ("small", "mid", "large", "xl")
+TARGETS = ("claude", "codex", "agy")
 # Claude tool name -> agy tool names (agy 1.5.21). agy has no counterpart for the rest; its run_command covers them. A name in
 # neither table fails generation: agy rejects an unknown tool name, and older versions hung on it. Agent also carries
 # send_message and manage_subagents (continuing and managing the subagents it starts).
@@ -61,6 +65,29 @@ def _load_skill_expander():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_models(path: Path) -> dict[str, dict[str, str]]:
+    """The tier table (models.toml beside the definitions), validated."""
+    with path.open("rb") as handle:
+        table = tomllib.load(handle)
+    for tier in TIERS:
+        row = table.get(tier)
+        if not isinstance(row, dict):
+            raise ValueError(f"{path}: missing tier {tier}")
+        for target in TARGETS:
+            if not isinstance(row.get(target), str) or not row[target]:
+                raise ValueError(f"{path}: tier {tier} needs a nonempty {target} model")
+        if row["agy"] not in AGY_MODELS:
+            raise ValueError(f"{path}: tier {tier}: unsupported agy model: {row['agy']}")
+    if table.keys() - set(TIERS):
+        raise ValueError(f"{path}: unknown tiers: {sorted(table.keys() - set(TIERS))}")
+    return table
+
+
+def resolve_model(path: Path, metadata: dict[str, str], target: str) -> str:
+    """The role's override for the CLI, else its tier's table entry."""
+    return metadata.get(f"{target}-model") or load_models(path.parent / "models.toml")[metadata["model-tier"]][target]
 
 
 def parse_agent(path: Path) -> tuple[dict[str, str], str]:
@@ -107,10 +134,14 @@ def parse_agent(path: Path) -> tuple[dict[str, str], str]:
         raise ValueError(f"{path}: name must match the lowercase filename")
     if metadata["codex-sandbox"] not in CODEX_SANDBOXES:
         raise ValueError(f"{path}: unsupported codex-sandbox")
-    if not metadata["codex-model"]:
-        raise ValueError(f"{path}: codex-model must not be empty")
-    if metadata["agy-tier"] not in AGY_TIERS:
-        raise ValueError(f"{path}: unsupported agy-tier: {metadata['agy-tier']}")
+    if metadata["model-tier"] not in TIERS:
+        raise ValueError(f"{path}: unsupported model-tier: {metadata['model-tier']}")
+    for target in TARGETS:
+        if f"{target}-model" in metadata and not metadata[f"{target}-model"]:
+            raise ValueError(f"{path}: {target}-model must not be empty")
+    if metadata.get("agy-model", "inherit") not in AGY_MODELS:
+        raise ValueError(f"{path}: unsupported agy-model: {metadata['agy-model']}")
+    resolve_model(path, metadata, "agy")
     if (
         "claude-hooks" in metadata
         and metadata["claude-hooks"] not in CLAUDE_HOOKS
@@ -148,7 +179,7 @@ def render_codex_agent(source: Path) -> tuple[str, str]:
             f"name = {toml_string(name)}",
             "description = "
             + toml_multiline_literal(textwrap.fill(metadata["description"], width=88, break_on_hyphens=False)),
-            f"model = {toml_string(metadata['codex-model'])}",
+            f"model = {toml_string(resolve_model(source, metadata, 'codex'))}",
             "model_reasoning_effort = "
             + toml_string(resolve_effort(source, metadata, "codex")),
             f"sandbox_mode = {toml_string(metadata['codex-sandbox'])}",
@@ -178,8 +209,7 @@ def render_claude_agent(source: Path) -> tuple[str, str]:
     ]
     if "claude-tools" in metadata:
         frontmatter.append(f"tools: {metadata['claude-tools']}")
-    if "claude-model" in metadata:
-        frontmatter.append(f"model: {metadata['claude-model']}")
+    frontmatter.append(f"model: {resolve_model(source, metadata, 'claude')}")
     frontmatter.append(f"effort: {resolve_effort(source, metadata, 'claude')}")
     if metadata.get("claude-hooks") == "readonly-bash":
         frontmatter.extend(
@@ -222,7 +252,7 @@ def render_agy_agent(source: Path) -> tuple[str, str]:
             for line in textwrap.wrap(metadata["description"], width=76, break_on_hyphens=False)
         ),
         *(["tools:", *(f"  - {tool}" for tool in tools)] if tools else ["tools: []"]),
-        f"model: {metadata['agy-tier']}",
+        f"model: {resolve_model(source, metadata, 'agy')}",
         "commandExecutionPolicy: sandbox",
     ]
     return f"{name}.md", markdown_document(frontmatter, body)
