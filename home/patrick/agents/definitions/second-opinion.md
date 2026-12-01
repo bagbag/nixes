@@ -7,7 +7,6 @@ description: >-
   gate of a plan, design or diff (review), or widening the solution space with
   no proposal under judgment (option-explorer). May write the assessment to an
   assigned path.
-skill: assessment
 agy-tier: pro
 effort: high
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, WebSearch, WebFetch, Skill
@@ -17,4 +16,4 @@ codex-sandbox: workspace-write
 codex-model: gpt-6.2-sol
 ---
 
-Follow your role skill.
+<!-- @include shared/roles/second-opinion.md -->

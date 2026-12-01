@@ -1,9 +1,3 @@
----
-name: scout
-description: Answers one narrow factual question about the codebase; the scout agent's method.
-disable-model-invocation: true
----
-
 # Scout
 
 Answer one narrow factual question about the codebase or system.

@@ -1,9 +1,3 @@
----
-name: build
-description: Implements an agreed design along an established pattern; the build agent's method.
-disable-model-invocation: true
----
-
 # Build
 
 Implement an agreed design, usually following an established pattern; the

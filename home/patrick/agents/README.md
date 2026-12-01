@@ -3,22 +3,21 @@
 `definitions/` is the source of truth for custom agent roles: the runtime
 binding of each role (model, effort, tools, sandbox, hooks) in Claude
 Code-compatible agent frontmatter as a practical superset, with the canonical
-lowercase role name shared by all tools. A role's method is a manual-only skill
-that its definition names in `skill:` (required): `review` and `deep-review` share
-skill `review`; `architect` and `second-opinion` use `architecture` and
-`assessment`, so the caller skills `/architect` and `/second-opinion` keep their
-names; every other role's skill is named after it. The generated Claude agent
-preloads the skill (`skills:`); the Codex agent holds its text inlined, after
-the definition's one-line body. The generator fails on a missing skill. Typing
-`/review` (Claude, agy) or `$review` (Codex) runs the method top-level. Keep
-wording provider-neutral; tool-specific settings belong in frontmatter adapter
-fields. `--target agy` writes `~/.gemini/config/agents/<name>.md`: `agy-tier`
-(`inherit`, `flash`, `pro`; required) as `model`, `claude-tools` mapped to agy
-tool names (an entry with no mapping fails generation: agy hangs on an unknown
-tool name), `commandExecutionPolicy: sandbox`, and the skill text inlined (agy's
-`skills:` loads only the description). `agy-model` (optional) names the exact
-model `agents peer` passes. `AGENTS.md` also installs as `~/.gemini/AGENTS.md`;
-agy truncates a rule file above 24,000 bytes and a test holds it under.
+lowercase role name shared by all tools. Keep wording provider-neutral;
+tool-specific settings belong in frontmatter adapter fields.
+
+- **Method.** A role's method lives in `skills/shared/roles/<role>.md`, not in a
+  skill. Its definition includes it (`<!-- @include shared/roles/<role>.md -->`)
+  and every generated agent holds it expanded. `review` and `deep-review` share
+  `roles/review.md`. A top-level session or a peer follows it by path,
+  `$HOME/.agents/skills/shared/roles/<role>.md`.
+- **agy.** `--target agy` writes `~/.gemini/config/agents/<name>.md`:
+  `agy-tier` (`inherit`, `flash`, `pro`; required) as `model`, `claude-tools`
+  mapped to agy tool names (an entry with no mapping fails generation: agy
+  rejects an unknown tool name), `commandExecutionPolicy: sandbox`. `agy-model`
+  (optional) names the exact model `agents peer` passes.
+- **Global instructions.** `AGENTS.md` also installs as `~/.gemini/AGENTS.md`;
+  agy truncates a rule file above 24,000 bytes and a test holds it under.
 
 `skills/` is the source and template tree for shared skills. Markdown files may
 include another skills-root-relative Markdown file with a marker on its own
@@ -30,7 +29,7 @@ line:
 
 The build expands includes recursively into complete standalone skill files.
 Agent definitions take the same markers, resolved against `skills/`; the role
-skills hold them (`review` takes `shared/review-method.md`; `verify` takes
+files hold them (`review` takes `shared/review-method.md`; `verify` takes
 `shared/reuse-check.md`; every file-writing agent takes the report cap in
 `shared/report.md`; worker limits come from one of `shared/limits-assessor.md`,
 `limits-implementer.md` or `limits-readonly.md`).
@@ -51,7 +50,7 @@ on its own:
 - Include content a skill acts on in every run; the rendered skill carries it,
   so reloading the skill after compaction restores it.
 - Reference `$HOME/.agents/skills/shared/<file>` by path for readers without
-  includes (agent definitions, `AGENTS.md`), for conditional or
+  includes (`AGENTS.md`), for conditional or
   single-section needs, and for files role sessions already load (board-core,
   decision-protocol, reviewers): the skill reads them "unless its text is
   already in your context".
@@ -100,8 +99,8 @@ One test: add `-k test_hook_registrations` (or a node id such as
 `::test_protocol[rounds-a]`); one group: `-m core` (the markers are in
 `pytest.ini`); `-s` shows the sizes `test_read_sizes` prints.
 
-The generator translates portable fields to both formats. Each definition
-declares its Codex model and sandbox; Claude-specific models, tools, and hooks
+The generator translates portable fields to the Claude Code, Codex and agy
+formats. Each definition declares its Codex model and sandbox and its agy tier; Claude-specific models, tools, and hooks
 remain optional adapter fields. New roles therefore cannot accidentally
 inherit write access or an unintended Codex model.
 
@@ -200,10 +199,10 @@ integration needs specialist judgment; leads can write pattern-determined plans
 and continuation deltas directly.
 
 The [review protocol](skills/role/protocols/review.md) owns review gates and
-acceptance evidence; the `review` skill (used by `review` and `deep-review`) holds the numbered shared method,
-which invokes `step-back` across the whole artifact. The [decision protocol](skills/shared/decision-protocol.md)
-owns default decision authority, end-state criteria and concern classes; agent
-definitions read it at runtime. Shared files:
+acceptance evidence; the [review method](skills/shared/review-method.md) (taken by the `review` role file for `review` and
+`deep-review`) holds the numbered shared method, which invokes `step-back` across the whole artifact. The
+[decision protocol](skills/shared/decision-protocol.md) owns default decision authority, end-state criteria and concern
+classes; role files read it at runtime. Shared files:
 [reviewers](skills/shared/reviewers.md) (selection, briefing, independence,
 disagreement), [asking](skills/shared/asking.md) (how deciding sessions
 walk the user through a round) and

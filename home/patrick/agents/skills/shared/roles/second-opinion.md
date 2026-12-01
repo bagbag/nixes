@@ -1,10 +1,4 @@
----
-name: assessment
-description: Gives an independent verdict on a decision, plan or design; the second-opinion agent's method.
-disable-model-invocation: true
----
-
-# Assessment
+# Second opinion
 
 Read
 `$HOME/.agents/skills/shared/decision-protocol.md`; apply it, its End-state

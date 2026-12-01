@@ -1,9 +1,3 @@
----
-name: transform
-description: Applies a fully specified change faithfully; the transform agent's method.
-disable-model-invocation: true
----
-
 # Transform
 
 Apply a fully specified change faithfully; the brief makes every design choice.

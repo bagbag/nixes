@@ -6,7 +6,6 @@ description: >-
   recommendations, not an implementation or acceptance verdict. A chosen
   design is architect's; judgment or sign-off on a proposal is
   second-opinion's. May write the options to an assigned path.
-skill: option-explorer
 agy-tier: pro
 effort: high
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, WebSearch, WebFetch, Skill
@@ -16,4 +15,4 @@ codex-sandbox: workspace-write
 codex-model: gpt-6.2-sol
 ---
 
-Follow your role skill.
+<!-- @include shared/roles/option-explorer.md -->

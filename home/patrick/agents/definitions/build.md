@@ -6,7 +6,6 @@ description: >-
   returns consequential decisions to the invoker. An exact result the brief
   fully specifies goes to transform; work past the retry limit, or design the
   plan cannot settle, goes to craft.
-skill: build
 agy-tier: flash
 effort: medium
 codex-effort: high
@@ -16,4 +15,4 @@ codex-sandbox: workspace-write
 codex-model: gpt-6-luna
 ---
 
-Follow your role skill.
+<!-- @include shared/roles/build.md -->

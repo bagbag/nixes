@@ -1,10 +1,4 @@
----
-name: architecture
-description: Designs an architecture from a brief's goal, scope and constraints; the architect agent's method.
-disable-model-invocation: true
----
-
-# Architecture
+# Architect
 
 Design from the brief's goal, scope, constraints, lenses and source pointers.
 Return a brief asking you to assess or review a design, plan or architecture to

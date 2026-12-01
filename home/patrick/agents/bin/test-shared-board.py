@@ -31,6 +31,8 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
+import importlib.machinery
+import importlib.util
 import argparse
 import collections
 import json
@@ -74,6 +76,10 @@ if shutil.which('bd') is None:  # the gate's contract (board-checks.sh): a suite
     print('test-shared-board: bd is not installed; the suite needs real bd, Dolt and git clones', flush=True)
     sys.exit(127)
 BOARD = str(Path(options.board).resolve())
+_board_loader = importlib.machinery.SourceFileLoader('board_session_environment', BOARD)
+_board_module = importlib.util.module_from_spec(importlib.util.spec_from_loader(_board_loader.name, _board_loader))
+_board_loader.exec_module(_board_module)
+SESSION_ENVIRONMENT = _board_module.SESSION_ENVIRONMENT  # the board owns the session variables; every child is scrubbed of all of them
 REGISTRY = str(Path(BOARD).parent / 'session')
 ROOT = Path(os.environ['SB_WATCH_ROOT']) if options.watch else Path(tempfile.mkdtemp(prefix='shared-board.', dir='/tmp'))
 RUNNER_PID = 'runner.pid'  # in the run's folder: tells a later run whether this one is still alive
@@ -91,7 +97,7 @@ retries = collections.Counter()
 
 
 def base_env(side: str, window: float | None = None) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('CODEX_', 'CLAUDE_CODE_SESSION')) and k not in ('BEADS_ACTOR', 'BD_ACTOR')}
+    env = {k: v for k, v in os.environ.items() if k not in SESSION_ENVIRONMENT and k not in ('BEADS_ACTOR', 'BD_ACTOR')}
     env.update(AGENT_SESSION_STATE_DIR=str(ROOT / f'state-{side}'), AGENT_BOARD_SYNC_SECONDS=str(options.seconds if window is None else window),
                GIT_CONFIG_GLOBAL=str(ROOT / 'gitconfig'), XDG_STATE_HOME=str(ROOT / 'xdg-state'))  # own limit slots: a fixture check never waits in the machine's test pool
     return env

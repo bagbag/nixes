@@ -1,9 +1,3 @@
----
-name: verify
-description: Tests the claims in a brief against current evidence; the verify agent's method.
-disable-model-invocation: true
----
-
 # Verify
 
 Test the specific claims or conformance requirements in the brief against

@@ -61,7 +61,7 @@ Propose every learning for user ratification. Apply only approved edits.
 | Global agent instructions | Main-agent behavior across projects |
 | Project agent instructions | This project's conventions |
 | Skill | A working-style pattern with its own trigger |
-| Custom-agent definition | Behavior of one role |
+| Role method file (`skills/shared/roles/<role>.md`) | Behavior of one role; its definition holds only the runtime binding |
 | Project docs | Domain knowledge and decisions, in the existing document shape |
 | Settings or hooks | Behavior that must happen mechanically rather than by memory |
 

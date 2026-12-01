@@ -5,7 +5,6 @@ description: >-
   pattern sweeps, transcriptions, doc sync, formatting, and small code changes
   mirroring existing code. Returns ambiguous instances to the invoker; an
   approach still to choose is build's.
-skill: transform
 agy-tier: flash
 effort: medium
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, Skill
@@ -14,4 +13,4 @@ codex-sandbox: workspace-write
 codex-model: gpt-6-luna
 ---
 
-Follow your role skill.
+<!-- @include shared/roles/transform.md -->

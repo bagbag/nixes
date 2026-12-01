@@ -23,9 +23,21 @@ import sys
 import tempfile
 import time
 import traceback
+from importlib import machinery, util
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+
+def session_environment() -> tuple[str, ...]:
+    """The session variables the board owns (board.SESSION_ENVIRONMENT): every child of the suite is scrubbed of all of them."""
+    loader = machinery.SourceFileLoader('board_session_environment', str(HERE / 'board'))
+    module = util.module_from_spec(util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module.SESSION_ENVIRONMENT
+
+
+SESSION_ENVIRONMENT = session_environment()
 parser = argparse.ArgumentParser()
 parser.add_argument('--only', default='')
 parser.add_argument('--scratch', default=str(HERE / 'scratch'))
@@ -105,7 +117,7 @@ class Env:
 
     def environ(self, session: bool = True, **extra) -> dict:
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(('CODEX_', 'CLAUDE', 'BEADS_', 'XDG_', 'AGENT_', 'SCRATCH_', 'GIT_'))}
+               if k not in SESSION_ENVIRONMENT and not k.startswith(('CODEX_', 'CLAUDE', 'BEADS_', 'XDG_', 'AGENT_', 'SCRATCH_', 'GIT_'))}
         env.update(HOME=self.home, XDG_STATE_HOME=self.state, AGENT_SESSION_STATE_DIR=self.sessions,
                    AGENT_BOARD_COMMAND=self.board, FAKE_BOARD_ITEMS=self.items,
                    GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')

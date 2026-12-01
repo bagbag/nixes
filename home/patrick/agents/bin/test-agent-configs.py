@@ -38,8 +38,6 @@ HANG_GUARD = 120
 
 # User-only: Claude `disable-model-invocation: true` plus Codex's implicit-invocation policy.
 USER_ONLY_SKILLS = {"ask-advisor", "board-migrate", "question-me", "release-round", "retro", "role", "explain", "start-round", "round-intake", "cr-review"}
-# Role skills: the methods the agents load (definitions name them in `skill:`), never invoked implicitly.
-USER_ONLY_SKILLS |= {"architecture", "assessment", "build", "craft", "explore", "option-explorer", "plan", "review", "scout", "transform", "verify"}
 EXPLICIT_ONLY_SKILLS = USER_ONLY_SKILLS
 # agy truncates any single rule file above this size (~/.gemini/AGENTS.md is ours).
 AGY_RULE_FILE_LIMIT = 24000
@@ -190,6 +188,7 @@ def test_generated_agents(root: Path, generator) -> None:
     source = root / "definitions"
     codex = generator.expected_outputs(source, "codex")
     claude = generator.expected_outputs(source, "claude")
+    agy = generator.expected_outputs(source, "agy")
 
     expected_codex = {
         "architect.toml",
@@ -233,7 +232,6 @@ def test_generated_agents(root: Path, generator) -> None:
     for path in sorted(source.glob("*.md")):
         _, frontmatter, body = expander.expand_markdown(path, root / "skills").split("---", 2)
         metadata = yaml.safe_load(frontmatter)
-        skill = expander.expand_markdown(root / "skills" / metadata["skill"] / "SKILL.md", root / "skills").split("---", 2)[2]
         codex_name = metadata.get("codex-name", metadata["name"])
         claude_name = metadata.get("claude-name", metadata["name"])
         codex_agent = parsed[f"{codex_name}.toml"]
@@ -241,14 +239,14 @@ def test_generated_agents(root: Path, generator) -> None:
         claude_agent = yaml.safe_load(claude_frontmatter)
         if codex_agent["name"] != codex_name or claude_agent["name"] != claude_name:
             raise ValueError(f"{path}: adapter changed role identity")
-        if claude_agent["skills"] != [metadata["skill"]]:
-            raise ValueError(f"{path}: Claude agent does not preload its skill")
+        if "skills" in claude_agent or "@include" in body:
+            raise ValueError(f"{path}: a Claude agent holds its method expanded, with no skills: field")
         for target, instructions, description, effort in (
             ("codex", codex_agent["developer_instructions"],
              codex_agent["description"], codex_agent["model_reasoning_effort"]),
             ("claude", claude_body, claude_agent["description"], claude_agent["effort"]),
         ):
-            if instructions.strip() != (body.strip() + "\n\n" + skill.strip() if target == "codex" else body.strip()):
+            if instructions.strip() != body.strip():
                 raise ValueError(f"{path}: {target} changed shared instructions")
             if description.split() != metadata["description"].split():
                 raise ValueError(f"{path}: {target} changed shared description")
@@ -262,31 +260,38 @@ def test_generated_agents(root: Path, generator) -> None:
     method_lines = [line for line in method.splitlines() if line.strip() and "@include" not in line]
     if "<!-- @include shared/reuse-check.md -->" not in method:
         raise ValueError("review-method.md must take the reuse check by include")
-    skill_of = lambda name: yaml.safe_load(
-        expander.expand_markdown(source / f"{name}.md", root / "skills").split("---", 2)[1])["skill"]
     for name in ("review", "deep-review", "verify"):
-        skill_source = (root / "skills" / skill_of(name) / "SKILL.md").read_text(encoding="utf-8")
-        if "shared/" not in skill_source.split("---", 2)[2]:
-            raise ValueError(f"{name}: its skill must take shared text by include")
-        # Claude preloads the rendered skill; Codex gets its text in the agent.
-        for target, text in (("codex", parsed[f"{name}.toml"]["developer_instructions"]),
-                             ("skill", expander.expand_markdown(root / "skills" / skill_of(name) / "SKILL.md", root / "skills"))):
+        role = "review" if name == "deep-review" else name
+        role_source = (root / "skills" / "shared" / "roles" / f"{role}.md").read_text(encoding="utf-8")
+        if "shared/" not in role_source or "@include shared/roles/" not in (source / f"{name}.md").read_text(encoding="utf-8"):
+            raise ValueError(f"{name}: its definition must include its role file, which takes shared text by include")
+        for target, text in (("codex", parsed[f"{name}.toml"]["developer_instructions"]), ("claude", claude[f"{name}.md"]),
+                             ("agy", agy[f"{name}.md"])):
             if "@include" in text:
                 raise ValueError(f"{name}: {target} output keeps an include marker")
             expected = reuse_lines if name == "verify" else [*method_lines, *reuse_lines]
             missing = [line for line in expected if line not in text]
             if missing:
                 raise ValueError(f"{name}: {target} output lacks shared text {missing[:1]}")
-    if skill_of("review") != "review" or skill_of("deep-review") != "review" or \
-            parsed["review.toml"]["developer_instructions"] != parsed["deep-review.toml"]["developer_instructions"]:
-        raise ValueError("review and deep-review share the review skill")
-    for role, skill in {"architect": "architecture", "second-opinion": "assessment"}.items():
-        if skill_of(role) != skill:
-            raise ValueError(f"{role} names skill {skill_of(role)}, not {skill} (ruling nixes-3e2gt)")
-    for name in sorted(path.stem for path in source.glob("*.md")):
-        skill_file = root / "skills" / skill_of(name) / "SKILL.md"
-        if parse_skill_frontmatter(skill_file).get("disable-model-invocation") is not True:
-            raise ValueError(f"{name}: its skill {skill_of(name)} is not manual-only")
+    if parsed["review.toml"]["developer_instructions"] != parsed["deep-review.toml"]["developer_instructions"]:
+        raise ValueError("review and deep-review share one method file")
+    # Every definition includes exactly its role file, and every role file is some definition's.
+    included = {}
+    for path in sorted(source.glob("*.md")):
+        markers = re.findall(r"^<!-- @include (shared/roles/[\w.-]+\.md) -->$", path.read_text(encoding="utf-8"), re.M)
+        if len(markers) != 1:
+            raise ValueError(f"{path.name}: must include exactly one role file, not {markers}")
+        included[path.stem] = markers[0]
+    if set(included.values()) != {f"shared/roles/{path.name}" for path in (root / "skills" / "shared" / "roles").glob("*.md")}:
+        raise ValueError(f"role files and the definitions including them differ: {sorted(included.values())}")
+    # Real agents of every target hold their expanded method: its heading, no include marker.
+    for path in sorted(source.glob("*.md")):
+        metadata = yaml.safe_load(expander.expand_markdown(path, root / "skills").split("---", 2)[1])
+        heading = (root / "skills" / included[path.stem]).read_text(encoding="utf-8").splitlines()[0]
+        for target, text in (("codex", parsed[f"{metadata.get('codex-name', metadata['name'])}.toml"]["developer_instructions"]),
+                             ("claude", claude[f"{metadata.get('claude-name', metadata['name'])}.md"]), ("agy", agy[f"{metadata['name']}.md"])):
+            if "@include" in text or f"\n{heading}\n" not in "\n" + text:
+                raise ValueError(f"{path.stem}: {target} agent keeps an include marker or lacks its method heading {heading!r}")
 
     specialists = {
         "architect": "architect",
@@ -522,8 +527,9 @@ def test_rendered_skills(root: Path, expander) -> None:
                 raise ValueError(f"{source}: rendered frontmatter changed")
 
         # Read by path, not included: deciding sessions already hold the protocol in context.
-        for name in ("architect", "architecture", "second-opinion", "assessment"):
-            text = (rendered_skills / name / "SKILL.md").read_text(encoding="utf-8")
+        for name, path in (("architect", "architect/SKILL.md"), ("architect role", "shared/roles/architect.md"),
+                           ("second-opinion", "second-opinion/SKILL.md"), ("second-opinion role", "shared/roles/second-opinion.md")):
+            text = (rendered_skills / path).read_text(encoding="utf-8")
             if "$HOME/.agents/skills/shared/decision-protocol.md" not in text or "## Decision protocol" in text:
                 raise ValueError(f"{name}: must read the decision protocol by $HOME path, not include it")
 
@@ -544,21 +550,19 @@ def test_rendered_skills(root: Path, expander) -> None:
             raise ValueError(f"rendered skills contain include markers: {unresolved}")
 
 
-def write_sample_agent(directory: str, frontmatter: str, body: str, skill_text: str = "Skill method.\n") -> Path:
-    """A definition beside a skills tree holding the role skill `sample` and shared/rule.md."""
+def write_sample_agent(directory: str, frontmatter: str, body: str, role_text: str = "Role method.\n") -> Path:
+    """A definition beside a skills tree holding the role file shared/roles/sample.md and shared/rule.md."""
     root = Path(directory)
     (root / "definitions").mkdir(exist_ok=True)
-    (root / "skills" / "shared").mkdir(parents=True, exist_ok=True)
-    (root / "skills" / "sample").mkdir(exist_ok=True)
+    (root / "skills" / "shared" / "roles").mkdir(parents=True, exist_ok=True)
     (root / "skills" / "shared" / "rule.md").write_text("Shared rule.\n", encoding="utf-8")
-    (root / "skills" / "sample" / "SKILL.md").write_text(
-        "---\nname: sample\ndescription: Sample.\ndisable-model-invocation: true\n---\n\n" + skill_text, encoding="utf-8")
+    (root / "skills" / "shared" / "roles" / "sample.md").write_text(role_text, encoding="utf-8")
     source = root / "definitions" / "sample.md"
     source.write_text("---\n" + frontmatter + "---\n\n" + body, encoding="utf-8")
     return source
 
 
-SAMPLE_HEAD = "name: sample\ndescription: Sample.\nskill: sample\nagy-tier: pro\neffort: medium\ncodex-model: m\ncodex-sandbox: read-only\n"
+SAMPLE_HEAD = "name: sample\ndescription: Sample.\nagy-tier: pro\neffort: medium\ncodex-model: m\ncodex-sandbox: read-only\n"
 
 
 @pytest.mark.core
@@ -572,7 +576,6 @@ codex-name: sampler
 description: >-
   First line of a multiline description.
   Second line remains part of it.
-skill: sample
 agy-tier: pro
 effort: medium
 codex-model: gpt-5.6-terra
@@ -597,13 +600,13 @@ codex-sandbox: read-only
 def test_agent_includes(generator) -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        source = write_sample_agent(directory, SAMPLE_HEAD, "Before.\n<!-- @include shared/rule.md -->\nAfter.\n",
-                                    "Skill start.\n<!-- @include shared/rule.md -->\n")
+        source = write_sample_agent(directory, SAMPLE_HEAD, "Before.\n<!-- @include shared/rule.md -->\nAfter.\n<!-- @include shared/roles/sample.md -->\n",
+                                    "Role start.\n<!-- @include shared/rule.md -->\n")
         head = "---\n" + SAMPLE_HEAD + "---\n\n"
         _, codex_text = generator.render_codex_agent(source)
         _, claude_text = generator.render_claude_agent(source)
-        if tomllib.loads(codex_text)["developer_instructions"] != "Before.\nShared rule.\nAfter.\n\nSkill start.\nShared rule.\n" or "Shared rule." not in claude_text:
-            raise ValueError("agent and skill includes were not expanded for the runtimes")
+        if tomllib.loads(codex_text)["developer_instructions"] != "Before.\nShared rule.\nAfter.\nRole start.\nShared rule.\n" or "Role start.\nShared rule." not in claude_text:
+            raise ValueError("agent and role-file includes were not expanded for the runtimes")
         for text in (
             head + "<!-- @include shared/missing.md -->\n",
             head + "<!-- @include ../outside.md -->\n",
@@ -622,7 +625,7 @@ def test_effort_overrides(generator) -> None:
     def write(directory: str, extra: str) -> Path:
         return write_sample_agent(
             directory,
-            f"name: sample\ndescription: Sample.\nskill: sample\nagy-tier: pro\neffort: medium\n{extra}codex-model: gpt-5.6-terra\ncodex-sandbox: read-only\n",
+            f"name: sample\ndescription: Sample.\nagy-tier: pro\neffort: medium\n{extra}codex-model: gpt-5.6-terra\ncodex-sandbox: read-only\n",
             "Instruction.\n",
         )
 
@@ -660,17 +663,21 @@ def test_effort_overrides(generator) -> None:
 @pytest.mark.core
 def test_agy_agents(root: Path, generator) -> None:
     with tempfile.TemporaryDirectory() as directory:
-        source = write_sample_agent(directory, SAMPLE_HEAD + "claude-tools: Read, Grep, Bash, Skill, WebSearch, Agent\n", "Follow your role skill.\n", "Role method.\n")
+        source = write_sample_agent(directory, SAMPLE_HEAD + "claude-tools: Read, Grep, Bash, Skill, WebSearch, Agent\n", "<!-- @include shared/roles/sample.md -->\n")
         name, text = generator.render_agy_agent(source)
         frontmatter = yaml.safe_load(text.split("---", 2)[1])
         if name != "sample.md" or frontmatter != {
                 "name": "sample", "description": "Sample.", "model": "pro", "commandExecutionPolicy": "sandbox",
-                "tools": ["read_file", "run_command", "search_web", "invoke_subagent"]}:
+                "tools": ["read_file", "run_command", "search_web", "invoke_subagent", "send_message", "manage_subagents"]}:
             raise ValueError(f"agy frontmatter: {name} {frontmatter}")
-        if text.split("---", 2)[2] != "\n\nFollow your role skill.\n\nRole method.\n":
-            raise ValueError("an agy agent holds its body and the skill text inlined, not a skills: field")
+        if text.split("---", 2)[2] != "\n\nRole method.\n":
+            raise ValueError("an agy agent holds its expanded method, not a skills: field")
+        empty = generator.render_agy_agent(write_sample_agent(directory, SAMPLE_HEAD + "claude-tools: Skill, Grep\n", "Body.\n"))[1]
+        if yaml.safe_load(empty.split("---", 2)[1])["tools"] != []:
+            raise ValueError("an agy agent whose tools all drop out renders an empty list, not null")
+        generator.render_agy_agent(write_sample_agent(directory, SAMPLE_HEAD + "agy-model: some-model\n", "Body.\n"))
         for head, what in ((SAMPLE_HEAD + "claude-tools: Read, Telepathy\n", "unknown tool"), (SAMPLE_HEAD.replace("pro", "huge"), "unknown tier"),
-                           (SAMPLE_HEAD.replace("agy-tier: pro\n", ""), "missing tier")):
+                           (SAMPLE_HEAD.replace("agy-tier: pro\n", ""), "missing tier"), (SAMPLE_HEAD + "agy-model:\n", "empty agy-model")):
             try:
                 generator.render_agy_agent(write_sample_agent(directory, head, "Body.\n"))
             except ValueError:
@@ -680,7 +687,7 @@ def test_agy_agents(root: Path, generator) -> None:
     agents = generator.expected_outputs(root / "definitions", "agy")
     if set(agents) != {path.stem + ".md" for path in (root / "definitions").glob("*.md")}:
         raise ValueError(f"agy agents: {sorted(agents)}")
-    known = set(generator.AGY_TOOLS.values())
+    known = {tool for tools in generator.AGY_TOOLS.values() for tool in tools}
     for filename, content in agents.items():
         if not set(yaml.safe_load(content.split("---", 2)[1])["tools"]) <= known:
             raise ValueError(f"{filename}: tools outside the mapped agy names")
@@ -690,25 +697,23 @@ def test_agy_agents(root: Path, generator) -> None:
 
 
 @pytest.mark.core
-def test_agent_skill(generator) -> None:
+def test_agent_role_file(generator) -> None:
     with tempfile.TemporaryDirectory() as directory:
-        source = write_sample_agent(directory, SAMPLE_HEAD, "Follow your role skill.\n", "Role method.\n")
+        source = write_sample_agent(directory, SAMPLE_HEAD, "<!-- @include shared/roles/sample.md -->\n")
         _, claude_text = generator.render_claude_agent(source)
-        claude = yaml.safe_load(claude_text.split("---", 2)[1])
-        if claude["skills"] != ["sample"] or "Role method." in claude_text:
-            raise ValueError("a Claude agent preloads its skill and does not inline it")
+        if "skills" in yaml.safe_load(claude_text.split("---", 2)[1]) or not claude_text.endswith("\n\nRole method.\n"):
+            raise ValueError("a Claude agent holds its expanded method and preloads no skill")
         _, codex_text = generator.render_codex_agent(source)
-        if tomllib.loads(codex_text)["developer_instructions"] != "Follow your role skill.\n\nRole method.\n":
-            raise ValueError("a Codex agent holds its body and the skill text without frontmatter")
-        for head, needle in ((SAMPLE_HEAD.replace("skill: sample", "skill: absent"), "absent"), (SAMPLE_HEAD.replace("skill: sample\n", ""), "skill")):
-            broken = write_sample_agent(directory, head, "Body.\n")
-            try:
-                generator.render_codex_agent(broken)
-            except ValueError as error:
-                if "sample.md" not in str(error) or needle not in str(error):
-                    raise ValueError(f"the failure must name the definition and the skill: {error}")
-                continue
-            raise ValueError(f"a definition without a usable skill was accepted: {needle}")
+        if tomllib.loads(codex_text)["developer_instructions"] != "Role method.\n":
+            raise ValueError("a Codex agent holds its expanded method")
+        (Path(directory) / "skills" / "shared" / "roles" / "sample.md").unlink()
+        try:
+            generator.render_codex_agent(source)
+        except ValueError as error:
+            if "sample.md" not in str(error):
+                raise ValueError(f"the failure must name the missing role file: {error}")
+        else:
+            raise ValueError("a definition including a missing role file was accepted")
 
 
 def run_hook(
@@ -731,6 +736,15 @@ def hook_context(result: dict[str, object] | None) -> str:
     return result["hookSpecificOutput"].get("additionalContext", "") if result is not None else ""
 
 
+def _session_environment() -> tuple[str, ...]:
+    """The session variables the board owns (board.SESSION_ENVIRONMENT): every fixture scrubs them all, so a new CLI's variable is covered."""
+    loader = importlib.machinery.SourceFileLoader("board_session_environment", str(Path(__file__).resolve().parent / "board"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module.SESSION_ENVIRONMENT
+
+
+NO_SESSION = {name: "" for name in _session_environment()}
 SESSION = "01a1641b-8b02-7501-984d-a93f189276fd"
 SESSION_ACTOR = "189276fd"
 
@@ -738,19 +752,13 @@ SESSION_ACTOR = "189276fd"
 def as_session(session: str, tool: str = "claude") -> dict[str, str]:
     """The environment an agent session's commands see."""
     if tool == "codex":
-        return {"CLAUDE_CODE_SESSION_ID": "", "CODEX_SESSION_ID": session, "CODEX_THREAD_ID": session}
-    return {"CLAUDE_CODE_SESSION_ID": session, "CODEX_SESSION_ID": "", "CODEX_THREAD_ID": ""}
+        return {**NO_SESSION, "CODEX_SESSION_ID": session, "CODEX_THREAD_ID": session}
+    return {**NO_SESSION, "CLAUDE_CODE_SESSION_ID": session}
 
 
 def session_env(state_dir: str) -> dict[str, str]:
     # Each fixture chooses its identity independently of the invoking agent.
-    return {
-        "CLAUDE_CODE_SESSION_ID": "",
-        "CODEX_THREAD_ID": "",
-        "CODEX_SESSION_ID": "",
-        "ANTIGRAVITY_CONVERSATION_ID": "",
-        "AGENT_SESSION_STATE_DIR": state_dir,
-    }
+    return {**NO_SESSION, "AGENT_SESSION_STATE_DIR": state_dir}
 
 
 def fake_board(base: Path, name: str = "proj", printed: Path | None = None) -> tuple[Path, dict[str, str]]:
@@ -781,9 +789,9 @@ def test_session_registry_agy(root: Path) -> None:
         if tool_of(conversation, ANTIGRAVITY_CONVERSATION_ID=conversation) != "agy":
             raise ValueError("a session with only ANTIGRAVITY_CONVERSATION_ID registers as agy")
         # agy's variable is the weakest: a session started from Claude or Codex keeps its own, so the precedence stays as before.
-        if tool_of(SESSION, ANTIGRAVITY_CONVERSATION_ID=conversation, **as_session(SESSION)) != "claude":
+        if tool_of(SESSION, **{**as_session(SESSION), "ANTIGRAVITY_CONVERSATION_ID": conversation}) != "claude":
             raise ValueError("Claude's variable wins over agy's")
-        if tool_of(SESSION, ANTIGRAVITY_CONVERSATION_ID=conversation, **as_session(SESSION, "codex")) != "codex":
+        if tool_of(SESSION, **{**as_session(SESSION, "codex"), "ANTIGRAVITY_CONVERSATION_ID": conversation}) != "codex":
             raise ValueError("Codex's variable wins over agy's")
         scratch = subprocess.run([str(root / "bin" / "scratch"), "dir"], env={**env, "BEADS_ACTOR": "", "ANTIGRAVITY_CONVERSATION_ID": conversation, "HOME": state_dir},
                                  text=True, capture_output=True, check=True)
@@ -2381,7 +2389,7 @@ def test_shared_board(root: Path) -> None:
                          (["field", "apply", "x"], True)):
         expect(board.writes(argv) == writes, "which commands write", argv)
     entries = [{"actor": "lead0001", "role": "lead"}, {"actor": "solo0001", "role": "solo"}, {"actor": "agnt0001", "role": "agent"}]
-    with patch.object(board, "registrations", lambda: (entries, set())), patch.dict(os.environ, {name: "" for name in board.SESSION_ENVIRONMENT}):  # None: a person's terminal
+    with patch.object(board, "registrations", lambda: (entries, set())), patch.dict(os.environ, NO_SESSION):  # None: a person's terminal
         for actor, allowed in (("lead0001", True), ("solo0001", True), ("agnt0001", False), ("gone0001", False), ("lead0001/wrkr", False), (None, True)):
             with patch.object(board, "derived_actor", lambda: actor):
                 expect(board.may_attend() == allowed, "may_attend", actor)
@@ -2816,7 +2824,7 @@ def loaded_board(root: Path, tmp_path: Path):
         # a command sees the lock held only where a test sets board._write_lock itself. The lock is the real-bd suite's (t_lock).
         with patch.object(board.subprocess, "run", fake), patch.object(board, "board_write_lock", fake_write_lock), \
                 patch.object(board, "utcnow", lambda: datetime.fromisoformat(shift_dates(now))), patch.object(board, "has_board", lambda: True), \
-                patch.dict(os.environ, {"BEADS_ACTOR": actor, "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), \
+                patch.dict(os.environ, {"BEADS_ACTOR": actor, **NO_SESSION}), \
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             try:
                 code = board.main(argv)
@@ -4021,7 +4029,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 # one: not marked gone, not allowed to move items (the other sessions are unaffected).
                 solo_file = Path(state_dir, "0000-solo0001.json")
                 solo_text = solo_file.read_text(encoding="utf-8")
-                with patch.dict(os.environ, {"BEADS_ACTOR": "solo0001", "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), \
+                with patch.dict(os.environ, {"BEADS_ACTOR": "solo0001", **NO_SESSION}), \
                         patch.object(board.subprocess, "run", Fake(fixture)):
                     if board.may_attend() is not True:
                         raise ValueError("a registered solo session must be allowed to move items")
@@ -5048,7 +5056,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 def bd_create(*extra, deck=None):
                     fake_bd, out_bd, err_bd = deck or Fake(topical), io.StringIO(), io.StringIO()
                     with patch.object(board.subprocess, "run", fake_bd), patch.object(board, "has_board", lambda: True), patch.object(board, "ensure_server", lambda *a: None), \
-                            patch.dict(os.environ, {"BEADS_ACTOR": "lead0001", "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), \
+                            patch.dict(os.environ, {"BEADS_ACTOR": "lead0001", **NO_SESSION}), \
                             contextlib.redirect_stdout(out_bd), contextlib.redirect_stderr(err_bd):
                         code_bd = board.main(["ask", "t", "--body-file", str(description_file), *extra])
                     return code_bd, out_bd.getvalue(), err_bd.getvalue(), fake_bd
@@ -5172,7 +5180,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                 def bd_make(*argv, deck=None):
                     fake_bd, out_bd, err_bd = deck or Creating(list(mine_rows)), io.StringIO(), io.StringIO()
                     with patch.object(board.subprocess, "run", fake_bd), patch.object(board, "has_board", lambda: True), patch.object(board, "ensure_server", lambda *a: None), \
-                            patch.dict(os.environ, {"BEADS_ACTOR": "lead0001", "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), \
+                            patch.dict(os.environ, {"BEADS_ACTOR": "lead0001", **NO_SESSION}), \
                             contextlib.redirect_stdout(out_bd), contextlib.redirect_stderr(err_bd):
                         code_bd = board.main(["task", "T", "--body-file", str(description_file), *argv])
                     return code_bd, out_bd.getvalue(), err_bd.getvalue(), fake_bd
@@ -5204,7 +5212,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                     plan_file.write_text(json.dumps(plan), encoding="utf-8")
                     fake_bd, out_bd, err_bd = deck or Graphing(list(mine_rows)), io.StringIO(), io.StringIO()
                     with patch.object(board.subprocess, "run", fake_bd), patch.object(board, "has_board", lambda: True), patch.object(board, "ensure_server", lambda *a: None), \
-                            patch.dict(os.environ, {"BEADS_ACTOR": "lead0001", "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), \
+                            patch.dict(os.environ, {"BEADS_ACTOR": "lead0001", **NO_SESSION}), \
                             contextlib.redirect_stdout(out_bd), contextlib.redirect_stderr(err_bd):
                         code_bd = board.main(["create", "--graph", str(plan_file), *extra])
                     return code_bd, out_bd.getvalue(), err_bd.getvalue(), fake_bd
@@ -5612,14 +5620,14 @@ def test_board(root: Path, board_env, part: str) -> None:
                                 raise ValueError(f"board {argv[0]} of a gone session's hold by {who} (deciding: {allowed}): {code} {fake.writes()}")
                 # A caller that passes check=False reads a refusal as a failed write, never as an exception.
                 fake = Fake(fixture)
-                with patch.dict(os.environ, {"BEADS_ACTOR": "cccc3333", "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}), patch.object(board.subprocess, "run", fake):
+                with patch.dict(os.environ, {"BEADS_ACTOR": "cccc3333", **NO_SESSION}), patch.object(board.subprocess, "run", fake):
                     refused = board.move(dict(next(i for i in fixture if i["id"] == ids["Held task"])), "close", reason=reason, check=False)
                 if refused.returncode == 0 or fake.writes() or "aaaa1111/build-12345678" not in refused.stderr:
                     raise ValueError(f"move(check=False) must return a refusal as a failed result and write nothing: {refused} {fake.writes()}")
                 # A lost compare-and-set on a close is a failed result under check=False too, never an exception; a close bd refuses leaves no outcome
                 # or reason on the record, which stays open.
                 held_row = lambda: dict(next(i for i in fixture if i["id"] == ids["Held task"]))
-                as_holder = patch.dict(os.environ, {"BEADS_ACTOR": "aaaa1111", "CODEX_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""})
+                as_holder = patch.dict(os.environ, {"BEADS_ACTOR": "aaaa1111", **NO_SESSION})
                 fake = Fake(fixture, refuse={ids["Held task"]})
                 with as_holder, patch.object(board.subprocess, "run", fake):
                     lost = board.move(held_row(), "close", reason=reason, check=False)
@@ -9674,7 +9682,7 @@ def test_board_actor(board_env) -> None:
                           ({"CODEX_SESSION_ID": "s-1234abcd", "CODEX_THREAD_ID": "s-1234abcd"}, "1234abcd"),
                           ({"CODEX_SESSION_ID": "s-1234abcd", "CODEX_THREAD_ID": "t-5678ef01"}, "1234abcd/5678ef01"),
                           ({"CLAUDE_CODE_SESSION_ID": "c-9999aaaa"}, "9999aaaa"), ({}, None)):
-        clean = {"BEADS_ACTOR": "", "CODEX_SESSION_ID": "", "CODEX_THREAD_ID": "", "CLAUDE_CODE_SESSION_ID": ""}
+        clean = {"BEADS_ACTOR": "", **NO_SESSION}
         with patch.dict(os.environ, {**clean, **env}):
             if board.derived_actor() != expected:
                 raise ValueError(f"board derived {board.derived_actor()!r} from {env}, expected {expected!r}")
@@ -10627,7 +10635,7 @@ def console_contract_states(root: Path) -> dict:
     the console's tests parse exactly these, so a shape change on either side fails a test."""
     states = {}
     with tempfile.TemporaryDirectory() as tmp:
-        env = {**os.environ, "AGENT_SESSION_STATE_DIR": tmp, "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": "", "HOME": tmp,
+        env = {**os.environ, "AGENT_SESSION_STATE_DIR": tmp, **NO_SESSION, "HOME": tmp,
                "XDG_DATA_HOME": f"{tmp}/xdg-data", "XDG_STATE_HOME": f"{tmp}/xdg-state"}
 
         def run(*args, stdin=None, cwd=tmp, prepass=True):
@@ -10744,7 +10752,7 @@ def test_default_records(root: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp).resolve()
         data, state = tmp / "data", tmp / "state"
-        env = {**os.environ, "AGENT_SESSION_STATE_DIR": str(tmp / "sessions"), "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": "", "HOME": str(tmp / "home"),
+        env = {**os.environ, "AGENT_SESSION_STATE_DIR": str(tmp / "sessions"), **NO_SESSION, "HOME": str(tmp / "home"),
                "XDG_DATA_HOME": str(data), "XDG_STATE_HOME": str(state)}
         repo, worktree, plain = tmp / "proj", tmp / "proj-wt", tmp / "plain"
         plain.mkdir()
@@ -10763,7 +10771,7 @@ def test_default_records(root: Path) -> None:
 
         # r20-q99: `protocol records` prints the folder, from the repo and a worktree, with no session and no round
         for cwd in (repo, worktree):
-            code, out, err = engine.cli.run_cli(["records"], {**env, "CLAUDE_CODE_SESSION_ID": ""}, cwd, "")
+            code, out, err = engine.cli.run_cli(["records"], {**env, **NO_SESSION}, cwd, "")
             if code != 0 or out.strip() != str(folder):
                 raise ValueError(f"protocol records prints the records folder in {cwd} (exit {code}, want {folder}): {out}{err}")
         code, out, err = release("--no-board", cwd=repo)
@@ -10834,7 +10842,7 @@ def test_prepass(root: Path) -> None:
         (repo / ".beads").mkdir(parents=True)
         fake.write_text(FAKE_BOARD, encoding="utf-8")
         fake.chmod(0o755)
-        env = {**os.environ, "AGENT_SESSION_STATE_DIR": str(tmp / "state"), "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": "", "HOME": str(tmp),
+        env = {**os.environ, "AGENT_SESSION_STATE_DIR": str(tmp / "state"), **NO_SESSION, "HOME": str(tmp),
                "XDG_DATA_HOME": str(tmp / "xdg-data"), "XDG_STATE_HOME": str(tmp / "xdg-state"),
                "PROTOCOL_BOARD": str(fake), "FAKE_BOARD_CONFIG": str(config)}
 
@@ -10921,7 +10929,7 @@ def test_prepass(root: Path) -> None:
         if view()["subject"] != "Cache design" or "Topic: Cache: pick one." not in out:
             raise ValueError(f"--subject and --topic must both stay on the round:\n{out}")
         call("abandon")
-        codex = {**env, "CLAUDE_CODE_SESSION_ID": "", "CODEX_SESSION_ID": "0000-codexpre", "CODEX_THREAD_ID": "0000-codexpre"}
+        codex = {**env, **as_session("0000-codexpre", "codex")}
         code, out, err = engine.cli.run_cli(["start", "round", "--no-board", "--subject", "Cache design"], codex, tmp,
                                             json.dumps({"points": ["Which cache?"]}))
         if code != 0 or "Run the step-back skill now with the argument `goal decisions; pre-pass on Cache design`" not in out:
@@ -17038,7 +17046,7 @@ with patch('os.path.expanduser', lambda path: os.path.join(fixture_root, path[2:
         transcript(parent)
         warm_path = transcript(worker, age=5, parent_thread_id=parent, agent_role="verify", agent_nickname="Warm fixture")
         transcript(expired, age=35, parent_thread_id=parent, agent_role="review", agent_nickname="Expired fixture")
-        env = {**os.environ, "CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": parent, "CODEX_SESSION_ID": ""}
+        env = {**os.environ, **NO_SESSION, "CODEX_THREAD_ID": parent}
 
         def invoke(*arguments, **overrides):
             return subprocess.run([sys.executable, "-B", "-c", bootstrap, str(fixture_root), str(helper), *arguments],
@@ -17719,7 +17727,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         with patch.object(board.subprocess, "run", fake), patch.object(board, "has_board", lambda: True), patch.object(board, "ensure_server", lambda *a: None), \
                 patch.object(board, "report_error", reported), \
                 patch.object(board, "find_shared", lambda directory=None: shared), patch.object(board.sys, "stdin", io.StringIO(stdin)), \
-                patch.dict(os.environ, {"BEADS_ACTOR": actor or "", "CODEX_SESSION_ID": "", "CODEX_THREAD_ID": "", "CLAUDE_CODE_SESSION_ID": "", **(env or {})}), \
+                patch.dict(os.environ, {"BEADS_ACTOR": actor or "", **NO_SESSION, **(env or {})}), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 code = board.main(argv)

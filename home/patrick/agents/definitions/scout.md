@@ -5,7 +5,6 @@ description: >-
   defined, who calls Y, what config Z says); returns the answer with source
   locations. A broad map is explore's; keep single-command checks in the
   invoking conversation.
-skill: scout
 agy-tier: flash
 effort: medium
 claude-tools: Read, Write, Grep, Glob, Bash, Skill
@@ -15,4 +14,4 @@ codex-sandbox: workspace-write
 codex-model: gpt-6-luna
 ---
 
-Follow your role skill.
+<!-- @include shared/roles/scout.md -->

@@ -978,7 +978,7 @@ def rehearse() -> int:
     exported = read('bd', 'export')
     prefix, carried = config_value('issue_prefix'), {name: config_value(f'custom.board.{name}') for name in ('target', 'setup', 'checks', 'look', 'view')}
     env = {key: value for key, value in os.environ.items()  # the copy must never be this board, and it is worked as a person's
-           if key not in ('BEADS_DIR', 'BEADS_DB', 'BEADS_ACTOR', 'CODEX_SESSION_ID', 'CODEX_THREAD_ID', 'CLAUDE_CODE_SESSION_ID')}
+           if key not in ('BEADS_DIR', 'BEADS_DB', 'BEADS_ACTOR', *BOARD_MODULE.SESSION_ENVIRONMENT)}
     here = Path(__file__).resolve()
     checkpoints = here.with_name('convert-design-checkpoints.py')
     rows = [json.loads(line) for line in exported.splitlines() if line.strip()]

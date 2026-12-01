@@ -5,7 +5,6 @@ description: >-
   settle, within an agreed scope. Chooses local reversible approaches and
   returns consequential contract or scope decisions to the invoker; everyday
   implementation stays with build.
-skill: craft
 agy-tier: pro
 effort: medium
 claude-model: opus
@@ -13,4 +12,4 @@ codex-sandbox: workspace-write
 codex-model: gpt-6.2-sol
 ---
 
-Follow your role skill.
+<!-- @include shared/roles/craft.md -->

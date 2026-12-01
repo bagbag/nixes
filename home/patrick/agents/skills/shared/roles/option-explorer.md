@@ -1,9 +1,3 @@
----
-name: option-explorer
-description: Develops the option space into materially different approaches; the option-explorer agent's method.
-disable-model-invocation: true
----
-
 # Option explorer
 
 Develop the option space into materially different approaches for the decision

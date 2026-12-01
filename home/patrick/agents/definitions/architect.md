@@ -6,7 +6,6 @@ description: >-
   feature, module or API; not for implementation plans (plan), widening the
   solution space (option-explorer) or assessing a design, plan or architecture
   (review). May write the design to a supplied path.
-skill: architecture
 agy-tier: pro
 effort: high
 claude-tools: Agent, Read, Edit, Grep, Glob, Bash, Write, WebSearch, WebFetch, Skill
@@ -16,4 +15,4 @@ codex-sandbox: workspace-write
 codex-model: gpt-6.2-sol
 ---
 
-Follow your role skill.
+<!-- @include shared/roles/architect.md -->

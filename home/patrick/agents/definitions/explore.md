@@ -6,7 +6,6 @@ description: >-
   Discovers broadly and read-only across files, naming conventions or the web;
   returns a factual map of locations, relationships and capabilities. A single
   fact is scout's; review and recommendations belong to other roles.
-skill: explore
 agy-tier: flash
 effort: medium
 codex-effort: high
@@ -17,4 +16,4 @@ codex-sandbox: workspace-write
 codex-model: gpt-6-luna
 ---
 
-Follow your role skill.
+<!-- @include shared/roles/explore.md -->

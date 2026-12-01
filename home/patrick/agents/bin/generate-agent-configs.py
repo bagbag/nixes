@@ -14,7 +14,6 @@ from pathlib import Path
 REQUIRED_FIELDS = {
     "name",
     "description",
-    "skill",
     "agy-tier",
     "effort",
     "codex-model",
@@ -34,15 +33,16 @@ OPTIONAL_FIELDS = {
 
 CLAUDE_HOOKS = {"readonly-bash"}
 AGY_TIERS = {"inherit", "flash", "pro"}
-# Claude tool name -> agy tool name (agy 1.5.20). agy has no counterpart for the rest; its run_command covers them. A name in
-# neither table fails generation: agy hangs on an unknown tool name in `tools`.
+# Claude tool name -> agy tool names (agy 1.5.21). agy has no counterpart for the rest; its run_command covers them. A name in
+# neither table fails generation: agy rejects an unknown tool name, and older versions hung on it. Agent also carries
+# send_message and manage_subagents (continuing and managing the subagents it starts).
 AGY_TOOLS = {
-    "Read": "read_file",
-    "Edit": "edit_file",
-    "Write": "write_file",
-    "Bash": "run_command",
-    "WebSearch": "search_web",
-    "Agent": "invoke_subagent",
+    "Read": ("read_file",),
+    "Edit": ("edit_file",),
+    "Write": ("write_file",),
+    "Bash": ("run_command",),
+    "WebSearch": ("search_web",),
+    "Agent": ("invoke_subagent", "send_message", "manage_subagents"),
 }
 AGY_UNMAPPED_TOOLS = {"Grep", "Glob", "WebFetch", "Skill"}
 CODEX_SANDBOXES = {"read-only", "workspace-write"}
@@ -64,8 +64,8 @@ def _load_skill_expander():
     return module
 
 
-def parse_agent(path: Path) -> tuple[dict[str, str], str, str]:
-    """(frontmatter, body, role skill text without its frontmatter)."""
+def parse_agent(path: Path) -> tuple[dict[str, str], str]:
+    """(frontmatter, body), includes expanded."""
     # Includes resolve against the skills tree beside the definitions directory, like skills' own.
     skills_dir = path.resolve().parent.parent / "skills"
     text = _load_skill_expander().expand_markdown(path, skills_dir)
@@ -120,13 +120,7 @@ def parse_agent(path: Path) -> tuple[dict[str, str], str, str]:
     ):
         raise ValueError(f"{path}: unsupported claude-hooks")
 
-    skill_path = skills_dir / metadata["skill"] / "SKILL.md"
-    if not skill_path.is_file():
-        raise ValueError(f"{path}: skill '{metadata['skill']}' has no {skill_path}")
-    skill_parts = _load_skill_expander().expand_markdown(skill_path, skills_dir).split("---", 2)
-    if len(skill_parts) != 3 or skill_parts[0].strip():
-        raise ValueError(f"{skill_path}: expected YAML frontmatter")
-    return metadata, parts[2].strip() + "\n", skill_parts[2].strip() + "\n"
+    return metadata, parts[2].strip() + "\n"
 
 
 def resolve_effort(path: Path, metadata: dict[str, str], target: str) -> str:
@@ -147,9 +141,7 @@ def toml_multiline_literal(value: str) -> str:
 
 
 def render_codex_agent(source: Path) -> tuple[str, str]:
-    metadata, body, skill = parse_agent(source)
-    # Codex agents load no skill: the text goes in.
-    instructions = body + "\n" + skill
+    metadata, instructions = parse_agent(source)
     name = metadata.get("codex-name", metadata["name"])
     filename = f"{name}.toml"
     rendered = "\n".join(
@@ -170,7 +162,7 @@ def render_codex_agent(source: Path) -> tuple[str, str]:
 
 
 def render_claude_agent(source: Path) -> tuple[str, str]:
-    metadata, instructions, _ = parse_agent(source)
+    metadata, instructions = parse_agent(source)
     name = metadata.get("claude-name", metadata["name"])
     frontmatter = [
         "---",
@@ -186,8 +178,6 @@ def render_claude_agent(source: Path) -> tuple[str, str]:
     if "claude-model" in metadata:
         frontmatter.append(f"model: {metadata['claude-model']}")
     frontmatter.append(f"effort: {resolve_effort(source, metadata, 'claude')}")
-    # A subagent preloads the full skill text, manual-only included.
-    frontmatter.extend(["skills:", f"  - {metadata['skill']}"])
     if metadata.get("claude-hooks") == "readonly-bash":
         frontmatter.extend(
             [
@@ -206,21 +196,22 @@ def render_claude_agent(source: Path) -> tuple[str, str]:
 
 def agy_tools(path: Path, metadata: dict[str, str]) -> list[str]:
     if "claude-tools" not in metadata:
-        return list(AGY_TOOLS.values())
+        return [tool for tools in AGY_TOOLS.values() for tool in tools]
     tools: list[str] = []
     for claude_tool in (name.strip() for name in metadata["claude-tools"].split(",")):
         if claude_tool in AGY_UNMAPPED_TOOLS:
             continue
         if claude_tool not in AGY_TOOLS:
             raise ValueError(f"{path}: no agy tool for claude-tools entry '{claude_tool}'")
-        tools.append(AGY_TOOLS[claude_tool])
+        tools.extend(AGY_TOOLS[claude_tool])
     return tools
 
 
 def render_agy_agent(source: Path) -> tuple[str, str]:
-    metadata, body, skill = parse_agent(source)
+    metadata, body = parse_agent(source)
     name = metadata["name"]
-    # agy `skills:` loads only the skill's description, so the text goes in, as for Codex. The sandbox policy is agy's default.
+    # The sandbox policy is agy's default.
+    tools = agy_tools(source, metadata)
     frontmatter = [
         "---",
         f"name: {name}",
@@ -229,13 +220,12 @@ def render_agy_agent(source: Path) -> tuple[str, str]:
             f"  {line}"
             for line in textwrap.wrap(metadata["description"], width=76, break_on_hyphens=False)
         ),
-        "tools:",
-        *(f"  - {tool}" for tool in agy_tools(source, metadata)),
+        *(["tools:", *(f"  - {tool}" for tool in tools)] if tools else ["tools: []"]),
         f"model: {metadata['agy-tier']}",
         "commandExecutionPolicy: sandbox",
         "---",
         "",
-        body + "\n" + skill,
+        body,
     ]
     return f"{name}.md", "\n".join(frontmatter)
 

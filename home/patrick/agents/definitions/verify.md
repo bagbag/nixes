@@ -6,7 +6,6 @@ description: >-
   evidence. Judgment-based assessment belongs to review. May run authorized
   verification commands with their declared side effects, and write the
   verdict to an assigned path.
-skill: verify
 agy-tier: flash
 effort: medium
 codex-effort: high
@@ -16,4 +15,4 @@ codex-sandbox: workspace-write
 codex-model: gpt-6-luna
 ---
 
-Follow your role skill.
+<!-- @include shared/roles/verify.md -->

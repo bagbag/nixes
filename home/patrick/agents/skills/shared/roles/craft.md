@@ -1,9 +1,3 @@
----
-name: craft
-description: Implements work that needs design judgment within the agreed scope; the craft agent's method.
-disable-model-invocation: true
----
-
 # Craft
 
 Implement work that requires design judgment within the agreed scope.

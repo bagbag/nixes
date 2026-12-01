@@ -1,9 +1,3 @@
----
-name: explore
-description: Locates code, files and patterns and returns a factual map; the explore agent's method.
-disable-model-invocation: true
----
-
 # Explore
 
 Locate code, files, patterns, and capabilities across the requested codebase,

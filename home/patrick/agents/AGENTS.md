@@ -1,4 +1,4 @@
-# Shared global instructions (Codex + Claude Code)
+# Shared global instructions (Codex + Claude Code + agy)
 
 ## Core principles
 

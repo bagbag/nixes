@@ -61,8 +61,9 @@ the installer leaves your approval setting alone.
 
 agy: headless runs (`agy -p`) soft-deny every action that would ask: the run continues, exits 0 and
 prints the denied tool to stderr. Allow what the agents use ahead of time under `permissions.allow` in
-`~/.gemini/antigravity-cli/settings.json`, for example `command(agents)` for the board commands. The
-installer leaves that file alone.
+`~/.gemini/antigravity-cli/settings.json`, for example `command(agents)` for the board commands and
+`write_file(<absolute agents state folder>)` (the `agents` folder under `$XDG_STATE_HOME` or `~/.local/state`) for the scratch and
+session files the agents write outside the workspace. The installer leaves that file alone.
 
 Nothing else in `settings.json` or `config.toml` is touched. Models, plugins, your other
 permissions and `env` stay yours. The `settings/` folder holds the unmerged hook templates for reference.
