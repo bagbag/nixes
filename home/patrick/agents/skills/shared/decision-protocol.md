@@ -120,7 +120,7 @@ for each when asked or recorded:
   correctness, a consumer need); name the strongest unlisted one and why it
   fails or was added. A simpler option fails realistic integrity or a consumer
   need only on a failure shown by a fact (source, run, count, incident) or a
-  consumer case the person or the goal names; on a supposed failure, recommend
+  consumer case the user or the goal names; on a supposed failure, recommend
   the simpler option or lean on preference.
 - **Not a preference** (`notPreference`): the choice does not depend on what
   the user values.
@@ -135,10 +135,10 @@ for each when asked or recorded:
 Otherwise it is a lean that names its cause: `preference` (what the choice
 depends on) or `evidence` (a fact no read or run within reach settles; name
 what you read or ran and what it lacked, or why the check is out of reach,
-such as the person's environment or data or a costly or irreversible run).
+such as the user's environment or data or a costly or irreversible run).
 Before a lean goes out, and again on Think more, aim it at strong: redo the
 question from scratch, walk a realistic consumer through it, and read, probe
-or count what settles the deciding fact. A lean still resting on the person's
+or count what settles the deciding fact. A lean still resting on the user's
 values then asks the value question as its text, options unchanged, still
 recommending on merits, with `flipsIf` naming what they would have to value to
 pick another option. Write the marks as `strong: <option>`,
