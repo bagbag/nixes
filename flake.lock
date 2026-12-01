@@ -395,11 +395,11 @@
         "sleepless": "sleepless"
       },
       "locked": {
-        "lastModified": 1796075287,
-        "narHash": "sha256-MasX+1cSu+XDGCwSKUts/yqe9yjpzpa2e56RoVGz8s4=",
+        "lastModified": 1796123372,
+        "narHash": "sha256-VDApCqH/dJcjzJ8mjsBSWAiA3CwGZGO35Yp86aMggQs=",
         "owner": "bagbag",
         "repo": "nstdl",
-        "rev": "87876edb3d473f805e1e0b289dad545c829e030d",
+        "rev": "7d7f4766e098f0c9faf7db75893cdcdcc9b450c5",
         "type": "github"
       },
       "original": {
