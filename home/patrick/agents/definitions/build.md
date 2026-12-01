@@ -8,7 +8,6 @@ description: >-
   plan cannot settle, goes to craft.
 model-tier: mid
 codex-model-tier: small
-agy-model-tier: small
 effort: medium
 codex-effort: high
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, Skill
