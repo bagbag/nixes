@@ -607,6 +607,7 @@ MOVES = (
     Move('claim', CR_GROUP, ('in_review',), '=', '-', 'you', ('agent+non-author',)),
     Move('claim', CR_GROUP, ('passed',), '=', '-', 'you', ('agent',)),
     Move('claim for work', CR_GROUP, ('open',), '=', 'you', 'you', ('agent',)),  # the planner's own hold becomes work (hold plan -> work)
+    Move('claim to return', CR_GROUP, ('in_review',), '=', '-', 'you', ('planner',)),  # return --ruling's reservation: no review, so no author check
     Move('take', CR_GROUP, _ANY_CR, '=', '*', 'you', ('agent+holder+non-author', 'agent+deciding+gone+non-author')),
     Move('unclaim', CR_GROUP, _ANY_CR, '=', '*', '-', FREE_HOLD),
     Move('handover', CR_GROUP, ('open',), 'in_review', 'you', '-', ('agent',), ('in-work', 'items-closed', 'not-open-for-review')),
@@ -6639,15 +6640,11 @@ def request_review(board: Board, args) -> int:
     return 0
 
 
-PLANNER_RETURN = frozenset({'non-author'})
-
-
 def reserve_planner_return(board: Board, cr: dict, ruling_id: str, actor: str) -> None:
     """Reserve an unclaimed review before returning it for a ruling."""
     if cr['status'] != 'in_review':  # the return --ruling row's From, read before the claim that reserves it (the row's Held is then the caller)
         raise refuse('status.return', f"{cr['id']}: --ruling requires an unclaimed change request in review")
-    # A return is no review verdict: the review claim's author check does not apply to this reservation.
-    move(cr, 'claim', board=board, actor=actor, agreed=PLANNER_RETURN, write=False)  # unheld, by an agent session (status.row)
+    move(cr, 'claim to return', board=board, actor=actor, write=False)  # unheld, by a planner session (status.row)
     if why := table_refusal(board, cr, 'return --ruling'):  # status.who-planner: the row's Who, before any write
         raise why
     ruling = board.by_id.get(ruling_id) or {}
@@ -6657,7 +6654,7 @@ def reserve_planner_return(board: Board, cr: dict, ruling_id: str, actor: str) -
         raise refusal
     if not any(ruling_id in board.blockers.get(item['id'], ()) for item in board.cr_items(cr['id'])):
         raise refuse('status.return', f'{ruling_id}: it does not hold any open item of {cr["id"]}; make the affected items wait on it first (agents board wait <item> --on {ruling_id})')
-    move(cr, 'claim', board=board, actor=actor, agreed=PLANNER_RETURN)
+    move(cr, 'claim to return', board=board, actor=actor)
 
 
 def finding_title(text: str) -> str:
