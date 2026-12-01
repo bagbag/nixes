@@ -12,7 +12,13 @@ preloads the skill (`skills:`); the Codex agent holds its text inlined, after
 the definition's one-line body. The generator fails on a missing skill. Typing
 `/review` (Claude, agy) or `$review` (Codex) runs the method top-level. Keep
 wording provider-neutral; tool-specific settings belong in frontmatter adapter
-fields.
+fields. `--target agy` writes `~/.gemini/config/agents/<name>.md`: `agy-tier`
+(`inherit`, `flash`, `pro`; required) as `model`, `claude-tools` mapped to agy
+tool names (an entry with no mapping fails generation: agy hangs on an unknown
+tool name), `commandExecutionPolicy: sandbox`, and the skill text inlined (agy's
+`skills:` loads only the description). `agy-model` (optional) names the exact
+model `agents peer` passes. `AGENTS.md` also installs as `~/.gemini/AGENTS.md`;
+agy truncates a rule file above 24,000 bytes and a test holds it under.
 
 `skills/` is the source and template tree for shared skills. Markdown files may
 include another skills-root-relative Markdown file with a marker on its own
@@ -57,7 +63,7 @@ on its own:
   files by path and link them as `../../shared/`. Skills name protocol paths
   in code spans instead of linking them.
 
-`../agents-package.nix` builds the store artifacts (the Claude Code and Codex
+`../agents-package.nix` builds the store artifacts (the Claude Code, Codex and agy
 representations, the rendered skill tree, the hooks, Codex's hook
 registrations and the global instructions, `AGENTS.md`) and `pinnedBin` (the
 `bin/` tools and the dispatcher); Home Manager links them at activation

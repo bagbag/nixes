@@ -6,6 +6,7 @@ description: >-
   returns consequential contract or scope decisions to the invoker; everyday
   implementation stays with build.
 skill: craft
+agy-tier: pro
 effort: medium
 claude-model: opus
 codex-sandbox: workspace-write

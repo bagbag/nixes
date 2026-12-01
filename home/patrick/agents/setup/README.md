@@ -1,6 +1,7 @@
 # Claude Code + Codex agent setup
 
-Shared skills, agent roles, hooks and global instructions for Claude Code and Codex, plus the
+Shared skills, agent roles, hooks and global instructions for Claude Code and Codex (the global
+instructions and agent roles for the Antigravity CLI, `agy`, too), plus the
 Claude Code console mod (round and board pane) and the `board` / `protocol` command-line tools.
 `VERSION` names this bundle.
 
@@ -14,7 +15,7 @@ Claude Code console mod (round and board pane) and the `board` / `protocol` comm
 Requires `python3` 3.11 or newer and `bd` (beads, tested with 1.3.4). Under an older `python3`
 (macOS ships 3.9) the installer continues with the newest `python3.N` on `PATH` that starts, else stops. It stops
 before changing anything when `bd` is missing, when a target is a symlink, or when a settings file
-isn't valid JSON or `config.toml` isn't valid TOML. Then restart Claude Code and Codex. Codex asks you to trust the changed hooks.
+isn't valid JSON or `config.toml` isn't valid TOML. Then restart Claude Code, Codex and agy. Codex asks you to trust the changed hooks.
 
 Only the `agents` dispatcher needs to be on PATH; it runs the tools from the private `~/.agents/bin`
 directory. At a terminal the installer offers to add `~/.agents/commands` to PATH (step 11). Without a
@@ -25,8 +26,9 @@ line and the file to add it to. Codex runs commands in a non-interactive login s
 The installer:
 1. Backs up everything it replaces or removes to `~/.agent-config-backup/<timestamp>/`.
 2. Copies the skills, agents, hooks, dispatcher, private tools and console mod. Your own files next to
-   them stay untouched.
-3. **Replaces your global instructions** (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`). Your old
+   them stay untouched. agy reads the skills from `~/.agents/skills` and the agents from
+   `~/.gemini/config/agents/`.
+3. **Replaces your global instructions** (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`). Your old
    ones are in the backup; merge what you want to keep back by hand. An upgrade replaces them again.
 4. Removes files the previous install shipped and this one doesn't, using
    `~/.agents/setup-state.json`.
@@ -56,6 +58,11 @@ The installer:
 Board commands need elevated permissions in Codex's sandbox. To have Codex's reviewer approve them
 instead of prompting you, add `approvals_reviewer = "auto_review"` to `~/.codex/config.toml` yourself;
 the installer leaves your approval setting alone.
+
+agy: headless runs (`agy -p`) soft-deny every action that would ask: the run continues, exits 0 and
+prints the denied tool to stderr. Allow what the agents use ahead of time under `permissions.allow` in
+`~/.gemini/antigravity-cli/settings.json`, for example `command(agents)` for the board commands. The
+installer leaves that file alone.
 
 Nothing else in `settings.json` or `config.toml` is touched. Models, plugins, your other
 permissions and `env` stay yours. The `settings/` folder holds the unmerged hook templates for reference.

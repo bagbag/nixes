@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Installs the Claude Code + Codex agent setup into $HOME. Idempotent. A rerun from a newer bundle removes what the last
+"""Installs the Claude Code + Codex agent setup, and agy's global instructions and agents, into $HOME. Idempotent. A rerun from a newer bundle removes what the last
 install shipped and this one no longer does, recorded in ~/.agents/setup-state.json. It also grants the agents their write
 roots: Edit rules in Claude's permissions.allow, tracked in the state file, and a marked
 writable_roots block in ~/.codex/config.toml, found again by its marker. With a yes at a terminal it adds a marked PATH
@@ -419,8 +419,8 @@ def read_state(path: Path, rel: str) -> dict:
     if not ok:
         raise Fail("%s is damaged; fix or delete it first" % rel)
     # The state decides what gets removed, so a damaged entry must not reach outside the install's own folders.
-    if any(not re.match(r"\.(claude|codex|agents)/", f) or re.search(r"(^|/)\.\.(/|$)", f) for f in files):
-        raise Fail("%s lists a path outside ~/.claude, ~/.codex and ~/.agents; fix or delete it first" % rel)
+    if any(not re.match(r"\.(claude|codex|gemini|agents)/", f) or re.search(r"(^|/)\.\.(/|$)", f) for f in files):
+        raise Fail("%s lists a path outside ~/.claude, ~/.codex, ~/.gemini and ~/.agents; fix or delete it first" % rel)
     return state
 
 
@@ -627,11 +627,11 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
     if backed and not dry:
         print("backup  %s" % backup)
     if uninstall:
-        print("done. Your earlier instructions, if any, are in ~/.agent-config-backup/. Restart Claude Code and Codex.")
+        print("done. Your earlier instructions, if any, are in ~/.agent-config-backup/. Restart Claude Code, Codex and agy.")
     elif not changed:
         print("already up to date (%s)." % version)
     else:
-        print("done (%s). Restart Claude Code and Codex; Codex asks you to trust the changed hooks." % version)
+        print("done (%s). Restart Claude Code, Codex and agy; Codex asks you to trust the changed hooks." % version)
     return 0
 
 

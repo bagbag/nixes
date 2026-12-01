@@ -7,6 +7,7 @@ description: >-
   solution space (option-explorer) or assessing a design, plan or architecture
   (review). May write the design to a supplied path.
 skill: architecture
+agy-tier: pro
 effort: high
 claude-tools: Agent, Read, Edit, Grep, Glob, Bash, Write, WebSearch, WebFetch, Skill
 claude-model: opus

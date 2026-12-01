@@ -7,6 +7,7 @@ description: >-
   fully specifies goes to transform; work past the retry limit, or design the
   plan cannot settle, goes to craft.
 skill: build
+agy-tier: flash
 effort: medium
 codex-effort: high
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, Skill

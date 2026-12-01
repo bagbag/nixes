@@ -8,6 +8,7 @@ description: >-
   no proposal under judgment (option-explorer). May write the assessment to an
   assigned path.
 skill: assessment
+agy-tier: pro
 effort: high
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, WebSearch, WebFetch, Skill
 claude-model: opus

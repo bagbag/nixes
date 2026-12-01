@@ -7,6 +7,7 @@ description: >-
   verification; not for designing the architecture (architect). May write the
   plan to a supplied path.
 skill: plan
+agy-tier: pro
 effort: medium
 claude-tools: Read, Edit, Grep, Glob, Bash, Write, WebSearch, WebFetch, Skill
 claude-model: opus

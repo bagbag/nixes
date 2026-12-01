@@ -15,6 +15,7 @@ REQUIRED_FIELDS = {
     "name",
     "description",
     "skill",
+    "agy-tier",
     "effort",
     "codex-model",
     "codex-sandbox",
@@ -28,9 +29,22 @@ OPTIONAL_FIELDS = {
     "claude-hooks",
     "claude-effort",
     "codex-effort",
+    "agy-model",
 }
 
 CLAUDE_HOOKS = {"readonly-bash"}
+AGY_TIERS = {"inherit", "flash", "pro"}
+# Claude tool name -> agy tool name (agy 1.5.20). agy has no counterpart for the rest; its run_command covers them. A name in
+# neither table fails generation: agy hangs on an unknown tool name in `tools`.
+AGY_TOOLS = {
+    "Read": "read_file",
+    "Edit": "edit_file",
+    "Write": "write_file",
+    "Bash": "run_command",
+    "WebSearch": "search_web",
+    "Agent": "invoke_subagent",
+}
+AGY_UNMAPPED_TOOLS = {"Grep", "Glob", "WebFetch", "Skill"}
 CODEX_SANDBOXES = {"read-only", "workspace-write"}
 REASONING_EFFORTS = {
     "claude": {"low", "medium", "high", "xhigh", "max"},
@@ -96,6 +110,10 @@ def parse_agent(path: Path) -> tuple[dict[str, str], str, str]:
         raise ValueError(f"{path}: unsupported codex-sandbox")
     if not metadata["codex-model"]:
         raise ValueError(f"{path}: codex-model must not be empty")
+    if metadata["agy-tier"] not in AGY_TIERS:
+        raise ValueError(f"{path}: unsupported agy-tier: {metadata['agy-tier']}")
+    if "agy-model" in metadata and not metadata["agy-model"]:
+        raise ValueError(f"{path}: agy-model must not be empty")
     if (
         "claude-hooks" in metadata
         and metadata["claude-hooks"] not in CLAUDE_HOOKS
@@ -186,8 +204,47 @@ def render_claude_agent(source: Path) -> tuple[str, str]:
     return f"{name}.md", "\n".join(frontmatter)
 
 
+def agy_tools(path: Path, metadata: dict[str, str]) -> list[str]:
+    if "claude-tools" not in metadata:
+        return list(AGY_TOOLS.values())
+    tools: list[str] = []
+    for claude_tool in (name.strip() for name in metadata["claude-tools"].split(",")):
+        if claude_tool in AGY_UNMAPPED_TOOLS:
+            continue
+        if claude_tool not in AGY_TOOLS:
+            raise ValueError(f"{path}: no agy tool for claude-tools entry '{claude_tool}'")
+        tools.append(AGY_TOOLS[claude_tool])
+    return tools
+
+
+def render_agy_agent(source: Path) -> tuple[str, str]:
+    metadata, body, skill = parse_agent(source)
+    name = metadata["name"]
+    # agy `skills:` loads only the skill's description, so the text goes in, as for Codex. The sandbox policy is agy's default.
+    frontmatter = [
+        "---",
+        f"name: {name}",
+        "description: >-",
+        *(
+            f"  {line}"
+            for line in textwrap.wrap(metadata["description"], width=76, break_on_hyphens=False)
+        ),
+        "tools:",
+        *(f"  - {tool}" for tool in agy_tools(source, metadata)),
+        f"model: {metadata['agy-tier']}",
+        "commandExecutionPolicy: sandbox",
+        "---",
+        "",
+        body + "\n" + skill,
+    ]
+    return f"{name}.md", "\n".join(frontmatter)
+
+
+RENDERERS = {"claude": render_claude_agent, "codex": render_codex_agent, "agy": render_agy_agent}
+
+
 def expected_outputs(source_dir: Path, target: str) -> dict[str, str]:
-    renderer = render_claude_agent if target == "claude" else render_codex_agent
+    renderer = RENDERERS[target]
     outputs: dict[str, str] = {}
     for path in sorted(source_dir.glob("*.md")):
         filename, content = renderer(path)
@@ -241,14 +298,14 @@ def main() -> int:
     parser.add_argument(
         "--source", type=Path, default=home_dir / "agents" / "definitions"
     )
-    parser.add_argument("--target", choices=("claude", "codex"), required=True)
+    parser.add_argument("--target", choices=tuple(RENDERERS), required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
     outputs = expected_outputs(args.source, args.target)
     if not outputs:
         raise SystemExit(f"no agent definitions found in {args.source}")
-    pattern = "*.md" if args.target == "claude" else "*.toml"
+    pattern = "*.toml" if args.target == "codex" else "*.md"
     if args.check:
         return 0 if check_outputs(args.output, outputs, pattern) else 1
 

@@ -8,6 +8,7 @@ description: >-
   and open questions. Escalates what it cannot settle to deep-review. May write
   the review to an assigned path.
 skill: review
+agy-tier: pro
 effort: high
 claude-tools: Agent, Read, Edit, Write, Grep, Glob, Bash, WebSearch, WebFetch, Skill
 claude-model: sonnet

@@ -62,6 +62,11 @@ in
   home.file.".codex/hooks.json".source = "${agentArtifacts}/codex-hooks.json";
   home.file.".codex/agents".source = "${agentArtifacts}/codex";
 
+  # agy (Antigravity CLI) reads global rules at ~/.gemini/AGENTS.md and custom agents from ~/.gemini/config/agents. Its
+  # skills come from ~/.agents/skills below. Not the directories above them: they hold agy's own settings and state.
+  home.file.".gemini/AGENTS.md".source = "${agentArtifacts}/AGENTS.md";
+  home.file.".gemini/config/agents".source = "${agentArtifacts}/agy";
+
   # settings.json is written by Claude Code itself (atomic write: temp file
   # + rename, one readlink deep). home.file's mkOutOfStoreSymlink goes
   # through home-manager's per-generation store symlink farm, so the

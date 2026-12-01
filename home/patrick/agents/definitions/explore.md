@@ -7,6 +7,7 @@ description: >-
   returns a factual map of locations, relationships and capabilities. A single
   fact is scout's; review and recommendations belong to other roles.
 skill: explore
+agy-tier: flash
 effort: medium
 codex-effort: high
 claude-tools: Read, Write, Grep, Glob, Bash, WebSearch, WebFetch, Skill

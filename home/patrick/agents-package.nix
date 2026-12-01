@@ -102,7 +102,7 @@ let
       ''
         # What the build produces: skills, definitions, generators and rendered sizes.
         python3 -B -m pytest -n auto -m core ${buildSrc}/bin/test-agent-configs.py
-        mkdir -p "$out/claude" "$out/codex" "$out/skills"
+        mkdir -p "$out/claude" "$out/codex" "$out/agy" "$out/skills"
         python3 ${buildSrc}/bin/generate-agent-configs.py \
           --source ${buildSrc}/definitions \
           --target claude \
@@ -111,6 +111,10 @@ let
           --source ${buildSrc}/definitions \
           --target codex \
           --output "$out/codex"
+        python3 ${buildSrc}/bin/generate-agent-configs.py \
+          --source ${buildSrc}/definitions \
+          --target agy \
+          --output "$out/agy"
         python3 ${buildSrc}/bin/expand-skills.py \
           --source ${buildSrc}/skills \
           --output "$out/skills"
@@ -151,7 +155,7 @@ let
   setup = runCommand "agent-setup-${version}" { nativeBuildInputs = [ jq ]; } ''
     name=claude-codex-setup-${version}
     files=$name/files
-    mkdir -p "$files/.claude/hooks" "$files/.claude/mods" "$files/.codex/hooks" "$files/.agents/bin" "$files/.agents/commands" "$name/settings"
+    mkdir -p "$files/.claude/hooks" "$files/.claude/mods" "$files/.codex/hooks" "$files/.gemini/config" "$files/.agents/bin" "$files/.agents/commands" "$name/settings"
 
     cp ${src}/setup/install.py ${src}/setup/README.md "$name/"
     echo ${version} > "$name/VERSION"
@@ -160,10 +164,12 @@ let
 
     cp ${artifacts}/AGENTS.md "$files/.claude/CLAUDE.md"
     cp ${artifacts}/AGENTS.md "$files/.codex/AGENTS.md"
+    cp ${artifacts}/AGENTS.md "$files/.gemini/AGENTS.md"
     cp -r ${artifacts}/skills "$files/.claude/skills"
     cp -r ${artifacts}/skills "$files/.agents/skills"
     cp -r ${artifacts}/claude "$files/.claude/agents"
     cp -r ${artifacts}/codex "$files/.codex/agents"
+    cp -r ${artifacts}/agy "$files/.gemini/config/agents"
     cp ${artifacts}/hooks/claude/* "$files/.claude/hooks/"
     cp ${artifacts}/hooks/codex/* "$files/.codex/hooks/"
     cp -r ${artifacts}/bin/* "$files/.agents/bin/"

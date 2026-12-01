@@ -7,6 +7,7 @@ description: >-
   verification commands with their declared side effects, and write the
   verdict to an assigned path.
 skill: verify
+agy-tier: flash
 effort: medium
 codex-effort: high
 claude-tools: Agent, Read, Edit, Write, Grep, Glob, Bash, WebSearch, WebFetch, Skill

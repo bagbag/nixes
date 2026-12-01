@@ -6,6 +6,7 @@ description: >-
   locations. A broad map is explore's; keep single-command checks in the
   invoking conversation.
 skill: scout
+agy-tier: flash
 effort: medium
 claude-tools: Read, Write, Grep, Glob, Bash, Skill
 claude-model: haiku

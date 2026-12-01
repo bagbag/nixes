@@ -7,6 +7,7 @@ description: >-
   design is architect's; judgment or sign-off on a proposal is
   second-opinion's. May write the options to an assigned path.
 skill: option-explorer
+agy-tier: pro
 effort: high
 claude-tools: Read, Edit, Write, Grep, Glob, Bash, WebSearch, WebFetch, Skill
 claude-model: opus
