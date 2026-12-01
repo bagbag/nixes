@@ -11408,6 +11408,10 @@ def test_board_model(root: Path) -> None:
         if converter.decision_outcome(rows["old"], set()) != "planned" or steps or len(left) != 1 or isinstance(left[0], converter.Blocks) \
                 or "dep add old new relates-to" not in left[0]:
             raise ValueError(f"an unmarked supersedes on a planned ruling stays whole, outcome planned, listed with its relink: {steps} {left}")
+        rows["new"]["status"] = "closed"
+        left = []
+        if converter.partial_supersedes(converter.Board(), left) or left:
+            raise ValueError(f"an unmarked supersedes between closed rulings is history: not listed: {left}")
         # An older engine's session state: its settles join a decided record's answers, the open questions only (nixes-bdvj9).
         states = Path(tempfile.mkdtemp())
         for session, state in (("s-old", {"settles": {"d1": ["q1", "q2"], "d2": ["q3"]}}), ("s-new", {"round": None})):

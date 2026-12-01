@@ -619,7 +619,8 @@ def partial_supersedes(b: Board, left: list[str]) -> list[Step]:
             if target in marked or REVISES_RULE in meta(b.issues.get(target, {})):
                 steps.append((f"{issue['id']}: the partial supersedes {target} becomes relates-to (a ruling is superseded whole)",
                               Lines(issue['id'], f"dep remove {issue['id']} {target}", f"dep add {issue['id']} {target} relates-to")))
-            elif PLANNED_REASON.match(str(issue.get('close_reason') or '')):
+            elif PLANNED_REASON.match(str(issue.get('close_reason') or '')) and b.issues.get(target, {}).get('status', 'closed') != 'closed':
+                # History is immutable: an edge between closed records stays as written, so only a live replacement is listed
                 left.append(f"{issue['id']}: a planned ruling superseded by {target} with no partial mark: kept as a whole replacement (outcome planned); "
                             f"if {target} revised only one of its rules, relink it: agents board bd --raw --yes dep remove {issue['id']} {target}, "
                             f"then agents board bd --raw --yes dep add {issue['id']} {target} relates-to")

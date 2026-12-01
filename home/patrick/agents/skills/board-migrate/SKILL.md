@@ -13,7 +13,8 @@ disable-model-invocation: true
 
 Migrate the project or arc the user names; derive the work from the gap
 between what exists and the target. Give each step's output compactly; detail
-only findings and stops.
+only findings and stops. Scripts (`<scripts>`):
+`$HOME/.agents/skills/board-migrate/scripts/`, run from the project checkout.
 
 ## Start
 
@@ -93,8 +94,7 @@ Per board whose marker is not the current model version, once the model
 change set is installed (not per intermediate landing). Until the marker is
 written, every board write verb but `agents board setup` and `agents board join` refuses: write
 through `agents board bd --raw --yes`, also where `check` or the converter
-names an `agents board` verb as the fix. Scripts:
-`$HOME/.agents/skills/board-migrate/scripts/`, run from the project checkout.
+names an `agents board` verb as the fix.
 
 1. **Inspect.** Ask the user to pause every session that writes the board.
    Run `agents board check --limit 0` and `agents board holders`; record the
@@ -103,20 +103,24 @@ names an `agents board` verb as the fix. Scripts:
    `agents scratch dir --shared board-migrate`.
    Output: the user's pause, deviation classes with counts, holds, the
    restore point, the baseline path.
-2. **Setup.** Run `agents board setup`.
+2. **Triage.** For each item `agents board check` lists as `no-cr`, apply
+   Triage before migrating with the user: close what is moot or already
+   fixed, defer backlog not yet due with its condition as the reason, and add
+   work that fits an existing change request as its child. The converter gives
+   each remaining one a change request of its own.
+   Output: each item's decision.
+3. **Setup.** Run `agents board setup`.
    Output: the settings it changed.
-3. **Preview.** Run `python3 -u <scripts>/convert-stored-forms.py --rehearse`
-   (many minutes on a large board). Then run
-   `python3 <scripts>/convert-stored-forms.py`, the dry run on this board.
-   Leave the decisions it counts as `kept without outcome` as they are.
-   Output: the rehearsal summary and the dry run's conversion count, shown to
-   the user.
-4. **Convert.** Run `convert-stored-forms.py --apply`, and rerun it until it
+4. **Preview.** Run `python3 -u <scripts>/convert-stored-forms.py --rehearse`
+   (many minutes on a large board). Leave the decisions it counts as `kept
+   without outcome` as they are.
+   Output: the rehearsal summary, shown to the user.
+5. **Convert.** Run `convert-stored-forms.py --apply`, and rerun it until it
    reports `0 conversion(s) applied`. A `not converted` line names why a
    write failed: fix that cause, then rerun. On a board with live design
    checkpoints, run [Checkpoints](#checkpoints) now.
    Output: the apply log.
-5. **Settle.** Run `convert-stored-forms.py --mark` until it prints the
+6. **Settle.** Run `convert-stored-forms.py --mark` until it prints the
    marker. While forms remain it refuses and lists each: settle each as its
    line says, with the user where the choice is theirs, then rerun `--apply`
    and `--mark`. Forms whose line leaves the fix to this skill:
@@ -128,9 +132,11 @@ names an `agents board` verb as the fix. Scripts:
      [Checkpoints](#checkpoints) (its holds: step 3), never a manual unset.
    `for the user:` lines `--mark` does not list need no write before the
    mark: a choice record awaits the user's `agents board ratify` after it;
-   the rulings listed for planning stay in force, related to their designs.
+   the rulings listed for planning stay in force, related to their designs; for
+   a relink line, read the replacement and relink as the line says only where
+   it revised one rule.
    Output: each form's resolution; `custom.board.model = <MODEL>`.
-6. **Resume.** Tell the user sessions may resume. Then decide with the user
+7. **Resume.** Tell the user sessions may resume. Then decide with the user
    each deferral with a condition the converter listed: `agents board wait
    <id> --on <target> --for "<input>"`, then `agents board undefer <id>`, or
    leave it deferred.
@@ -247,8 +253,7 @@ step goes in a change set and runs on the user's confirmation.
 5. **Reconcile.** Wrap each design still waiting for the user's accept in a
    CR under its topic: the design its child, its text in the topic document
    on the CR's branch for ordinary review. `agents board check --limit 0` clean but for user-accepted
-   deviations; one `agents board claim <cr>` works end to end. Defer each open
-   backlog work item.
+   deviations; one `agents board claim <cr>` works end to end.
    Tell the user pulls may start.
    Output: check result.
 
@@ -256,8 +261,8 @@ step goes in a change set and runs on the user's confirmation.
 
 Inside [Model](#model), between its Convert and Settle steps, on a board with
 live design checkpoints: each becomes an ordinary design change request. Run
-the script from the project checkout, in a registered lead or solo session:
-`python3 "$HOME/.agents/skills/board-migrate/scripts/convert-design-checkpoints.py"`.
+`python3 <scripts>/convert-design-checkpoints.py` in a registered lead or solo
+session.
 
 1. **Inventory.** `convert-design-checkpoints.py inventory --mapping <file>`
    (the file goes in `agents scratch dir --shared board-migrate`).
@@ -288,8 +293,7 @@ the script from the project checkout, in a registered lead or solo session:
 
 ## Scratch
 
-Scripts: `$HOME/.agents/skills/board-migrate/scripts/`; save each output as a
-log in `agents scratch dir`.
+Save each script's output as a log in `agents scratch dir`.
 
 1. **Records.** Ask the user to pause every session of the repository.
    `python3 <scripts>/move-scratch-records.py`; show the user its dry run,
@@ -313,7 +317,7 @@ log in `agents scratch dir`.
 ## Tool facts (bd 1.3.4)
 
 - Undo a Model run on an unshared board: `agents board bd --raw --yes sql
-  "call dolt_reset('--hard','<restore point>')"`, then rerun from Setup. If
+  "call dolt_reset('--hard','<restore point>')"`, then rerun from Triage. If
   the Dolt store itself fails, import the baseline into a fresh board.
 - Comments are permanent. Read them as JSON with
   `agents board show <id> --json --field comments`.
