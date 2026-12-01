@@ -178,9 +178,9 @@ Establish the outcome's contribution to its milestone:
 - Test each dependency's necessity and which assumptions could invalidate the
   order. Make near-term work actionable; keep later work coarse until its
   dependencies and assumptions settle.
-- Before cutting, bring unresolved architecture, and chances to simplify the
-  agreed architecture with their consequences, to the user as questions (a
-  worker returns them to its invoker).
+- Before cutting, bring chances to simplify the agreed architecture, with
+  their consequences, to the decider as questions (a worker returns them to its
+  invoker).
 - Justify and defer additions under the decision protocol's
   [End-state criteria](../../shared/decision-protocol.md#end-state-criteria).
   Implement together changes that would immediately reshape the same public
