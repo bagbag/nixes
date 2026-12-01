@@ -801,14 +801,14 @@ def t_queues() -> None:
     rc, _, err, _ = run('a', 'route', 'ben', ben, role='solo')
     check(rc == 0 and 'queue:ben' in items('a')[ben]['labels'], 'route: solo moves', err)
     # Moving an epic moves its children.
-    rc, _, err, _ = raw('a', 'update', epic, '--remove-label', 'queue:anna', '--add-label', 'queue:ben')
-    check(rc == 0, 'lead moves an epic', err)
+    rc, _, err, _ = run('a', 'route', 'ben', epic)
+    check(rc == 0 and 'queue:ben' in items('a')[epic]['labels'], 'lead moves an epic', err)
     settle('a', 'b')
     _, out, _, _ = run('b', 'health', '--items', 'ready')
     check(child in out, 'a moved epic takes its children along', out)
     _, out, _, _ = run('a', 'health', '--items', 'ready')
     check(child not in out, 'a moved child leaves the old queue', out)
-    raw('a', 'update', epic, '--remove-label', 'queue:ben', '--add-label', 'queue:anna')
+    run('a', 'route', 'anna', epic)
     settle('a', 'b')
     # A closed parent's label still routes.
     closing = create('a', 'closed parent', kind='milestone')
@@ -855,8 +855,8 @@ def t_queues() -> None:
     rc, out, err, _ = run('a', 'ask', 'held by the ask', '--holds', resting, '--resume', 'continue after the answer', '--body-file', '-', stdin='x', role='solo')
     check(rc == 0 and not items('a')[resting].get('assignee') and (items('a')[resting].get('metadata') or {}).get('resume') == 'continue after the answer',
           'ask --holds --resume: the question hands the work back with its note', err + out)
-    added, removed = raw('a', 'label', 'add', item, 'queue:ben'), raw('a', 'label', 'remove', item, 'queue:anna')
-    check(added[0] == 0 and removed[0] == 0, "a person's terminal moves queue labels", added[2] + removed[2])
+    rc, _, err, _ = run('a', 'route', 'ben', item, role=None)
+    check(rc == 0, "a person's terminal moves queue labels", err)
     rows = items('a')
     check('queue:ben' in rows[item].get('labels', []) and 'queue:anna' not in rows[item].get('labels', []), 'moves took effect')
     settle('a', 'b')
@@ -872,10 +872,10 @@ def t_queues() -> None:
 def close_window(side: str = 'a') -> float:
     """Ends an open send window now: stops its wait and starts the window again from this moment, with the length under test. Returns when it started."""
     unsent = ROOT / side / '.beads' / 'board-sync' / 'unsent'  # the wait marks the first unsent write: it opens the window
-    wait_until(unsent.exists)
+    check(wait_until(unsent.exists), 'the first unsent write marks the window open', unsent)
     for pid in waits():
         os.kill(pid, signal.SIGKILL)
-    wait_until(lambda: not waits())
+    check(wait_until(lambda: not waits()), 'the killed wait is gone', waits())
     started = time.time()
     os.utime(unsent)
     run(side, 'health')  # a command restarts a dead wait
@@ -1123,7 +1123,8 @@ def t_stopped() -> None:
     check(wait_until(lambda: int(sync_state('a').get('failures') or 0) >= 3), 'failures go on being counted', sync_state('a'))
     _, _, err, _ = run('a', 'health')
     check('sync failing' in err and 'Fix:' in err, 'repeated failures print the problem and the fix', err)
-    rc, _, err, _ = run('a', 'update', sorted(items('a'))[0], '--title', 'still working')
+    still = create('a', 'still working')  # an item no session holds
+    rc, _, err, _ = run('a', 'update', still, '--title', 'still working')
     check(rc == 0, 'work continues while sync fails', err)
     hidden.rename(ROOT / 'remote.git')
     wait_until(lambda: not waits())
