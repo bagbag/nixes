@@ -20,9 +20,9 @@ source; push back and recommend the established practice.
 
 ## Protocol
 
-Steps 3–13 are the lenses; each outputs its findings with their evidence
-(source, run or item), or `nothing: checked <what>`. Verify a claim a finding
-rests on under step 2 before using it.
+Report only step 15. Steps 3–13 are the lenses; each outputs its findings
+with their evidence (source, run or item), or `nothing: checked <what>`.
+Verify a claim a finding rests on under step 2 before using it.
 
 1. **Frame.** Name the focus, current recommendation, artifact or outcome, and
    the goal one level up.
@@ -60,7 +60,9 @@ rests on under step 2 before using it.
     an earlier recommendation, stop and list the decisive trade-offs.
     Output: what was rechecked or `no change`, or the cycle and its decisive
     trade-offs.
-15. **Result.** Output: the end state as strong or a lean under
-    Recommendation strength in `$HOME/.agents/skills/shared/decision-protocol.md`,
-    with the evidence for each criterion; the dropped options and why; the
-    questions on premises you could not verify; and the later needs.
+15. **Result.** Output, as the report: the end state as strong or a lean
+    under Recommendation strength in
+    `$HOME/.agents/skills/shared/decision-protocol.md`, with the evidence for
+    each criterion; what changed from the recommendation the run started from;
+    the dropped options with why, one line each; the questions on premises you
+    could not verify; and the later needs.
