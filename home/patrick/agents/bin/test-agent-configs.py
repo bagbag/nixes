@@ -9743,7 +9743,7 @@ else:
     print("[]")
 """, encoding="utf-8")
         (fake_bin / "bd").chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE_CODE_SESSION", "ANTIGRAVITY_")) and k != "BEADS_ACTOR"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE", "ANTIGRAVITY_")) and k != "BEADS_ACTOR"}
         env.update(PATH=f"{fake_bin}:{env['PATH']}", CLAUDE_CODE_SESSION_ID="c-9999aaaa")
 
         def run_fake(*args, stdin="", described=True):
@@ -9980,7 +9980,7 @@ def test_board_bd_passthrough(root: Path, board_env) -> None:
         (fake_bin / "bd").write_text(f'#!/bin/sh\necho "$BEADS_ACTOR $*" >> {calls}\n'
                                      'if [ -n "$FAKE_BD_READONLY" ]; then echo "Error: operation \'x\' is not allowed in read-only mode" >&2; exit 1; fi\nexit 7\n', encoding="utf-8")
         (fake_bin / "bd").chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE_CODE_SESSION", "ANTIGRAVITY_")) and k != "BEADS_ACTOR"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "CLAUDE", "ANTIGRAVITY_")) and k != "BEADS_ACTOR"}
         env.update(PATH=f"{fake_bin}:{env['PATH']}", CLAUDE_CODE_SESSION_ID="c-9999aaaa")
 
         def run_board(*args, **extra):

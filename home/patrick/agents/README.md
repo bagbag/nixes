@@ -197,9 +197,11 @@ integration needs specialist judgment; leads can write pattern-determined plans
 and continuation deltas directly.
 
 The [review protocol](skills/role/protocols/review.md) owns review gates and
-acceptance evidence; the [review method](skills/shared/roles/review.md) holds the numbered shared method, which invokes `step-back` across the whole artifact. The
-[decision protocol](skills/shared/decision-protocol.md) owns default decision authority, end-state criteria and concern
-classes; role files read it at runtime. Shared files:
+acceptance evidence; the [review method](skills/shared/roles/review.md) holds
+the numbered shared method, which invokes `step-back` across the whole
+artifact. The [decision protocol](skills/shared/decision-protocol.md) owns
+default decision authority, end-state criteria and concern classes; role files
+read it at runtime. Shared files:
 [reviewers](skills/shared/reviewers.md) (selection, briefing, independence,
 disagreement), [asking](skills/shared/asking.md) (how deciding sessions
 walk the user through a round) and

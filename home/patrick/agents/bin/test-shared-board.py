@@ -91,7 +91,7 @@ retries = collections.Counter()
 
 
 def base_env(side: str, window: float | None = None) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('CODEX_', 'CLAUDE_CODE_SESSION', 'ANTIGRAVITY_')) and k not in ('BEADS_ACTOR', 'BD_ACTOR')}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('CODEX_', 'CLAUDE', 'ANTIGRAVITY_')) and k not in ('BEADS_ACTOR', 'BD_ACTOR')}
     env.update(AGENT_SESSION_STATE_DIR=str(ROOT / f'state-{side}'), AGENT_BOARD_SYNC_SECONDS=str(options.seconds if window is None else window),
                GIT_CONFIG_GLOBAL=str(ROOT / 'gitconfig'), XDG_STATE_HOME=str(ROOT / 'xdg-state'))  # own limit slots: a fixture check never waits in the machine's test pool
     return env
