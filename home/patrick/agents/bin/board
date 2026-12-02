@@ -6612,16 +6612,16 @@ def skip_text(words: str) -> str:
 
 
 def skip_refusal(board: Board, cr: dict, merging_user_edit: bool) -> None:
-    """`cr refresh --no-agent-review`, before any write (change-requests.md Review coverage): the user's words skip the agent review of
+    """`cr refresh --no-agent-review`, before any write (acceptance.md Review policy): the user's words skip the agent review of
     one conflict resolution, a passed `look` `before` CR's, from a lead or solo session."""
     if not may_attend(board):
         raise refuse('status.refresh', "--no-agent-review is for a lead or solo session on the user's explicit word; autopilot, workers and other sessions send a conflict resolution to agent review")
     if cr['status'] != PASSED:
-        raise refuse('status.refresh', f"{cr['id']}: {cr['status']}: --no-agent-review skips the agent review of a passed CR's conflict resolution; this CR goes to agent review anyway")
+        raise refuse('status.refresh', f"{cr['id']}: {cr['status']}: --no-agent-review skips the agent review of a passed CR's conflict resolution; refresh without it")
     if cr_look(board, cr) != 'before':
-        raise refuse('status.refresh', f"{cr['id']}: --no-agent-review is for a look before CR (the user's Accept follows); a look after CR lands on its review")
+        raise refuse('status.refresh', f"{cr['id']}: --no-agent-review is for a look before CR (the user's Accept follows); a look after CR lands on its review; refresh without it")
     if merging_user_edit:
-        raise refuse('status.refresh', f"{cr['id']}: the stopped rebase is on the user's recorded edit commit, not a conflict resolution of the author's; --no-agent-review has nothing to skip")
+        raise refuse('status.refresh', f"{cr['id']}: the stopped rebase is on the user's recorded edit commit, not a conflict resolution of the author's; --no-agent-review has nothing to skip; refresh without it")
     if not meta(cr).get('rebase_onto'):
         raise refuse('status.refresh', f"{cr['id']}: no conflicted rebase is pending: --no-agent-review skips only a conflict resolution's agent review; "
                                        "refresh without it and the changed series goes to agent review")
@@ -7389,7 +7389,7 @@ def gate_options(sub, nonempty, when: str = '') -> None:
 def resolution_skip(sub, nonempty) -> None:
     """The user's words that skip the agent review of a conflict resolution on cr refresh."""
     sub.add_argument('--no-agent-review', metavar='WORDS', type=nonempty, help="the user's explicit words: skip the agent review of this conflict resolution (a passed look-before CR, after a conflicted rebase); "
-                     "the CR stays in the Accept queue with the words recorded (lead or solo session only; change-requests.md Review coverage)")
+                     "the CR stays in the Accept queue with the words recorded (lead or solo session only; acceptance.md Review policy)")
 
 
 def checked_sync(board: Board, cr: dict, main: Path, wt: Path, args, reuse: bool = False) -> dict:

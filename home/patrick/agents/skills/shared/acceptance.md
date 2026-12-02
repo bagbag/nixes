@@ -38,11 +38,10 @@ open), sized to stakes; a role protocol may tighten it.
   `agents board handover <cr> "<evidence>" --no-agent-review "<reason>"` only when
   the user can settle the change by looking and it changes no behavior, rule
   or contract.
-- A conflict resolution is new authored code: it goes to agent review of its
-  delta by default. Only on the user's explicit word may a lead or solo session
-  skip it, with `agents board cr refresh <cr> --no-agent-review "<the user's words>"`,
-  on a passed look-before CR; it covers that one resolution, and autopilot always
-  takes the review. The user's look at Accept is judgment, not an agent review.
+- A conflict resolution is new authored code: skip its agent review only on
+  the user's explicit word, as a lead or solo session on a passed look-before
+  CR, with `agents board cr refresh <cr> --no-agent-review "<the user's words>"`;
+  it covers that one resolution.
 
 ### Evidence and gates
 

@@ -90,15 +90,9 @@ queue order and refresh work: [Board coordination](board-coordination.md).
   A clean replay keeps it and the user's recorded edits stay covered (Rebase).
   A conflict resolution or new author commit sends an agent-reviewed CR back
   to agent review.
-  On the user's explicit word a lead or solo session skips that agent review
-  of a conflict resolution: `--no-agent-review "<the user's words>"` on
-  `cr refresh` only, for a passed `look` `before` CR whose conflicted rebase
-  the refresh finishes (a `look` `after` one lands on its review). The CR stays in the Accept queue with the words recorded on the
-  item and shown at Accept; they cover that resolution's series only, and a
-  later series that is not a clean replay of it goes to agent review again
-  (new words skip that one). It is refused without words, from autopilot,
-  workers and other sessions, and on a CR not passed. The user's look at
-  Accept is judgment, not an agent review.
+  On the user's words ([Review policy](acceptance.md#review-policy)),
+  `cr refresh --no-agent-review` records the resolved series as covered; a later
+  series that is not a clean replay of it goes to agent review again.
 - **Convention changes:** when replacing a shared helper, move every use
   and delete the old helper.
   For a new pattern or style rule, check the open CRs already past review
@@ -147,7 +141,7 @@ queue order and refresh work: [Board coordination](board-coordination.md).
 | `agents board handover <cr> "<evidence>" [<gate>] [--no-agent-review "<reason>"]` | Refuses while an item is open. Rebases onto the base tip, runs setup and the gate, stores the check. Author work enters `in_review` by default. The [eligible author flag](acceptance.md#review-policy) sends a `look` `before` CR to `passed`. A reviewer pass records coverage and goes to `passed` (`look` `before`) or lands (`look` `after`, or a CR with nothing to merge). |
 | `agents board return <cr> "<finding>"… [--ruling <id>]` | `open`, unheld, one open item per finding; also the user's "changes". `--ruling`: the planner holding that in-force ruling returns an unclaimed review; its consequences become the items ([Released rulings](../role/protocols/plan.md#released-rulings)). |
 | `agents board cr request-review <cr> ["<reason>"]` | From Accept, send the change since its last review to agent review. |
-| `agents board cr refresh <cr> [<gate>] [--no-agent-review "<words>"]` | Rebases and reruns setup and the gate. An uncovered agent-reviewed result goes to agent review; the user's words skip a conflict resolution's (Review coverage). |
+| `agents board cr refresh <cr> [<gate>] [--no-agent-review "<words>"]` | Rebases and reruns setup and the gate. An uncovered agent-reviewed result goes to agent review; the user's words skip a conflict resolution's agent review ([Review policy](acceptance.md#review-policy)). |
 | `agents board cr land <cr> --tip <sha> --base <sha>` | Pass the tip and base shown at Accept; land only a covered series with a passing check. A `look` `after` CR on a `passed` parent waits marked `after <base>`; landing the parent lands each such child whose check and coverage still match, else leaves it as refresh work. Advances `custom.board.target`, removes worktree and branch; stacked children get `base` = target. |
 | `agents board cr reject <cr> "<reason>"` | Closes unlanded (`dropped`); change requests stacked on it return to planning. Branch `cr/<id>` and worktree stay until `cr prune`. |
 | `agents board cr prune <cr>` | With the user's go: a rejected CR only; it prints the commits it drops. |
