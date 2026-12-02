@@ -14,3 +14,8 @@
 - Work released mid-change (`agents board unclaim --resume`) runs no full check.
 - Read a failed check's kept output (the one its verdict names) before any rerun; calling a failure a flake names the failing test and why. A deadline in a test is a hang guard, never a pass condition.
 - Rerun mutants or probes only when a review asks for them.
+
+## Changes
+
+- Changes to the agent tooling (`home/patrick/agents`, `home/patrick/claude`, `home/patrick/codex`) go through a change
+  request, never as direct edits in main; a small one hands over with `agents board handover <cr> --no-agent-review "<reason>"`.
