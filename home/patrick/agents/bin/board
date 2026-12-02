@@ -10938,7 +10938,7 @@ def build_parser():
                      "the file; replaces and answers add to the approved (else stored) sets; a record whose state is neither the approved nor the written one is refused")
     sub.add_argument('--dry-run', action='store_true', help='every check, nothing written: the writes it would make, in order, and what it refuses')
     sub.add_argument('--json', action='store_true', help='with --dry-run: the plan as JSON {writes: [{write, id, by}], skipped, refused}')
-    sub = add('ratify', "the user's verdict on choice records (an agent's two-way choices), yes ratifies them; no closes each rejected and opens a question on what replaces it", ratify)
+    sub = add('ratify', "the user's verdict on choice records (an agent's two-way choices): yes ratifies them; no closes each rejected and opens a question on what replaces it", ratify)
     sub.add_argument('ids', nargs='+', type=board_id, metavar='choice')
     sub.add_argument('verdict', choices=('yes', 'no'))
     sub = add('supersede', "supersede a ruling; the replacement blocks the old record's open items", supersede, group='ruling')
