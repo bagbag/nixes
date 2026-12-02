@@ -889,8 +889,8 @@ def t_window() -> None:
     # A burst is judged against an open window, so it runs under one no machine load can outlast (a window of options.seconds closes before six
     # bd calls return on a loaded machine); close_window then starts the window under test.
     open_window = 600
-    rc, first, err, took = raw('a', 'create', 'burst first', '-t', 'task', '--description', 'x', '--silent', window=open_window)
-    check(rc == 0 and took < open_window / 2, f'a write returns at once with the wait detached ({took:.1f} s)', (rc, err, took))  # an attached wait would hold the call for the whole window
+    rc, first, err, _ = raw('a', 'create', 'burst first', '-t', 'task', '--description', 'x', '--silent', window=open_window)
+    check(rc == 0 and len(waits()) == 1 and commits('a') == before, 'a write returns with the wait detached and nothing committed', (rc, err, waits(), commits('a')))  # an attached wait would hold the call until the window closed and commit
     made = [first.strip()] + [raw('a', 'create', f'burst {n}', '-t', 'task', '--description', 'x', '--silent', window=open_window)[1].strip() for n in range(5)]  # board create commits per call; the window is about bd's own writes
     check(len(waits()) == 1, 'one wait for the board', waits())
     check(commits('a') == before, 'writes stay uncommitted during the window')
