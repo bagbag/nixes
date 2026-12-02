@@ -2589,7 +2589,7 @@ def test_shared_board(root: Path) -> None:
             return subprocess.CompletedProcess(command, 1 if first else 0, stdout, message if first else "")
 
         with patch.object(board.subprocess, "run", fake_run), patch.object(board, "ensure_server", lambda *a: None), patch.object(board, "bd_env", lambda: {}), \
-                patch.object(board.time, "sleep", lambda s: None), \
+                patch.object(board.time, "sleep", lambda s: None), patch.object(board, "beads_dir", lambda *a: None), \
                 patch.object(board, "find_shared", lambda *a: SimpleNamespace(before=lambda: None, after=lambda: None, report=lambda: None, moved=lambda: None) if is_shared else None), \
                 patch.object(board.sys, "stdin", SimpleNamespace(isatty=lambda: False, read=lambda: "")), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -2622,7 +2622,7 @@ def test_shared_board(root: Path) -> None:
 
         with patch.object(board.subprocess, "run", fake_create), patch.object(board, "ensure_server", lambda *a: None), patch.object(board, "bd_env", lambda: {}), \
                 patch.object(board.time, "sleep", lambda s: None), patch.object(board, "find_shared", lambda *a: None), patch.object(board, "require_model", lambda: None), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errs):
+                patch.object(board, "beads_dir", lambda *a: None), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errs):
             code = board.main(["create", "--graph", str(plan)])
         graphs = [call for call in created if call[:2] == ["create", "--graph"]]
         expect(code == 0 and len(graphs) == 2, "board create --graph replays a 1213 and exits 0", (code, created, errs.getvalue()))
