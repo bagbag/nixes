@@ -11261,6 +11261,26 @@ def test_console_unblocks(root: Path) -> None:
     if feedback.unlocks.impact != {"independent": (Fraction(3, 2), 1, 1, 1), "other": (Fraction(1, 2), 0, 0, 1)}:
         raise ValueError(f"a stack base cannot contribute to the release it waits on: {feedback.unlocks.impact!r}")
 
+    def projection(deck):
+        """Full impact dictionary and the ordered release and breadth from every single root and from all ready units."""
+        units = sorted(deck.unlocks.waits)
+        return deck.unlocks.impact, {root: deck.unlocks.release(roots) for root, roots in [*((u, [u]) for u in units), ("*", sorted(deck.unlocks.ready))]}
+
+    GRAPH_IMPACT = {"a": (Fraction(2), 1, 1, 2), "b": (Fraction(1), 0, 0, 2)}
+    GRAPH_RELEASE = {"a": (["first"], 1), "b": ([], 0), "behind-gate": ([], 0), "cycle-a": (["cycle-b"], 1), "cycle-b": ([], 0), "first": ([], 0),
+                     "missing": ([], 0), "second": ([], 0), "third": ([], 0), "*": (["first", "second", "third"], 2)}
+    PHASE_IMPACT = {"a": (Fraction(1, 2), 1, 1, 0), "b": (Fraction(1, 2), 1, 1, 0), "design-cr": (Fraction(2), 2, 2, 0)}
+    PHASE_RELEASE = {"a": (["both"], 1), "b": (["both"], 1), "both": ([], 0), "code-waiter": ([], 0), "design-cr": (["code-waiter", "design-waiter"], 2),
+                     "design-waiter": ([], 0), "one": ([], 0), "*": (["both", "code-waiter", "design-waiter"], 3)}
+    FEEDBACK_IMPACT = {"independent": (Fraction(3, 2), 1, 1, 1), "other": (Fraction(1, 2), 0, 0, 1)}
+    FEEDBACK_RELEASE = {"independent": (["returned"], 1), "other": ([], 0), "returned": ([], 0), "stacked": (["returned"], 1), "*": (["returned", "stacked"], 1)}
+    # The projection is pinned from before delivery sets were dropped for the unit ids themselves (S9): same impacts, same release order.
+    for name, deck, want_impact, want_release in (("fan", graph, GRAPH_IMPACT, GRAPH_RELEASE), ("phase", phase, PHASE_IMPACT, PHASE_RELEASE),
+                                                 ("impossible base", feedback, FEEDBACK_IMPACT, FEEDBACK_RELEASE)):
+        got_impact, got_release = projection(deck)
+        if got_impact != want_impact or got_release != want_release:
+            raise ValueError(f"{name}: the unlock projection changed: {got_impact!r} {got_release!r}")
+
     def ordered(status, kind, include_priority=False):
         candidates = ["a-four", "b-five-chain", "c-five-parallel"]
         roots = [{**item(key, kind, status), "priority": 1 if include_priority and key == "a-four" else 2}
@@ -18942,7 +18962,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     def ready_units(deck):
         """Readiness as the board's own readers decide it (`cr_waits`, `cr_stuck`, `planning_blockers`), for the units the projection ranks."""
         found = set()
-        for unit in deck.unlocks.delivers:
+        for unit in deck.unlocks.waits:
             issue = deck.by_id[unit]
             if issue["issue_type"] == "change-request":
                 if issue["status"] == "open" and not deck.cr_waits(issue)[0] and not deck.cr_stuck(issue) \
@@ -18999,7 +19019,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                         wave, breadth = whole.unlocks.release([unit])
                         rebuilt = board.Board(delivered(fake.issues, unit))
                         rebuilt.settings.update(target="")
-                        freed = (ready_units(rebuilt) & set(whole.unlocks.delivers)) - before - {unit}
+                        freed = (ready_units(rebuilt) & set(whole.unlocks.waits)) - before - {unit}
                         if set(wave[:breadth]) != freed:
                             found.append(f"{where}: delivering {unit} frees {sorted(freed)} on a rebuilt board, the projection {sorted(wave[:breadth])}")
                             break

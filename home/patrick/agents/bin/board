@@ -2483,7 +2483,7 @@ class UnlockImpact(NamedTuple):
 
 
 class WorkUnlocks:
-    """Delivery and wait projection shared by the rank, console and question seeds."""
+    """Delivery and wait projection (a unit delivers itself; `waits` holds the units) shared by the rank, console and question seeds."""
 
     def __init__(self, board: Board):
         self.board = board
@@ -2492,7 +2492,6 @@ class WorkUnlocks:
             board.fetch_outside({blocker for blockers in board.blockers.values() for blocker in blockers
                                  if blocker not in board.by_id and not blocker.startswith('external:')})
         self.waits: dict[str, WorkWait] = {}
-        self.delivers: dict[str, set[str]] = {}
         self.reverse: dict[str, list[str]] = {}
         self.ready: set[str] = set()
         for issue in board.issues:
@@ -2501,7 +2500,6 @@ class WorkUnlocks:
                 continue
             if kind != CR_TYPE and (parent := board.cr_of(item_id)) and board.is_open(parent):
                 continue  # the parent is the work unit
-            self.delivers[item_id] = {item_id}
             wait = self.waits[item_id] = self.wait_for(issue)
             if wait.ready(set()):
                 self.ready.add(item_id)
@@ -2539,7 +2537,7 @@ class WorkUnlocks:
 
     def release(self, roots: Iterable[str], within: set[str] | None = None) -> tuple[list[str], int]:
         """Release initially blocked units through token delivery; breadth measures the first wave."""
-        delivered = {token for root in roots for token in self.delivers[root]}
+        delivered = set(roots)
         pending = deque(sorted(delivered))
         released: list[str] = []
         completed: set[str] = set()
@@ -2555,15 +2553,14 @@ class WorkUnlocks:
                 breadth = len(wave)
             released.extend(sorted(wave))
             for unit in wave:
-                for token in sorted(self.delivers[unit] - delivered):
-                    pending.append(token)
-                    delivered.add(token)
+                if unit not in delivered:
+                    pending.append(unit)
+                    delivered.add(unit)
         return released, breadth
 
     def _impossible_base_edges(self, released: list[str]) -> set[tuple[str, str]]:
         """A stack base that must follow a unit cannot help release it through a two-base threshold."""
         positions = {unit: i for i, unit in enumerate(released)}
-        producers = {token: unit for unit, tokens in self.delivers.items() for token in tokens}
         impossible = set()
         for unit, position in positions.items():
             hard, bases = self.waits[unit].hard, self.waits[unit].bases
@@ -2578,7 +2575,7 @@ class WorkUnlocks:
                     continue
                 needed.add(upstream)
                 if upstream != unit:
-                    pending.extend(producers[token] for token in self.waits[upstream].relevant() if token in producers)
+                    pending.extend(token for token in self.waits[upstream].relevant() if token in self.waits)
             if unit in needed:
                 # Only projected feedback needs replay, and only its candidate bases' ancestors.
                 feasible, _ = self.release(self.ready, within=needed - {unit})
@@ -2594,14 +2591,13 @@ class WorkUnlocks:
         pending = deque((unit, {unit}) for unit in self.ready)
         while pending:
             unit, added = pending.popleft()
-            for token in self.delivers[unit]:
-                for waiting in self.reverse.get(token, []):
-                    if waiting in reachable and self.waits[waiting].credited(token) and (token, waiting) not in impossible:
-                        found = participants.setdefault(waiting, set())
-                        new = added - found
-                        if new:
-                            found.update(new)
-                            pending.append((waiting, new))
+            for waiting in self.reverse.get(unit, []):
+                if waiting in reachable and self.waits[waiting].credited(unit) and (unit, waiting) not in impossible:
+                    found = participants.setdefault(waiting, set())
+                    new = added - found
+                    if new:
+                        found.update(new)
+                        pending.append((waiting, new))
         score: dict[str, Fraction] = {}
         joined: dict[str, set[str]] = {}
         for unit in released:
