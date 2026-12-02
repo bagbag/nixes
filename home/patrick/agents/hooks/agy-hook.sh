@@ -19,6 +19,9 @@ event=$(jq -r '.hookEventName // ""' <<<"$input" 2>/dev/null) || event=''
 case $event in
   SessionStart)
     command -v bd >/dev/null 2>&1 || { echo '{}'; exit 0; }
+    # agy runs hooks in the hooks.json folder, not the session's; bd finds its database from $PWD.
+    dir=$(jq -r '.cwd // .workspacePaths[0] // empty' <<<"$input" 2>/dev/null || true)
+    cd "$dir" 2>/dev/null && [[ -n "$dir" ]] || { echo '{}'; exit 0; }
     context=$({ bd dolt start >/dev/null 2>&1; bd prime --memories-only --hook-json 2>/dev/null; } |
       jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null || true)
     if [[ -n "$context" ]]; then

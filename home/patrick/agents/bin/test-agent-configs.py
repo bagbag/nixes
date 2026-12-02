@@ -2350,12 +2350,17 @@ def test_agy_hook(root: Path) -> None:
             raise ValueError("agy-hook did not touch the conversation's activity mark")
 
         fake = Path(bin_dir, "bd")
-        fake.write_text("#!/bin/sh\n[ \"$1\" = prime ] && printf '%s' '{\"hookSpecificOutput\":{\"additionalContext\":\"remembered\"}}'\n", encoding="utf-8")
+        fake.write_text("#!/bin/sh\n[ \"$1\" = prime ] && [ \"$PWD\" = \"$WANT_PWD\" ] && printf '%s' '{\"hookSpecificOutput\":{\"additionalContext\":\"remembered\"}}'\n", encoding="utf-8")
         fake.chmod(0o755)
-        start = {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/tmp"}
-        steps = run_hook(hook, start, {**env, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
-        if steps != {"injectSteps": [{"systemMessage": {"systemMessage": "remembered"}}]}:
-            raise ValueError(f"agy-hook SessionStart injected {steps}")
+        # agy runs the hook outside the session's folder: bd must run in the payload's cwd (else workspacePaths[0]).
+        want = os.path.realpath(bin_dir)
+        start_env = {**env, "PATH": f"{bin_dir}:{os.environ['PATH']}", "WANT_PWD": want}
+        for folder in ({"cwd": want}, {"workspacePaths": [want]}):
+            steps = run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, **folder}, start_env)
+            if steps != {"injectSteps": [{"systemMessage": {"systemMessage": "remembered"}}]}:
+                raise ValueError(f"agy-hook SessionStart injected {steps} for {folder}")
+        if run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/nonexistent-dir"}, start_env) != {}:
+            raise ValueError("agy-hook SessionStart ran bd without a session folder")
 
     config = root.parent / "agy" / "hooks.json"
     if config.is_file():

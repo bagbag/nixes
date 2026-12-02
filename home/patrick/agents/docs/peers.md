@@ -63,6 +63,11 @@ folder, `~/.gemini/config/agents/` (the workspace form `.agents/agents/` takes t
   compaction event, `SessionStart` does not fire on resume, and `PreInvocation` invocation 0 repeats every turn),
   `session-register.sh` (agy payloads carry no worker id) and `session alive` (the registry records a process only for
   Claude Code). agy's `ask` decision prompts the user, so the stash marker works as in Claude.
+- **Subagent payloads.** Probe nixes-2grvx found that agy 1.5.21 `PreToolUse` payloads carry no `parentConversationId`,
+  `rootConversationId` or `agentName`, for subagents or at top level. The keys present are `artifactDirectoryPath`,
+  `conversationId`, `cwd`, `hookEventName`, `lastUserInput`, `modelName`, `stepIdx`, `toolCall`, `transcriptPath` and
+  `workspacePaths`. Subagent worker ids stay unsupported until agy fills them in. Evidence:
+  `/Users/patrick/.local/state/agents/scratch/-private-etc-nix-darwin/items/nixes-2grvx/probe/payloads.jsonl`.
 - **Board tests inside agy.** agy sets `GIT_EDITOR=false`, which overrides `core.editor`; the two tests that continue a rebase
   set `GIT_EDITOR=true` in the command's environment.
 
