@@ -20,14 +20,10 @@ Entry: [decide.md](decide.md#accept) Accept, or the cr-review skill's Decide for
    new item or CR.
    Output: the walkthrough; for a design, the round's answers.
 4. **Land or return.**
-   - **Accept:** `agents board cr land <cr> --tip <tip> --base <base>` with the pair
-     shown at Accept. A look-before CR lands only when each choice it shaped has
-     the user's verdict, and `cr land` takes no verdict flags: it refuses while any
-     is open, listing each (decision, alternative not taken, reason, reversal) and
-     naming the line. Show them in the Accept dialog and take one verdict per
-     choice, then run `agents board ratify <ids> yes|no` (one line per verdict,
-     the only verdict path) and `cr land` again. A choice you missed makes `cr land`
-     refuse with its id.
+   - **Accept:** for the walkthrough's verdicts on the CR's choices, run
+     `agents board ratify <ids> yes|no`, one call per verdict; then
+     `agents board cr land <cr> --tip <tip> --base <base>` with the pair
+     shown at Accept.
      **Accept with edits** (the user's commits since Open or uncommitted
      changes in the review folder; the prompt names the `agents board cr edits`
      line): run that line and read the edits like a reviewer. On a likely
@@ -72,7 +68,7 @@ members.
 
 Landing is information; the user's verdict is on choices (`agents board ratify`).
 - `agents board landed` lists what landed since the user's last look, with its items' outcomes; `--seen` moves their marker once they have looked. `agents board cr diff <cr>` shows a landed CR's range.
-- A choice the user disagrees with: `agents board ratify <choice> no` closes it rejected and opens one question for it (a look-before Accept's no included) for the user, with its recorded Reversal first, then its alternatives, then "Something else"; the user's answer decides what replaces it, and the work it names is filed citing the choice. `agents board ratify <choice>… yes` ratifies the rest. Read each choice's decision, the alternative not taken, its reason and its reversal to the user before the verdict.
+- Read each choice's decision, the alternative not taken, its reason and its reversal to the user, then give the verdict: `agents board ratify <ids> yes` ratifies; `agents board ratify <ids> no` closes each rejected and opens a question on what replaces it.
 - A landed change the user wants to edit: `agents board review open <cr>` opens its range in its own worktree and prints the `cr edits` line that files their edits as a follow-up CR.
 
 ## User review
