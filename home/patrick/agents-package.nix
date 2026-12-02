@@ -31,6 +31,7 @@ let
       ./agents
       ./claude/hooks
       ./claude/settings.json
+      ./codex/config.toml
       ./codex/hooks.json
     ];
   };

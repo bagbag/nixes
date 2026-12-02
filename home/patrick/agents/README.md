@@ -248,8 +248,9 @@ The installer pins the dispatcher and each top-level Python tool in `~/.agents/b
 nix build pins this machine's copies (`pinnedBin`, linked by `../agents.nix`) to `agentPackage.python` and the bundle ships
 `#!/usr/bin/env python3`. It also grants the write roots listed in `GRANT_ROOTS` in `install.py`
 (the folders `bin/scratch` and `protocol_engine/cli.py` write; the validator checks them against
-those tools): an `Edit(<root>/**)` rule per root in Claude's `permissions.allow`, with the `CLAUDE_RULES` there
-(board commands, with the actor prefix `hooks/bd-guard.sh` adds for subagents, skip the auto-mode classifier; the
-board's own rules gate them, and `--raw --yes` raw writes), all tracked in the state file, and a marked block in
-`~/.codex/config.toml` (found again by its marker). This machine's
-`../claude/settings.json` and `../codex/config.toml` carry their own copies, not generated from the list.
+those tools): a marked block in `~/.codex/config.toml` with the whole roots (found again by its marker), and in Claude's
+`permissions.allow` an `Edit(<part>/**)` rule per root covering only what the model edits (the state root's `scratch/`,
+so session and lock state stays checked) plus `CLAUDE_RULES` (board commands, with the actor prefix
+`hooks/bd-guard.sh` adds for subagents, skip the auto-mode classifier; the board's own rules gate them, and
+`--raw --yes` raw writes), all tracked in the state file. `install.py` owns these rules: this machine's
+`../claude/settings.json` and `../codex/config.toml` hold copies, which the suite checks against it.

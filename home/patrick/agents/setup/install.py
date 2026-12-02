@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Installs the Claude Code + Codex agent setup, and agy's global instructions and agents, into $HOME. Idempotent. A rerun from a newer bundle removes what the last
 install shipped and this one no longer does, recorded in ~/.agents/setup-state.json. It also grants the agents their write
-roots: Edit rules in Claude's permissions.allow, tracked in the state file, and a marked
+roots and the setup's Claude rules: Edit and Bash rules in Claude's permissions.allow, tracked in the state file, and a marked
 writable_roots block in ~/.codex/config.toml, found again by its marker. With a yes at a terminal it adds a marked PATH
 block for the agents dispatcher to the shell's startup files, then checks that a fresh login shell finds it.
 
@@ -50,15 +50,17 @@ from pathlib import Path
 
 BD_TESTED = "1.3.4"
 MOD_VALUE = "~/.claude/mods/console"
-# The agents' write folders outside repositories, as (XDG variable, default under HOME, subpath): the state root
-# (bin/scratch, bin/session_registry.py) and the decision records (bin/protocol_engine/cli.py); the suite checks them.
+# The agents' write folders outside repositories, as (XDG variable, default under HOME, Codex's subpath, Claude's
+# subpath): the state root (bin/scratch, bin/session_registry.py) and the decision records (bin/protocol_engine/cli.py);
+# the suite checks them. Codex's sandboxed commands write the whole state root; Claude's Edit rules cover only what the
+# model edits, so a model edit of session or lock state stays checked (nixes-9o9uu).
 GRANT_ROOTS = (
-    ("XDG_STATE_HOME", ".local/state", "agents"),
-    ("XDG_DATA_HOME", ".local/share", "agents/decisions"),
+    ("XDG_STATE_HOME", ".local/state", "agents", "agents/scratch"),
+    ("XDG_DATA_HOME", ".local/share", "agents/decisions", "agents/decisions"),
 )
-# Claude rules beyond the write roots: board writes skip the auto-mode classifier; the board's own who-may and holder
-# rules gate them (nixes-i8xxm). The export rule matches the actor prefix hooks/bd-guard.sh puts on a subagent's board
-# commands: Claude checks rules against the rewritten command, part by part.
+# Claude's Bash rules: board commands skip the auto-mode classifier; the board's own rules gate them, and `--raw --yes`
+# raw writes. The export rule matches the actor prefix hooks/bd-guard.sh puts on a subagent's board commands (Claude
+# checks rules part by part). This machine's ../claude/settings.json holds them too; the suite checks it (nixes-2t48b).
 CLAUDE_RULES = ("Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)")
 CODEX_MARK = "# claude-codex-setup: agent scratch and records (./install.py --uninstall removes this block)"
 CODEX_BLOCK = re.compile(r"^# claude-codex-setup: [^\r\n]*\r?\n\[sandbox_workspace_write\]\r?\nwritable_roots = (\[[^\r\n]*\])(?:\r?\n|\Z)", re.M)
@@ -91,14 +93,14 @@ def load_object(path: Path, rel: str) -> dict:
     return data
 
 
-def grant_roots(home: str, env: dict) -> list:
-    """Each root as ~/... when it lies under HOME, else absolute."""
-    roots = []
-    for variable, default, sub in GRANT_ROOTS:
+def grant_roots(home: str, env: dict) -> tuple:
+    """(Codex's roots, Claude's edit roots), each as ~/... when it lies under HOME, else absolute."""
+    def place(variable: str, default: str, sub: str) -> str:
         base = env.get(variable) or ""
         path = (base if base.startswith("/") else home + "/" + default).rstrip("/") + "/" + sub
-        roots.append("~" + path[len(home):] if path.startswith(home + "/") else path)
-    return roots
+        return "~" + path[len(home):] if path.startswith(home + "/") else path
+    return ([place(v, d, codex) for v, d, codex, _ in GRANT_ROOTS],
+            [place(v, d, claude) for v, d, _, claude in GRANT_ROOTS])
 
 
 def sessions_move(home: Path, env: dict, dry: bool) -> bool:
@@ -466,7 +468,7 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
     version = (here / "VERSION").read_text(encoding="utf-8").strip()
 
     # ---- 1. plan: everything here stops before the first change ----
-    roots = []
+    roots, edit_roots = [], []
     if not uninstall:
         if not shutil.which("bd"):
             raise Fail("missing required tool: bd")
@@ -474,7 +476,7 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
         found = re.search(r"\d+\.\d+\.\d+", probe.stdout)
         if not found or found.group(0) != BD_TESTED:
             note("board is tested with bd %s; found %s." % (BD_TESTED, found.group(0) if found else "an unknown version"))
-        roots = grant_roots(str(home), os.environ)
+        roots, edit_roots = grant_roots(str(home), os.environ)
 
     settings_path, hooks_path, config_path = home / ".claude" / "settings.json", home / ".codex" / "hooks.json", home / ".codex" / "config.toml"
     state = read_state(state_path, state_rel)
@@ -489,7 +491,7 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
     if not uninstall:
         for tool in templates:
             templates[tool] = json.loads((here / "settings" / (tool + "-hooks.json")).read_text(encoding="utf-8"))["hooks"]
-    rules = [edit_rule(r) for r in roots] + ([] if uninstall else list(CLAUDE_RULES))
+    rules = [edit_rule(r) for r in edit_roots] + ([] if uninstall else list(CLAUDE_RULES))
     earlier_rules = state.get("grants", [])
     owned = []
 

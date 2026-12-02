@@ -1650,8 +1650,10 @@ def test_setup_installer(root: Path) -> None:
 
         scratch_root, records_root, extra_root = "~/.local/state/agents", "~/.local/share/agents/decisions", "~/.config/agents/extra"
         rule = lambda root_: f"Edit({root_}/**)"
-        entries = {"scratch": '("XDG_STATE_HOME", ".local/state", "agents"),', "records": '("XDG_DATA_HOME", ".local/share", "agents/decisions"),',
-                   "extra": '("XDG_CONFIG_HOME", ".config", "agents/extra"),'}
+        edit_scratch = scratch_root + "/scratch"  # Claude's part of the state root
+        entries = {"scratch": '("XDG_STATE_HOME", ".local/state", "agents", "agents/scratch"),',
+                   "records": '("XDG_DATA_HOME", ".local/share", "agents/decisions", "agents/decisions"),',
+                   "extra": '("XDG_CONFIG_HOME", ".config", "agents/extra", "agents/extra"),'}
         v1 = bundle(base, "v1", "one", {
             ".claude/CLAUDE.md": "setup rules\n",
             ".codex/AGENTS.md": "setup rules\n",
@@ -1674,7 +1676,7 @@ def test_setup_installer(root: Path) -> None:
         settings = home / ".claude" / "settings.json"
         # The user already holds the Edit rule for one granted root: it stays through upgrade and uninstall.
         settings.write_text(json.dumps({"model": "mine", "env": {"KEEP": "1"}, "hooks": {"PreToolUse": [own_hook]}, "note": "caf\u00e9",
-                                        "permissions": {"allow": ["Bash(ls)", rule(scratch_root)]}}, ensure_ascii=False), encoding="utf-8")
+                                        "permissions": {"allow": ["Bash(ls)", rule(edit_scratch)]}}, ensure_ascii=False), encoding="utf-8")
         settings.chmod(0o640)
 
         # Stops before any change.
@@ -1773,7 +1775,7 @@ def test_setup_installer(root: Path) -> None:
             toml = tomllib.loads(config.read_text(encoding="utf-8"))
             return sorted(allow), toml.get("sandbox_workspace_write", {}).get("writable_roots", [])
 
-        both = (sorted(["Bash(ls)", "Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)", rule(scratch_root), rule(records_root)]), [scratch_root, records_root])
+        both = (sorted(["Bash(ls)", "Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)", rule(edit_scratch), rule(records_root)]), [scratch_root, records_root])
         if grants() != both or \
                 tomllib.loads(config.read_text(encoding="utf-8"))["model"] != "mine" or "claude-codex-setup" not in config.read_text(encoding="utf-8"):
             raise ValueError(f"install.py must add the write grants and keep the user's settings: {grants()} {config.read_text(encoding='utf-8')}")
@@ -1879,14 +1881,14 @@ def test_setup_installer(root: Path) -> None:
             raise ValueError(f"an upgrade must swap the setup's hooks: {commands('.claude/settings.json')}")
         if commands(".codex/hooks.json") != ['bash "$HOME/.codex/hooks/two.sh"']:
             raise ValueError("an upgrade must swap the Codex hooks")
-        grown = (sorted(["Bash(ls)", "Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)", *map(rule, (scratch_root, records_root, extra_root))]), [scratch_root, records_root, extra_root])
+        grown = (sorted(["Bash(ls)", "Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)", *map(rule, (edit_scratch, records_root, extra_root))]), [scratch_root, records_root, extra_root])
         if grants() != grown:
             raise ValueError(f"an upgrade whose list adds a root must apply it: {grants()}")
         # A list that drops a root removes its grant and keeps the user's own rule; the next list adds it back.
         v3 = bundle(base, "v3", "three", v2_files, 'bash "$HOME/.claude/hooks/two.sh"', 'bash "$HOME/.codex/hooks/two.sh"',
                     grant_entries=entries["scratch"] + entries["extra"])
         ok(v3)
-        if grants() != (sorted(["Bash(ls)", "Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)", rule(scratch_root), rule(extra_root)]), [scratch_root, extra_root]):
+        if grants() != (sorted(["Bash(ls)", "Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)", rule(edit_scratch), rule(extra_root)]), [scratch_root, extra_root]):
             raise ValueError(f"an upgrade whose list drops a root must remove its grant: {grants()}")
         ok(v2)
         if grants() != grown:
@@ -1973,7 +1975,7 @@ def test_setup_installer(root: Path) -> None:
             raise ValueError(f"--uninstall must leave only the user's settings: {final}")
         if commands(".codex/hooks.json"):
             raise ValueError("--uninstall left Codex hooks")
-        if grants() != (sorted(["Bash(ls)", rule(scratch_root)]), []) or config.read_text(encoding="utf-8") != user_config:
+        if grants() != (sorted(["Bash(ls)", rule(edit_scratch)]), []) or config.read_text(encoding="utf-8") != user_config:
             raise ValueError(f"--uninstall must remove the grants it added and keep the user's: {grants()} {config.read_text(encoding='utf-8')!r}")
 
         # A Codex table of the user's own is never edited: the installer names the roots to add.
@@ -2183,18 +2185,20 @@ def test_hook_registrations(root: Path) -> None:
 @pytest.mark.hooks
 def test_agent_grants(root: Path) -> None:
     """The installer's grant list names the folders the tools write outside repositories: the agents state root (bin/scratch and
-    bin/session live under it) and the board-less decision records of protocol_engine/cli.py, each in an agents/ folder. (This machine's own
-    settings.json and config.toml are not compared with it.)"""
+    bin/session live under it) and the board-less decision records of protocol_engine/cli.py, each in an agents/ folder; this machine's
+    settings.json and config.toml carry the same grants and settings.json the CLAUDE_RULES."""
     spec = importlib.util.spec_from_file_location("setup_install", root / "setup" / "install.py")
     installer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installer)
     with tempfile.TemporaryDirectory() as directory:
         home = os.path.realpath(directory)
-        roots = installer.grant_roots(home, {})
-        if roots != ["~/.local/state/agents", "~/.local/share/agents/decisions"]:
-            raise ValueError(f"install.py grants resolve to {roots}")
-        moved = installer.grant_roots(home, {"XDG_STATE_HOME": home + "/s", "XDG_DATA_HOME": "/srv/d"})
-        if moved != ["~/s/agents", "/srv/d/agents/decisions"] or installer.edit_rule(moved[1]) != "Edit(//srv/d/agents/decisions/**)":
+        roots, edits = installer.grant_roots(home, {})
+        if roots != ["~/.local/state/agents", "~/.local/share/agents/decisions"] or \
+                edits != ["~/.local/state/agents/scratch", "~/.local/share/agents/decisions"]:
+            raise ValueError(f"install.py grants resolve to {roots} {edits}")
+        moved, moved_edits = installer.grant_roots(home, {"XDG_STATE_HOME": home + "/s", "XDG_DATA_HOME": "/srv/d"})
+        if moved != ["~/s/agents", "/srv/d/agents/decisions"] or moved_edits[0] != "~/s/agents/scratch" or \
+                installer.edit_rule(moved_edits[1]) != "Edit(//srv/d/agents/decisions/**)":
             raise ValueError(f"install.py must follow XDG_STATE_HOME and XDG_DATA_HOME: {moved}")
         loader = importlib.machinery.SourceFileLoader("scratch_grants", str(root / "bin" / "scratch"))
         scratch = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -2206,14 +2210,21 @@ def test_agent_grants(root: Path) -> None:
         finally:
             os.environ["HOME"] = previous
             os.environ.update({key: value for key, value in saved.items() if value is not None})
-        if tool_scratch != roots[0].replace("~", home, 1) + "/scratch":
-            raise ValueError(f"bin/scratch writes to {tool_scratch}, outside the granted {roots[0]}")
+        if tool_scratch != edits[0].replace("~", home, 1):
+            raise ValueError(f"bin/scratch writes to {tool_scratch}, not Claude's granted {edits[0]}")
     records = (root / "bin" / "protocol_engine" / "cli.py").read_text(encoding="utf-8")
     if "call.env.get('XDG_DATA_HOME', '')" not in records or "/ '.local' / 'share'" not in records or \
             "Path(data) / 'agents' / 'decisions'" not in records:
         raise ValueError("protocol_engine/cli.py default_records moved: update GRANT_ROOTS in setup/install.py")
     if any("agents" not in root_.split("/")[-2:] for root_ in roots):
         raise ValueError(f"every grant belongs under an agents/ folder: {roots}")
+    # This machine's settings carry the setup's rules (install.py owns them; personal rules may sit beside them).
+    machine = json.loads((root.parent / "claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["allow"]
+    if not {*map(installer.edit_rule, edits), *installer.CLAUDE_RULES} <= set(machine):
+        raise ValueError(f"../claude/settings.json lacks install.py's Edit grants or CLAUDE_RULES: {machine}")
+    codex = tomllib.loads((root.parent / "codex" / "config.toml").read_text(encoding="utf-8"))
+    if codex.get("sandbox_workspace_write", {}).get("writable_roots") != roots:
+        raise ValueError(f"../codex/config.toml writable_roots differ from GRANT_ROOTS: {codex}")
 
 
 @pytest.mark.hooks
