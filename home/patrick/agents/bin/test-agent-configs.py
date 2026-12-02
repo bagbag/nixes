@@ -13250,8 +13250,20 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"select": ["fx-g"]}, cwd=repo)
             calls()
             proto("abandon", cwd=repo)
-            if [c["args"] for c in calls()] != [["unclaim", "fx-g"]]:
+            if [c["args"] for c in calls() if c["args"][0] == "unclaim"] != [["unclaim", "fx-g"]]:
                 raise ValueError("protocol abandon must release the round's claims")
+            # nixes-ddhx7: an item closed meanwhile (a choice rejected by ratify no) has no hold left; the release skips it instead of
+            # failing the whole unclaim.
+            configure(health={"counts": counts, "items": {"questions": [
+                {"id": rid, "status": "open", "type": "decision", "title": f"{rid}?", "priority": 1, "blockedBy": []} for rid in ("fx-g", "fx-gc")]}})
+            proto("start", "round", cwd=repo)
+            proto("step", stdin={"classes": {"fx-g": "user", "fx-gc": "user"}}, cwd=repo)
+            proto("step", stdin={"select": ["fx-g", "fx-gc"]}, cwd=repo)
+            patch_config(items={"fx-gc": {"status": "closed", "issue_type": "decision"}})
+            calls()
+            out = proto("abandon", cwd=repo).stdout
+            if [c["args"] for c in calls() if c["args"][0] == "unclaim"] != [["unclaim", "fx-g"]] or "not released" in out.lower():
+                raise ValueError(f"the release must skip a closed claimed item: {out}")
 
             # r24-q100: a question tied to an item that is no decision is refused at Stage and by an update, naming the draft;
             # its point stays selectable and nothing is claimed for the item.
@@ -13345,7 +13357,7 @@ def test_protocol(root: Path, part: str) -> None:
             proto("step", stdin={"select": ["fx-d", "fx-g"]}, cwd=repo)
             calls()
             proto("abandon", cwd=repo)
-            if [c["args"] for c in calls()] != [["unclaim", "fx-g"]]:
+            if [c["args"] for c in calls() if c["args"][0] == "unclaim"] != [["unclaim", "fx-g"]]:
                 raise ValueError("protocol must not release a hold the session had before the round")
             configure()
 

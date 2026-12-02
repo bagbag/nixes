@@ -483,7 +483,10 @@ def release_claims(ctx: Context) -> None:
     release = [item for item in dict.fromkeys(ctx.round.get('claimed', [])) if item not in recorded]
     if not release or not ctx.board:
         return
-    try:
+    try:  # an item closed meanwhile (a choice rejected by ratify no) has no hold left, and one would refuse the whole call
+        release = [item for item, status in statuses(ctx, release).items() if status not in (None, 'closed')]
+        if not release:
+            return
         ctx.board.checked('unclaim', *release)
         ctx.log('released', items=release)
     except ProtocolError as error:
