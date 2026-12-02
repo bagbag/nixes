@@ -2372,7 +2372,7 @@ def test_agy_hook(root: Path) -> None:
             raise ValueError("agy-hook did not run session-activity on the conversation's id")
 
         fake = Path(bin_dir, "bd")
-        fake.write_text("#!/bin/sh\n[ \"$1\" = prime ] && [ \"$PWD\" = \"$WANT_PWD\" ] && printf '%s' '{\"hookSpecificOutput\":{\"additionalContext\":\"remembered\"}}'\n", encoding="utf-8")
+        fake.write_text("#!/bin/sh\n[ \"$1\" = prime ] && [ \"$(pwd -P)\" = \"$WANT_PWD\" ] && printf '%s' '{\"hookSpecificOutput\":{\"additionalContext\":\"remembered\"}}'\n", encoding="utf-8")
         fake.chmod(0o755)
         # agy runs the hook outside the session's folder: the command runs in the payload's cwd (else workspacePaths[0]).
         want = os.path.realpath(bin_dir)
@@ -2385,17 +2385,18 @@ def test_agy_hook(root: Path) -> None:
         empty = ("bash", "-c", "printf '%s' '{\"hookSpecificOutput\":{\"additionalContext\":\"\"}}'")
         if run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": want}, start_env, empty) != {}:
             raise ValueError("agy-hook SessionStart injected an empty context")
-        if run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": ""}, start_env, prime) != {}:
-            raise ValueError("agy-hook SessionStart ran in agy's launch folder for an empty cwd")
+        # Without a usable folder the command must not run where agy launched the hook: the fake answers only there.
+        launch_env = {**start_env, "WANT_PWD": os.path.realpath(os.getcwd())}
+        for folder in ({"cwd": ""}, {}, {"cwd": "/nonexistent-dir"}):
+            if run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, **folder}, launch_env, prime) != {}:
+                raise ValueError(f"agy-hook SessionStart ran in agy's launch folder for {folder}")
         # A guard still runs when the payload's folder is unusable.
         for folder in ("/nonexistent-dir", ""):
             payload = {**tool_call("run_command", CommandLine="git stash push"), "cwd": folder}
             if (run_hook(hook, payload, env, guards["git-stash-guard.sh"]) or {}).get("decision") != "deny":
                 raise ValueError(f"agy-hook skipped the guard for cwd {folder!r}")
-        for payload in ({"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/nonexistent-dir"},
-                        {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/tmp"}):
-            if run_hook(hook, payload, start_env, prime) != {}:
-                raise ValueError(f"agy-hook SessionStart injected context without beads context in {payload['cwd']}")
+        if run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/tmp"}, start_env, prime) != {}:
+            raise ValueError("agy-hook SessionStart injected context without beads context in /tmp")
 
     config = root.parent / "agy" / "hooks.json"
     if not config.is_file():
