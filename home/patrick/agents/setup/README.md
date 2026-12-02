@@ -42,8 +42,10 @@ The installer:
    the installer after switching or removing that Python; it prints the pinned path.
 8. Grants the agents their write folders outside repositories (`agents` state, holding scratch and sessions, under
    `$XDG_STATE_HOME` or `~/.local/state`, `agents/decisions` under `$XDG_DATA_HOME` or
-   `~/.local/share`): an `Edit(<folder>/**)` rule each in Claude's `permissions.allow`, and a marked
-   `[sandbox_workspace_write]` block in `~/.codex/config.toml`. If that file already has the table, or is a symlink, the installer
+   `~/.local/share`): a marked `[sandbox_workspace_write]` block with both folders in `~/.codex/config.toml`, and in
+   Claude's `permissions.allow` an `Edit(<folder>/**)` rule for `agents/scratch` and `agents/decisions` only, plus
+   `Bash(agents board:*)` and `Bash(export BEADS_ACTOR=*)` (board commands skip the auto-mode classifier; the board's
+   own rules gate them). If that file already has the table, or is a symlink, the installer
    prints the folders to add to `writable_roots` and leaves it alone. A rule you had before the
    first install stays yours on upgrade and uninstall.
 9. Moves an older session registry, `agent-sessions` under the state folder, to `agents/sessions` when the
