@@ -4803,7 +4803,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, _, errors = invoke(["ruling", "record", question, "--body-file", str(draft), "--replaces", "fx-g,fx-m", *away], fake, "lead0001")
                         if code or [w for w in fake.writes() if w[:3] == ["update", "fx-g", "--assignee"]][:1] != [["update", "fx-g", "--assignee", "lead0001", "--if-assignee", "gone0001", "--if-status", "decided", "--json"]] \
                                 or closed(fake) != ["fx-g", "fx-m"] \
-                                or any(w[:2] == ["update", "fx-m"] and "--status" not in w for w in fake.writes()) \
+                                or any(w[:2] == ["update", "fx-m"] and w[w.index("--if-assignee") + 1] != "lead0001" for w in fake.writes()) \
                                 or [w[:2] for w in fake.writes()].index(["close", "fx-g"]) < [w[:2] for w in fake.writes()].index(["update", "fx-g"]):
                             raise ValueError(f"board ruling record --replaces must take a gone session's hold before it closes the record: {code} {errors!r} {fake.writes()}")
                     # A link of another kind on a closing record's pair gives way to the supersedes edge in its batch (bd keeps one edge per pair).
@@ -5731,7 +5731,7 @@ def test_board(root: Path, board_env, part: str) -> None:
 
                 class CloseRefused(Fake):
                     def __call__(self, command, **kwargs):
-                        if command[:2] == ["bd", "update"] and "closed" in command:
+                        if command[:2] == ["bd", "close"]:
                             self.calls.append((command[1:], None))
                             return subprocess.CompletedProcess(command, 1, "", "validation: open children")
                         return super().__call__(command, **kwargs)
@@ -5739,8 +5739,8 @@ def test_board(root: Path, board_env, part: str) -> None:
                 fake = CloseRefused(fixture)
                 with as_holder, patch.object(board.subprocess, "run", fake):
                     refused_close = board.move(held_row(), "close", reason=reason, check=False)
-                if refused_close.returncode == 0 or any(w[0] == "close" for w in fake.writes()) or len(fake.writes()) != 1:
-                    raise ValueError(f"a close bd refuses in its one write must write nothing more: {refused_close} {fake.writes()}")
+                if refused_close.returncode == 0 or [w[0] for w in fake.writes()] != ["update", "close", "update"]:
+                    raise ValueError(f"a close bd refuses must leave the guard's writes undone, nothing more: {refused_close} {fake.writes()}")
                 fake = Fake(fixture)
                 invoke(["take", ids["Held task"], "--agreed", "anna: go ahead"], fake, "lead0001")
                 if fake.writes()[0] != ["update", ids["Held task"], "--assignee", "lead0001", "--if-assignee", "aaaa1111/build-12345678", "--if-status", "open", "--json"] \
@@ -7516,7 +7516,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                         for argv, outcome, closed in ((["close", "t-a", "--reason", "finished with the cache change"], "done", "t-a"),  # t-l waits on t-a: only a delivering close meets it
                                                       (["close", "t-b", "--reason", "moot after the ruling", "--outcome", "dropped"], "dropped", "t-b")):
                             code, _, errors, writes = verb(argv, world)
-                            if code or writes[0] != ["update", closed, "--status", "closed", "--assignee", "", "--if-assignee", "", "--if-status", "open", "--set-metadata", f"outcome={outcome}", "--json"] \
+                            if code or writes[0] != ["update", closed, "--assignee", "", "--if-assignee", "", "--if-status", "open", "--set-metadata", f"outcome={outcome}", "--json"] \
                                     or writes[1][:2] != ["close", closed]:
                                 raise ValueError(f"board close records its outcome ({outcome}) with the holder compare-and-set: {code} {errors!r} {writes}")
                         code, _, errors, writes = verb(["close", "t-a", "--reason", "moot after the ruling", "--outcome", "dropped"], world)
@@ -7524,7 +7524,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             raise ValueError(f"board close as dropped must be refused while t-l waits on it, before any write: {code} {errors!r} {writes}")
                         for status, outcome in (("open", "dropped"), ("decided", "dropped"), ("in_force", "planned")):  # a closed decision records how it ended
                             code, _, errors, writes = verb(["close", "t-d", "--reason", "closed with its planning"], [{**plain("t-d"), "issue_type": "decision", "status": status}])
-                            if code or writes[0] != ["update", "t-d", "--status", "closed", "--assignee", "", "--if-assignee", "", "--if-status", status, "--set-metadata", f"outcome={outcome}", "--json"] \
+                            if code or writes[0] != ["update", "t-d", "--assignee", "", "--if-assignee", "", "--if-status", status, "--set-metadata", f"outcome={outcome}", "--json"] \
                                     or writes[1][:2] != ["close", "t-d"]:
                                 raise ValueError(f"board close of a {status} decision records outcome {outcome}: {code} {errors!r} {writes}")
                         code, _, errors, writes = verb(["link", "t-a", "t-b", "--type", "relates-to"], world)
@@ -18348,7 +18348,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         wrote(["create", "--graph", plan_file([node("p", no_commit=True), node("c", no_commit=True, deps=[{"target": "p", "type": "relates-to"}], waits_on=[{"on": "p", "for": "x"}])])],
               graph_has(lambda plan: plan["nodes"][1]["deps"] == [{"target": "p", "type": "blocks"}]), actor=None)),
         ("ask", "holds"): wrote([*ASK, "--deps", "relates-to:r-q", "--holds", "r-q"], graph_has(lambda plan: not plan["nodes"][0].get("deps") and plan["edges"] == [{"from_id": "r-q", "to_key": "item", "type": "blocks"}]), actor=None)})
-    closes = lambda *ids, outcome="outcome=dropped": lambda writes, fake: all(update_has(item, "--status closed", outcome)(writes, fake) for item in ids)
+    closes = lambda *ids, outcome="outcome=dropped": lambda writes, fake: all(update_has(item, outcome)(writes, fake) and any(x[:2] == ["close", item] for x in writes) for item in ids)
     add("blocks.no-dropped-close", {("close", "one-id"): every(refused(["close", "r-t2", "--reason", "dropped while it is waited on", "--outcome", "dropped"], "r-t", issues=W(("r-t", "r-t2", "blocks")), actor=None),
                                                                # a duplicate closes dropped, naming the original: the original stays open and the relates-to link stays
                                                                wrote(["close", "r-t2", "--reason", "duplicate of r-t: same work", "--outcome", "dropped"],

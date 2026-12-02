@@ -1068,43 +1068,37 @@ def move(issue: dict, command: str, *, to: str | None = None, actor: str | None 
         fields = {**(fields or {}), 'outcome': None}  # an open record carries no outcome
     meta_args = [arg for key, value in (fields or {}).items()
                  for arg in (('--unset-metadata', key) if value is None else ('--set-metadata', f'{key}={value}'))]
-    if target == 'closed' and force:
-        # bd cannot combine --force with a compare-and-set, so the guard takes the record: holder := the closer, expecting the holder just read. A second
-        # closer expects a holder that is gone, and its guard fails. A closer who already holds it changes nothing by taking, so it releases first and retakes.
+    if target == 'closed' and issue['status'] != 'closed':
+        if not force and len(reason or '') < CLOSE_REASON_MIN:
+            return refused(bad_input(f"{issue['id']}: {command} refused: bd wants a close reason of {CLOSE_REASON_MIN} or more characters describing what was done ({len(reason or '')} given)"))
+        # bd's close records the reason only on an open record, so the status is never written ahead of it (nixes-mke8g): one compare-and-set writes the
+        # outcome and the holder (the closer takes a record another actor holds, which bd's close of it requires), then `bd close` writes status and reason
+        # and validates the close (open children, blockers) unless forced. bd cannot combine --force with a compare-and-set, so a forced close always takes:
+        # holder := the closer, expecting the holder just read. A second closer expects a holder that is gone, and its guard fails. A closer who already
+        # holds it changes nothing by taking, so it releases first and retakes.
         closer, original = bd_actor(), current
-        if current == closer:  # between this release and the retake another session could claim it: the retake then fails as changed meanwhile, and the holder is put back below
+        taker = closer if force or (current and current != closer) else current
+        if force and current == closer:  # between this release and the retake another session could claim it: the retake then fails as changed meanwhile, and the holder is put back below
             released = bd('update', issue['id'], '--assignee', '', '--if-assignee', closer, '--if-status', issue['status'], '--json', transaction=True)
             if released.returncode != 0:
                 return refused(fault(f"{issue['id']}: {command} refused, it changed meanwhile: {bd_message(released)}" if released.returncode == 13
                                       else f"{issue['id']}: {command} failed: {bd_message(released)}"))
             current = ''
-        guard = bd('update', issue['id'], '--assignee', closer, '--if-assignee', current, '--if-status', issue['status'], *meta_args, '--json', transaction=True)
+        guard = bd('update', issue['id'], '--assignee', taker, '--if-assignee', current, '--if-status', issue['status'], *meta_args, '--json', transaction=True)
         if guard.returncode != 0:
-            if original == closer:
+            if force and original == closer:
                 bd('update', issue['id'], '--assignee', original, '--if-assignee', '', '--if-status', issue['status'], '--json', transaction=True)  # the release stands only if the retake won
             return refused(fault(f"{issue['id']}: {command} refused, it changed meanwhile: {bd_message(guard)}" if guard.returncode == 13
                                   else f"{issue['id']}: {command} failed: {bd_message(guard)}"))
-        result = bd('close', issue['id'], '--reason', reason or '', '--force')
+        result = bd('close', issue['id'], '--reason', reason or '', *(['--force'] if force else []))
         if result.returncode != 0:  # bd refused the close: the record stays open, so the guard's writes are undone: the holder and the metadata it set are put back
             undo = [arg for key in (fields or {}) for arg in (('--set-metadata', f'{key}={meta(issue)[key]}') if key in meta(issue) else ('--unset-metadata', key))]
-            bd('update', issue['id'], '--assignee', original, '--if-assignee', closer, '--if-status', issue['status'], *undo, '--json', transaction=True)
-        holder_after = closer
+            bd('update', issue['id'], '--assignee', original, '--if-assignee', taker, '--if-status', issue['status'], *undo, '--json', transaction=True)
+        holder_after = taker
     elif target == 'closed' and issue['status'] == 'closed':
         # Closed already (ratify no on a planned choice): bd keeps the first close's reason and time on a second close, so only the outcome is
         # written, by compare-and-set; the caller records the reason as a comment.
         result = bd('update', issue['id'], '--if-assignee', current, '--if-status', 'closed', *meta_args, '--json', transaction=True)
-    elif target == 'closed':
-        if len(reason or '') < CLOSE_REASON_MIN:
-            return refused(bad_input(f"{issue['id']}: {command} refused: bd wants a close reason of {CLOSE_REASON_MIN} or more characters describing what was done ({len(reason or '')} given)"))
-        # One compare-and-set writes the status, the outcome and the holder (the closer takes a record another actor holds, which bd's close of it requires),
-        # and bd validates the close in it (open children, blockers). `bd close` or `bd supersede` then only records the reason.
-        holder_closing = current if not current or current == bd_actor() else bd_actor()
-        written = bd('update', issue['id'], '--status', 'closed', '--assignee', holder_closing, '--if-assignee', current, '--if-status', issue['status'], *meta_args, '--json', transaction=True)
-        if written.returncode != 0:
-            return refused(fault(f"{issue['id']}: {command} refused, it changed meanwhile: {bd_message(written)}" if written.returncode == 13
-                                  else f"{issue['id']}: {command} failed: {bd_message(written)}"))
-        holder_after = holder_closing
-        result = bd('close', issue['id'], '--reason', reason or '')
     else:
         result = bd('update', issue['id'], *(['--status', target] if row.to != '=' else []),
                     *(['--assignee', holder_after] if holder_after != current or row.holds == '-' else []),

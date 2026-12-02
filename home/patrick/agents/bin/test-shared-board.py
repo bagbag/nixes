@@ -413,7 +413,7 @@ def t_child_ids() -> None:
     rc, out, err, _ = run('a', 'close', both, '--duplicate-of', tracked, '--reason', 'a duplicate of the tracked item')
     kinds = {(dep['type'], dep['depends_on_id']) for dep in items('a')[both].get('dependencies', [])}
     check(rc == 0 and items('a')[both]['status'] == 'closed' and ('duplicates', tracked) in kinds and ('relates-to', tracked) not in kinds
-          and items('a')[both]['metadata'].get('outcome') == 'dropped', 'duplicates: close --duplicate-of closes dropped and stores bd\'s duplicates edge in place of the relates-to link', (rc, out, err, kinds))
+          and items('a')[both]['metadata'].get('outcome') == 'dropped' and items('a')[both].get('close_reason') == 'a duplicate of the tracked item', 'duplicates: close --duplicate-of closes dropped and stores bd\'s duplicates edge in place of the relates-to link', (rc, out, err, kinds))
     rc, out, err, _ = run('a', 'add', 'sb-nope', 'no such parent', '--kind', 'bug', '--body-file', '-', stdin='x')
     check(rc != 0, 'child ids: an unknown parent fails', out)
     # Links (real bd): a blocking edge between two new work items is bd's own write; a pair with another link kind refuses before record writes.
@@ -1277,7 +1277,7 @@ def t_cr() -> None:
     git('commit', '-q', '-m', f'{item}: a.txt', cwd=worktree / cr)
     sha = git('rev-parse', '--short', 'HEAD', cwd=worktree / cr).strip()
     rc, out, err, _ = run('a', 'close', item, '--reason', f'{sha}: a.txt written in the pass commit', role='agent')
-    check(rc == 0, 'cr: the item closes with its pass commit', err + out)
+    check(rc == 0 and items('a')[item].get('close_reason') == f'{sha}: a.txt written in the pass commit', 'cr: the item closes with its pass commit and keeps the reason (nixes-mke8g)', err + out + str(items('a')[item]))
     tip = git('rev-parse', 'HEAD', cwd=worktree / cr).strip()
     rc, out, err, _ = run('a', 'handover', cr, 'tests: exit 0', role='agent')
     check(rc == 0 and items('a')[cr]['status'] == 'in_review' and meta_of(cr).get('check_result') == 'pass' and meta_of(cr).get('check_tip') == tip,
