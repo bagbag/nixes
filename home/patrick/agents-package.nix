@@ -137,6 +137,7 @@ let
         for f in ${toString agyHooks}; do cp ${buildSrc}/hooks/"$f" "$out/hooks/agy/"; done
         cp ${buildSrc}/AGENTS.md "$out/AGENTS.md"
         cp ${./codex/hooks.json} "$out/codex-hooks.json"
+        cp ${./agy/hooks.json} "$out/agy-hooks.json"
         cp -r ${buildSrc}/claude/mods/console "$out/mods/console"
         # Not part of an installed mod: tests, and the API types Claude lays into the working tree.
         chmod -R u+w "$out/mods" "$out/bin"

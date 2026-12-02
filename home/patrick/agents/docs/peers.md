@@ -42,9 +42,9 @@ folder, `~/.gemini/config/agents/` (the workspace form `.agents/agents/` takes t
   (docs: rules); a test holds `AGENTS.md` under it (19,088 bytes when written).
 - **Skills.** agy reads `~/.agents/skills`, which the setup already installs (probed: its model-invocable skills list
   matches).
-- **Install.** `agents.nix` links `~/.gemini/AGENTS.md` and `~/.gemini/config/agents`; `agents-package.nix` builds
+- **Install.** `agents.nix` links `~/.gemini/AGENTS.md`, `~/.gemini/config/agents` and, whole like Codex's, `~/.gemini/config/hooks.json`; `agents-package.nix` builds
   `agy/` beside `claude/` and `codex/` and ships both in the setup bundle under `.gemini/`. Not the folders above them:
-  `~/.gemini/config` holds agy's own files. `setup/install.py` records and removes `.gemini` paths as it does the others;
+  `~/.gemini/config` holds agy's own files. `setup/install.py` merges the hooks file's `agents` key for bundle users and records and removes `.gemini` paths as it does the others;
   `read_state` accepts them.
 - **Headless permissions.** `agy -p` soft-denies every action that would ask: the run continues, exits 0, and names the
   tool on stderr. What a peer needs allowed ahead of time goes under `permissions.allow` in

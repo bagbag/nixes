@@ -19,8 +19,11 @@ case $event in
   SessionStart) fallback='{}' ;;
   *) echo '{}'; exit 0 ;;
 esac
-dir=$(jq -r '.cwd // .workspacePaths[0] // empty' <<<"$input" 2>/dev/null)
-[[ -z "$dir" ]] || cd "$dir" 2>/dev/null || { echo "$fallback"; exit 0; }
+dir=$(jq -r '[.cwd, .workspacePaths[0]] | map(select(. != null and . != "")) | first // empty' <<<"$input" 2>/dev/null)
+# A guard still runs from where it is when the folder is unusable; SessionStart's bd would read the wrong database.
+if [[ -z "$dir" ]] || ! cd "$dir" 2>/dev/null; then
+  [[ $event == PreToolUse ]] || { echo "$fallback"; exit 0; }
+fi
 payload=$(jq -c '{hook_event_name: .hookEventName, session_id: (.conversationId // ""), cwd: (.cwd // ""),
   tool_name: (if .toolCall.name == "run_command" then "Bash" else (.toolCall.name // "") end),
   tool_input: {command: (.toolCall.args.CommandLine // "")}}' <<<"$input" 2>/dev/null) || { echo "$fallback"; exit 0; }
@@ -28,10 +31,10 @@ answer=$("$@" <<<"$payload" 2>/dev/null)
 [[ -n "$answer" ]] || answer='{}'
 case $event in
   PreToolUse)
-    jq -c '.hookSpecificOutput // {} | {decision: ({deny: "deny", ask: "force_ask"}[.permissionDecision] // "allow")}
-      + (if .permissionDecisionReason then {reason: .permissionDecisionReason} else {} end)' <<<"$answer" 2>/dev/null ||
+    jq -c '.hookSpecificOutput // {} | {decision: ({deny: "deny", ask: "force_ask"}[.permissionDecision // ""] // "allow")}
+      + (if (.permissionDecisionReason // "") != "" then {reason: .permissionDecisionReason} else {} end)' <<<"$answer" 2>/dev/null ||
       echo "$fallback" ;;
   SessionStart)
-    jq -c 'select(.hookSpecificOutput.additionalContext) | {injectSteps: [{systemMessage: {systemMessage: .hookSpecificOutput.additionalContext}}]}' \
+    jq -c 'select((.hookSpecificOutput.additionalContext // "") != "") | {injectSteps: [{systemMessage: {systemMessage: .hookSpecificOutput.additionalContext}}]}' \
       <<<"$answer" 2>/dev/null | grep . || echo "$fallback" ;;
 esac

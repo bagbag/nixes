@@ -2378,10 +2378,20 @@ def test_agy_hook(root: Path) -> None:
         want = os.path.realpath(bin_dir)
         start_env = {**env, "PATH": f"{bin_dir}:{os.environ['PATH']}", "WANT_PWD": want}
         prime = ("bash", "-c", "bd prime --memories-only --hook-json")
-        for folder in ({"cwd": want}, {"workspacePaths": [want]}):
+        for folder in ({"cwd": want}, {"workspacePaths": [want]}, {"cwd": "", "workspacePaths": [want]}):
             steps = run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, **folder}, start_env, prime)
             if steps != {"injectSteps": [{"systemMessage": {"systemMessage": "remembered"}}]}:
                 raise ValueError(f"agy-hook SessionStart injected {steps} for {folder}")
+        empty = ("bash", "-c", "printf '%s' '{\"hookSpecificOutput\":{\"additionalContext\":\"\"}}'")
+        if run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": want}, start_env, empty) != {}:
+            raise ValueError("agy-hook SessionStart injected an empty context")
+        if run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": ""}, start_env, prime) != {}:
+            raise ValueError("agy-hook SessionStart ran in agy's launch folder for an empty cwd")
+        # A guard still runs when the payload's folder is unusable.
+        for folder in ("/nonexistent-dir", ""):
+            payload = {**tool_call("run_command", CommandLine="git stash push"), "cwd": folder}
+            if (run_hook(hook, payload, env, guards["git-stash-guard.sh"]) or {}).get("decision") != "deny":
+                raise ValueError(f"agy-hook skipped the guard for cwd {folder!r}")
         for payload in ({"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/nonexistent-dir"},
                         {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/tmp"}):
             if run_hook(hook, payload, start_env, prime) != {}:
