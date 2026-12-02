@@ -68,7 +68,7 @@ members.
 
 Landing is information; the user's verdict is on choices (`agents board ratify`).
 - `agents board landed` lists what landed since the user's last look, with its items' outcomes; `--seen` moves their marker once they have looked. `agents board cr diff <cr>` shows a landed CR's range.
-- Read each choice's decision, the alternative not taken, its reason and its reversal to the user, then give the verdict: `agents board ratify <ids> yes` ratifies; `agents board ratify <ids> no` closes each rejected and opens a question on what replaces it.
+- Read each choice's decision, the alternative not taken, its reason and its reversal to the user, then run the user's verdict: `agents board ratify <ids> yes` ratifies; `agents board ratify <ids> no` closes each rejected and opens a question on what replaces it.
 - A landed change the user wants to edit: `agents board review open <cr>` opens its range in its own worktree and prints the `cr edits` line that files their edits as a follow-up CR.
 
 ## User review

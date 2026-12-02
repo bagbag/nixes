@@ -201,4 +201,4 @@ Read `$HOME/.agents/skills/role/protocols/accept.md` at entry and follow it.
 
 Read `$HOME/.agents/skills/role/protocols/accept.md` After the fact and follow it.
 
-**Exit:** every listed choice has a verdict, and each no has its question.
+**Exit:** every listed choice has a verdict.

@@ -18847,7 +18847,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                         ("ruling record", "unratified"): wrote(["ruling", "record", "r-dec", "--body-file", str(body), "--unratified"], update_has("r-dec", "choice=unratified"), actor=lead),
                         ("ruling record", "any"): plain_record_clears_choice,
                         ("choose", "any"): lambda case_cell=None: choose_creates_held_linked(),
-                        ("reopen", "any"): refused(["reopen", "r-rej2"], "record a new choice", actor=lead, issues=[*world(), record(
+                        ("reopen", "any"): refused(["reopen", "r-rej2"], "a question not opened yet", actor=lead, issues=[*world(), record(
                             "r-rej2", "decision", status="closed", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)])})
     add("relates-to.types", {("ratify", "no"): wrote(["ratify", "r-choice", "no"], graph_has(lambda plan: any(d["type"] == "relates-to" and d["target"] == "r-choice"
                                                                                                           for n in plan["nodes"] for d in n.get("deps", []))), actor=solo)})
@@ -19115,7 +19115,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                     "r-rej", "decision", status="closed", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)]),
                 "a bare Reversal is refused at record time": refused(["ruling", "record", "r-dec", "--body-file", str(bare_body), "--unratified"], "Reversal has no steps", cell=None, actor=lead),
                 "ratify yes writes every choice of the list": wrote(["ratify", "r-choice", "r-choice2", "yes"], lambda w, f: all(update_has(one, "choice=ratified")(w, f) for one in ("r-choice", "r-choice2")), actor=solo),
-                "ratify no lists multi-character alternatives whole, between the Reversal and Something else": lambda case_cell=None: ratify_no_options_in_order(),
+                "ratify no lists bulleted alternatives whole, between the Reversal and Something else": lambda case_cell=None: ratify_no_options_in_order(),
                 "ratify no opens one question per choice of the list and closes each rejected": lambda case_cell=None: ratify_no_list(),
                 "ratify no on a closed planned choice sets outcome rejected and opens its question; a rerun changes nothing": lambda case_cell=None: ratify_no_planned(),
                 "ratify no rejects a choice waiting on an in-force premise (its inputs hold no rejection)": wrote(
