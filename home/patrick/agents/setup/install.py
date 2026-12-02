@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Installs the Claude Code + Codex agent setup, and agy's global instructions and agents, into $HOME. Idempotent. A rerun from a newer bundle removes what the last
+"""Installs the Claude Code + Codex agent setup, and agy's global instructions, agents and hooks, into $HOME. Idempotent. A rerun from a newer bundle removes what the last
 install shipped and this one no longer does, recorded in ~/.agents/setup-state.json. It also grants the agents their write
 roots and the setup's Claude rules: Edit and Bash rules in Claude's permissions.allow, tracked in the state file, and a marked
 writable_roots block in ~/.codex/config.toml, found again by its marker. With a yes at a terminal it adds a marked PATH
