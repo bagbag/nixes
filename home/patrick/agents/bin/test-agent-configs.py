@@ -7243,6 +7243,28 @@ def test_board(root: Path, board_env, part: str) -> None:
                         _, output, _ = invoke(["cr", "refresh", "cfl"], fake, "lead0001")
                         if any(arg.startswith("review_tip=") or arg.startswith("review_base_tip=") for write in fake.writes() for arg in write):
                             raise ValueError(f"a conflict resolution must not carry prior review coverage:\n{fake.writes()}")
+                        if "sent to agent review" not in output:
+                            raise ValueError(f"a conflict resolution goes to agent review by default: {output}")
+                        # The user's words skip that review from a lead or solo session: the CR stays at Accept with the words recorded; autopilot is refused.
+                        for suffix, flags, session, outcome in (("skip", ["--no-agent-review", "fine as is"], "lead0001", "skipped"),
+                                                                ("auto", ["--no-agent-review", "fine as is"], "auto0001", "refused")):
+                            name = f"cfs{suffix}"
+                            commit(repo_root, f"{name}.txt", ten, f"{name}: shared file")
+                            issues, tip, wt = make_cr(name, f"{name}.txt", ten.replace("5\n", "5\nNEW\n"))
+                            commit(repo_root, f"{name}.txt", ten.replace("5\n", "5\nOTHER\n"), f"{name}: main inserts at the same place")
+                            subprocess.run(["git", "rebase", "-q", "main"], cwd=wt, capture_output=True)
+                            Path(wt, f"{name}.txt").write_text(ten.replace("5\n", "5\nOTHER\nNEW\n"), encoding="utf-8")
+                            git("add", f"{name}.txt", cwd=wt)
+                            subprocess.run(["git", "-c", "core.editor=true", "rebase", "--continue"], cwd=wt, capture_output=True, check=True)
+                            issues[0]["metadata"].update(base_sha=at_main())
+                            fake = Fake(issues)
+                            code, output, errors = invoke(["cr", "refresh", name, *flags], fake, session)
+                            flat = " ".join(" ".join(w) for w in fake.writes())
+                            sent = "sent to agent review" in output
+                            if outcome == "skipped" and (code or sent or "no_agent_review_reason=fine as is" not in flat or "--status in_review" in flat):
+                                raise ValueError(f"the user's words must keep a resolution at Accept with the words recorded: {code} {output} {errors} {fake.writes()}")
+                            if outcome == "refused" and (not code or fake.writes() or sent):
+                                raise ValueError(f"{session} with {flags} must be refused before any write: {code} {output} {errors} {fake.writes()}")
                         issues, tip, wt = make_cr("upd", "upd.txt", "u\n")
                         commit(repo_root, "upd.txt", "u\n", "upd: main lands the same change")
                         code, output, _ = invoke(["cr", "refresh", "upd"], Fake(issues), "lead0001")

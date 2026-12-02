@@ -6607,6 +6607,27 @@ def route_uncovered(board: Board, cr: dict, info: dict) -> bool:
     return True
 
 
+def resolution_skip_problem(board: Board, words: str | None, verb: str) -> str | None:
+    """`--no-agent-review` on a verb that can resolve a conflict: the user's words skip the agent review of that resolution, a
+    lead or solo session's move only (change-requests.md Review coverage). The refusal text, None when allowed."""
+    if words is not None and not may_attend(board):
+        return f"{verb} --no-agent-review is for a lead or solo session on the user's explicit word; autopilot, workers and other sessions send a conflict resolution to agent review"
+    return None
+
+
+def route_or_skip(board: Board, cr: dict, info: dict, words: str | None) -> bool:
+    """An uncovered passed CR goes to agent review of its delta; with the user's words (`--no-agent-review`) it keeps its coverage
+    and stays queued for the Accept, the words recorded as on an author's no-agent hand-over. True when sent to agent review."""
+    if words is not None and cr['status'] == PASSED and not accept_covered(cr, info):
+        put_meta(cr, no_agent_review_reason=words)
+        comment(cr['id'], f'board: agent review of the conflict resolution skipped on the user\'s word: {words}', session_text=False)
+        print(f"{cr['id']}: agent review of the resolution skipped on the user's word ({words}); it stays in the Accept queue")
+        return False
+    if words is not None:
+        print(f"{cr['id']}: --no-agent-review changed nothing: the series needs no agent review")
+    return route_uncovered(board, cr, info)
+
+
 def request_review(board: Board, args) -> int:
     cr = cr_arg(board, args.id, 'request-review')
     try:  # the send to review row: a passed CR (the user's Accept), its Who, unheld or the caller's (status.row)
@@ -6711,6 +6732,8 @@ def land(board: Board, args) -> int:
         print(f"landed {args.id} on {board_setting(board, 'target')}")
         return 0
     caller_actor = derived_actor() or 'user'
+    if problem := resolution_skip_problem(board, args.no_agent_review, 'cr land'):
+        raise refuse('status.land', problem)
     cr = cr_arg(board, args.id, 'land')
     if not may_attend(board):
         raise refuse('status.land', 'only a lead or solo session, or a person, lands a change request (the Accept)')
@@ -6731,7 +6754,7 @@ def land(board: Board, args) -> int:
                                                                f"--tip {now.get('tip') or '<tip>'} --base {now.get('baseTip') or '<base>'}"}])
     incoming_base = incoming_base_of(cr)
     try:
-        branch_tip, branch_base = prepare_land(board, cr, main, args.tip, args.base)
+        branch_tip, branch_base = prepare_land(board, cr, main, args.tip, args.base, args.no_agent_review)
         notes = land_core(board, cr, main, branch_tip, branch_base)
     except LandedError:
         raise
@@ -6750,7 +6773,7 @@ def land(board: Board, args) -> int:
     return 0
 
 
-def prepare_land(board: Board, cr: dict, main: Path, tip: str, base: str) -> tuple[str, str]:
+def prepare_land(board: Board, cr: dict, main: Path, tip: str, base: str, skip_words: str | None = None) -> tuple[str, str]:
     cid = cr['id']
     info = cr_info(board, cr)
     branch_tip, branch_base = info['tip'], info['baseTip']
@@ -6784,6 +6807,8 @@ def prepare_land(board: Board, cr: dict, main: Path, tip: str, base: str) -> tup
             raise pair_moved_refusal(cid, 'branch', None, branch_tip, branch_base)
         if branch_base != seen_base or result['baseTip'] != seen_base:
             raise pair_moved_refusal(cid, 'base', None, branch_tip, branch_base)
+        if skip_words is not None and branch_tip != seen_tip:  # a resolution made here: the user's words skip its agent review
+            route_or_skip(board, cr, info, skip_words)
         # The no-agent route covers the series the user saw, not a conflict resolution made after it.
         if meta(cr).get('no_agent_review_reason') and branch_tip != seen_tip and not replays(
                 main, cr, result['oldBase'], seen_tip, branch_base, branch_tip):
@@ -6921,6 +6946,8 @@ def show_rebase_evidence(wt: Path, cr: dict, from_base: str, to_base: str, to_ti
 
 
 def refresh(board: Board, args) -> int:
+    if problem := resolution_skip_problem(board, args.no_agent_review, 'cr refresh'):
+        raise refuse('status.refresh', problem)
     actor = caller()
     cr = cr_arg(board, args.id, 'refresh')
     if refusal := row_refusal(board, cr, 'cr refresh', actor):
@@ -6949,7 +6976,7 @@ def refresh(board: Board, args) -> int:
         if not ranges.returncode:
             print(f"range-diff covered..current:\n{ranges.stdout.rstrip() or '(no changes)'}")
         show_rebase_evidence(wt, cr, from_base, result['baseTip'], result['tip'])
-    if not merging_user_edit and route_uncovered(board, cr, cr_info(board, cr)):
+    if not merging_user_edit and route_or_skip(board, cr, cr_info(board, cr), args.no_agent_review):
         print(f'{args.id}: the series changed since its last review; sent to agent review')
     elif not result['code']:
         try:
@@ -7348,6 +7375,12 @@ def gate_options(sub, nonempty, when: str = '') -> None:
     group.add_argument('--no-gate', metavar='REASON', type=nonempty, help=f'{when}store "no check" with this reason for the rebased tip (a Markdown edit)')
 
 
+def resolution_skip(sub, nonempty) -> None:
+    """The user's words that skip the agent review of a conflict resolution on cr refresh, cr land and cr edits (lead or solo only)."""
+    sub.add_argument('--no-agent-review', metavar='WORDS', type=nonempty, help="the user's explicit words: skip the agent review of a conflict resolution here; "
+                     "the CR stays in the Accept queue with the words recorded (lead or solo only; change-requests.md Review coverage)")
+
+
 def checked_sync(board: Board, cr: dict, main: Path, wt: Path, args, reuse: bool = False) -> dict:
     """`sync_branch` under the verb's gate option: the full checks, or the targeted command or no check stored for the rebased tip
     (never a full pass, r15-q78). `code` and `output` are the gate's."""
@@ -7383,6 +7416,10 @@ def cr_edits(board: Board, args) -> int:
     merge the user confirmed."""
     if (args.gate or args.no_gate or args.checks) and not args.commit:
         raise bad_input('--gate, --no-gate and --checks go with --commit')
+    if args.no_agent_review is not None and not args.commit:
+        raise bad_input('--no-agent-review goes with --commit')
+    if problem := resolution_skip_problem(board, args.no_agent_review, 'cr edits'):
+        raise refuse('meta.edits', problem)
     main = main_root()
     if args.merged:
         return record_merged(board, args, main)
@@ -7442,7 +7479,7 @@ def cr_edits(board: Board, args) -> int:
     comment(args.id, f'board cr edits: the review edits of {wt}@{opened[:12]} recorded as yours ({", ".join(c[:12] for c in recorded)}).', session_text=False)
     result = checked_sync(board, cr, main, wt, args)  # rebased onto the base, then the chosen gate (r11-q38)
     board._cr.pop(args.id, None)
-    routed = route_uncovered(board, cr, cr_info(board, cr))
+    routed = route_or_skip(board, cr, cr_info(board, cr), args.no_agent_review)
     if routed:
         print(f'{args.id}: the series changed since its last review; sent to agent review')
     if result['code']:
@@ -10819,6 +10856,7 @@ def build_parser():
     sub.add_argument('id', type=board_id)
     sub.add_argument('--tip', metavar='SHA', help='the tip shown at Accept; required for a new Accept, not for a pending landing')
     sub.add_argument('--base', metavar='SHA', help='the base tip shown at Accept; required for a new Accept, not for a pending landing')
+    resolution_skip(sub, nonempty)
     sub = add('diff', "show a landed change request's range: its commits and their diff (check_base_tip..landing, which the fast-forward keeps whole on the target)", cr_diff, group='cr')
     sub.add_argument('id', type=board_id)
     sub = add('landed', "list the change requests landed since your last look, with their items' outcomes; --seen moves your marker to the newest one shown", landed, parents=[listing])
@@ -10826,6 +10864,7 @@ def build_parser():
     sub = add('refresh', "rebase, set up, check, and show the CR files and incoming commits with their files", refresh, group='cr')
     sub.add_argument('id', type=board_id)
     gate_options(sub, nonempty)
+    resolution_skip(sub, nonempty)
     sub = add('request-review', "send the change since its last review to agent review", request_review, group='cr')
     sub.add_argument('id', type=board_id)
     sub.add_argument('reason', nargs='?', type=nonempty, help='why the delta needs agent review (shown to the reviewer)')
@@ -10836,6 +10875,7 @@ def build_parser():
     sub.add_argument('--merged', metavar='COMMIT', help="the user confirmed this commit, the deciding session's merge of a conflict on their edit commit: record it as their edit in place of the pre-rebase one (alone; the commit is on the branch and carries a recorded edit's author and time)")
     sub.add_argument('-m', '--message', type=nonempty, help='with --commit: the commit message (needed when the review holds uncommitted changes)')
     gate_options(sub, nonempty, 'with --commit: ')
+    resolution_skip(sub, nonempty)
     sub = add('open', "open the item for the user's review in its own worktree, on its own branch (upstream: the board's remote, push disabled), and print the folder "
               "to open; refused mid a rebase or with uncommitted changes (an item already open is not refused for uncommitted changes, which are the user's edits; a rebase or other git operation in progress still refuses); an open item is held from refresh and agent steps until Accept or Return. "
               "An item not waiting for the user's Accept (not passed, held by an agent, or one that lands with its parent) opens as a look: its worktree as is, nothing recorded, no step held; edits there are the agent's work", review_open, group='review')
