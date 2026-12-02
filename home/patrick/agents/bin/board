@@ -6763,7 +6763,7 @@ def land(board: Board, args) -> int:
         rows = [f"  {issue['id']}: {issue.get('title', '')}\n    decision: {record_section(issue, 'Decision')}\n    alternative not taken: {record_section(issue, 'Alternatives Considered')}\n"
                 f"    reason: {record_section(issue, 'Rationale')}\n    reversal: {reversal_body(issue)}" for issue in open_choices]
         raise refuse('status.land', f"{args.id}: choices without the user's verdict:\n" + '\n'.join(rows)
-                     + f'\nshow them to the user, then give each its verdict with agents board ratify {ids} yes|no (one call per verdict, naming the ids it covers), and land again',
+                     + f"\nshow them to the user, then run the user's verdict with agents board ratify {ids} yes|no (one call per verdict, naming the ids it covers), and land again",
                      next=[{'action': 'ask-user', 'text': f'agents board ratify {ids} yes|no, then agents board cr land {args.id} --tip <tip> --base <base>'}])
     incoming_base = incoming_base_of(cr)
     try:
