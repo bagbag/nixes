@@ -6611,17 +6611,20 @@ def skip_text(words: str) -> str:
     return f"board: agent review of the conflict resolution skipped on the user's word: {words}"
 
 
-def skip_refusal(board: Board, cr: dict, words: str) -> None:
+def skip_refusal(board: Board, cr: dict, words: str, merging_user_edit: bool) -> None:
     """`cr refresh --no-agent-review`, before any write (change-requests.md Review coverage): the user's words skip the agent review of
-    one conflict resolution, a passed CR's, from a lead or solo session or a person; the words are a comment, so within its size rule."""
+    one conflict resolution, a passed `look` `before` CR's, from a lead or solo session."""
     if not may_attend(board):
         raise refuse('status.refresh', "--no-agent-review is for a lead or solo session on the user's explicit word; autopilot, workers and other sessions send a conflict resolution to agent review")
     if cr['status'] != PASSED:
         raise refuse('status.refresh', f"{cr['id']}: {cr['status']}: --no-agent-review skips the agent review of a passed CR's conflict resolution; this CR goes to agent review anyway")
+    if cr_look(board, cr) != 'before':
+        raise refuse('status.refresh', f"{cr['id']}: --no-agent-review is for a look before CR (the user's Accept follows); a look after CR lands on its review")
+    if merging_user_edit:
+        raise refuse('status.refresh', f"{cr['id']}: the stopped rebase is on the user's recorded edit commit, not a conflict resolution of the author's; --no-agent-review has nothing to skip")
     if not meta(cr).get('rebase_onto'):
         raise refuse('status.refresh', f"{cr['id']}: no conflicted rebase is pending: --no-agent-review skips only a conflict resolution's agent review; "
                                        "refresh without it and the changed series goes to agent review")
-    refuse_long_comment(skip_text(words))
 
 
 def route_or_skip(board: Board, cr: dict, info: dict, words: str | None) -> bool:
@@ -6952,6 +6955,8 @@ def show_rebase_evidence(wt: Path, cr: dict, from_base: str, to_base: str, to_ti
 
 
 def refresh(board: Board, args) -> int:
+    if args.no_agent_review is not None:
+        refuse_long_comment(skip_text(args.no_agent_review))  # the words are a comment written after the refresh's other writes
     actor = caller()
     cr = cr_arg(board, args.id, 'refresh')
     if refusal := row_refusal(board, cr, 'cr refresh', actor):
@@ -6966,9 +6971,9 @@ def refresh(board: Board, args) -> int:
         raise fault(f'{args.id}: no worktree {wt}: git worktree add {wt} {cr_branch(args.id)}',
                          next=[{'action': 'worktree', 'command': f'git worktree add {wt} {cr_branch(args.id)}'}])
     refuse_open(args.id, cr, 'a refresh')
-    if args.no_agent_review is not None:
-        skip_refusal(board, cr, args.no_agent_review)
     merging_user_edit = stopped_edit_commit(cr, wt) is not None
+    if args.no_agent_review is not None:
+        skip_refusal(board, cr, args.no_agent_review, merging_user_edit)
     result = checked_sync(board, cr, main, wt, args)
     print(f"refreshed {args.id}: tip {result['tip'][:12]} on base {result['baseTip'][:12]}; {check_said(args, not result['code'])}" + (f" (exit {result['code']})" if result['code'] else ''))
     if result['code']:
@@ -7383,8 +7388,8 @@ def gate_options(sub, nonempty, when: str = '') -> None:
 
 def resolution_skip(sub, nonempty) -> None:
     """The user's words that skip the agent review of a conflict resolution on cr refresh."""
-    sub.add_argument('--no-agent-review', metavar='WORDS', type=nonempty, help="the user's explicit words: skip the agent review of this conflict resolution (a passed CR, after a conflicted rebase); "
-                     "the CR stays in the Accept queue with the words recorded (lead, solo or a person; change-requests.md Review coverage)")
+    sub.add_argument('--no-agent-review', metavar='WORDS', type=nonempty, help="the user's explicit words: skip the agent review of this conflict resolution (a passed look-before CR, after a conflicted rebase); "
+                     "the CR stays in the Accept queue with the words recorded (lead or solo session only; change-requests.md Review coverage)")
 
 
 def checked_sync(board: Board, cr: dict, main: Path, wt: Path, args, reuse: bool = False) -> dict:

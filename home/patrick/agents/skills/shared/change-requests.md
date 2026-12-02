@@ -92,8 +92,8 @@ queue order and refresh work: [Board coordination](board-coordination.md).
   to agent review.
   On the user's explicit word a lead or solo session skips that agent review
   of a conflict resolution: `--no-agent-review "<the user's words>"` on
-  `cr refresh` only, for a passed CR whose conflicted rebase the refresh
-  finishes. The CR stays in the Accept queue with the words recorded on the
+  `cr refresh` only, for a passed `look` `before` CR whose conflicted rebase
+  the refresh finishes (a `look` `after` one lands on its review). The CR stays in the Accept queue with the words recorded on the
   item and shown at Accept; they cover that resolution's series only, and a
   later series that is not a clean replay of it goes to agent review again
   (new words skip that one). It is refused without words, from autopilot,

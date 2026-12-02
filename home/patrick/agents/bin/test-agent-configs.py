@@ -7287,6 +7287,17 @@ def test_board(root: Path, board_env, part: str) -> None:
                         code, output, errors = invoke(["cr", "refresh", "cfsrev", *words], fake, "lead0001")
                         if not code or fake.writes():
                             raise ValueError(f"--no-agent-review on a CR in review must be refused before any write: {code} {output} {errors} {fake.writes()}")
+                        # Also refused before any write: a look after CR (it would land at once), a stop on the user's edit commit, overlong words.
+                        for tag, change, refusal in (("cfsaft", lambda i: i[0]["metadata"].update(look="after", rebase_onto=at_main()), "look"),
+                                                     ("cfsedt", lambda i: i[0]["metadata"].update(rebase_onto=at_main()), "edit"),
+                                                     ("cfslng", lambda i: i[0]["metadata"].update(rebase_onto=at_main()), "long")):
+                            issues, tip, wt = make_cr(tag, f"{tag}.txt", "r\n")
+                            change(issues)
+                            fake = Fake(issues)
+                            with patch.object(board, "stopped_edit_commit", lambda cr, wt_: "abc" if refusal == "edit" else None):
+                                code, output, errors = invoke(["cr", "refresh", tag, "--no-agent-review", "w" * 1100 if refusal == "long" else "fine as is"], fake, "lead0001")
+                            if not code or fake.writes() or {"look": "look after", "edit": "recorded edit commit", "long": "characters"}[refusal] not in errors:
+                                raise ValueError(f"--no-agent-review ({refusal}) must be refused before any write: {code} {output} {errors} {fake.writes()}")
                         issues, tip, wt = make_cr("upd", "upd.txt", "u\n")
                         commit(repo_root, "upd.txt", "u\n", "upd: main lands the same change")
                         code, output, _ = invoke(["cr", "refresh", "upd"], Fake(issues), "lead0001")
@@ -18679,6 +18690,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         ("unclaim", "agreed"): refused(["unclaim", "r-held", "--agreed", long_text], "characters", actor=lead),
         ("handover", "any"): refused(["handover", "r-held", long_text], "characters", issues=W(**items_closed)),
         ("cr request-review", "any"): None,
+        ("cr refresh", "any"): refused(["cr", "refresh", "r-cr", "--no-agent-review", long_text], "characters", actor=lead),
         ("cr reject", "any"): refused(["cr", "reject", "r-cr", long_text], "characters", actor=None)}
     long_comment[("wait", "same-cr")] = refused(["wait", "r-crd-item", "--on", "r-crd-item2", "--for", long_text], "characters", issues=W(r_crd={"status": "open"}), actor=solo)
     add("comments.size", long_comment)
