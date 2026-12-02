@@ -9,7 +9,7 @@ from .base import AWAY, ProtocolError, lines, markdown_section, taken_over, utcn
 from . import schema, words
 from .boards import held_decided, read_counts, statuses
 from .engine import BoardRead, Context, by_id, fail, questions
-from .questions import apply_updates, board_keys, refuse_all
+from .questions import apply_updates, board_keys, board_status_errors, item_rows, refuse_all
 from .render import question_parts
 from .told import report_hint
 
@@ -363,6 +363,8 @@ def record_accept(ctx: Context, report: dict) -> str:
         fail(f"questions still wait at Record: {'; '.join(waiting)}. A question waits only within its round: `protocol abandon`")
     todo = [q for q in questions(ctx, 'answered') if not q.get('recorded')]
     done = {q['id'] for q in questions(ctx, 'answered') if q.get('recorded')}  # a rerun of the same report skips them
+    boarded = [q for q in todo if q.get('board')]  # an item moved out of reach since the last check: refused before any write or claim
+    refuse_all(board_status_errors(boarded, item_rows(ctx, [q['board'] for q in boarded])))
     for qid in records:
         if qid not in {q['id'] for q in todo} | done:
             fail(f'{qid}: not an answered question awaiting its record')

@@ -95,15 +95,19 @@ def refuse_all(errors: list[str]) -> None:
         fail('; '.join(errors))
 
 
-def non_decision_errors(ctx: Context, items: list[str]) -> list[str]:
-    """A question records on its board item, and only a decision takes a record (r24-q100). An unreadable item is left to
-    Record's own check."""
+def item_rows(ctx: Context, items: list[str]) -> dict[str, dict]:
+    """The board rows the question checks read, in one call: type, status and metadata of each item. An unreadable set reads as
+    empty, left to Record's own check."""
     if not ctx.board or not items:
-        return []
+        return {}
     try:
-        rows = ctx.board.json('show', *dict.fromkeys(items), '--json', '--field', 'issue_type')
+        return ctx.board.json('show', *dict.fromkeys(items), '--json', '--field', 'issue_type', '--field', 'status', '--field', 'metadata')
     except ProtocolError:
-        return []
+        return {}
+
+
+def non_decision_errors(items: list[str], rows: dict[str, dict]) -> list[str]:
+    """A question records on its board item, and only a decision takes a record (r24-q100)."""
     return [f"{item} is a {kind}, not a decision: stage a draft (`board`: null, `for`: its point or selected key); "
             'the answer becomes its own decision record'
             for item in dict.fromkeys(items) if (kind := (rows.get(item) or {}).get('issue_type')) not in (None, 'decision')]
@@ -196,30 +200,37 @@ def settles_status_errors(q_keys: list[tuple[str, str]], status: dict[str, str |
             "replace it (`supersedes`)" for qid, key in q_keys if status.get(key) not in (None, 'open')]
 
 
-def board_status_errors(q_keys: list[tuple[str, str]], rows: dict[str, dict]) -> list[str]:
-    """A question records onto its `board` item only while it is an open or decided decision (what Collect offers): Record's
-    `ruling record` takes no other. Each refusal names the item's own route."""
+def unrecordable(row: dict) -> bool:
+    """A decision no record can be written onto: `ruling record` takes only an open or decided one, and ratify, release,
+    supersede and defer move one whoever holds it, inside a round or not."""
+    return row.get('issue_type') == 'decision' and row.get('status') not in (None, 'open', 'decided')
+
+
+def board_status_errors(qs: list[dict], rows: dict[str, dict]) -> list[str]:
+    """Each unrecorded question whose `board` item is unrecordable, with its route: entering the round or moved after it joined."""
     errors = []
-    for qid, key in q_keys:
-        row = rows.get(key) or {}
-        status = row.get('status')
-        if row.get('issue_type') != 'decision' or status in (None, 'open', 'decided', 'closed'):  # closed, unknown, non-decision: refused already
+    for q in qs:
+        key, row = q['board'], rows.get(q['board']) or {}
+        if not unrecordable(row):
             continue
+        status = row['status']
         if (row.get('metadata') or {}).get('choice') == 'unratified':
-            route = f"a choice awaiting the user's verdict takes `agents board ratify {key} yes|no`, not a round question"
-        elif status == 'in_force':
-            route = f"to revise it, stage a draft (`board`: null) and report {key} `supersedes` at Related"
-        else:  # deferred
+            route = f"its verdict goes through `agents board ratify {key} yes|no` (decide.md Ratify), not a round"
+        elif status == 'deferred':
             route = f"undefer it first (`agents board undefer {key}`)"
-        errors.append(f'{qid}: {key} is {status}, so no record can be written onto it: {route}')
+        else:
+            route = (f"the board holds its outcome; to change it, stage a draft (`board`: null)"
+                     + (f" and report {key} `supersedes` at Related" if status == 'in_force' else ''))
+        errors.append(f"{q['id']}: {key} is {status}, so no record can be written onto it: {route}; drop {q['id']}"
+                      + (' (restart it first)' if q['status'] == 'answered' else ''))
     return errors
 
 
 def admit_question_set(ctx: Context, changed: list[dict]) -> None:
     """After all of a report's changes: one refusal lists every join and set error, then the outside items join. An open
     decision named in an unanswered question's `board` or `settles` joins, claimed as at Select: a live session's hold is
-    refused, a gone session's taken over; closed, unknown and non-decision items are refused, and so is a `board` item Record
-    cannot write onto (board_status_errors). A boardless round has nothing to join: coverage_errors refuses its unknown keys."""
+    refused, a gone session's taken over; closed, unknown and non-decision items are refused (an unrecordable `board`
+    item by question_set_errors). A boardless round has nothing to join: coverage_errors refuses its unknown keys."""
     r = ctx.round
     errors, outside, rows, gone = [], [], {}, {}
     if ctx.board and r['selected']:
@@ -227,13 +238,14 @@ def admit_question_set(ctx: Context, changed: list[dict]) -> None:
         named = [key for q in questions(ctx, 'draft', 'held', 'ready') for key in ([q['board']] if q['board'] else []) + (q.get('settles') or [])]
         outside = [key for key in dict.fromkeys(named) if key not in known]
     if outside:
-        rows = ctx.board.json('show', *outside, '--json', '--field', 'issue_type', '--field', 'status', '--field', 'title', '--field', 'assignee', '--field', 'metadata')
-        errors = [f'{key} is unknown or closed, so it cannot join the round' for key in outside if (rows.get(key) or {}).get('status') in (None, 'closed')]
+        rows = ctx.board.json('show', *outside, '--json', '--field', 'issue_type', '--field', 'status', '--field', 'title', '--field', 'assignee')
+        boards = {q['board'] for q in questions(ctx, 'draft', 'held', 'ready')}  # a closed `board` item: board_status_errors names its route
+        errors = [f'{key} is unknown or closed, so it cannot join the round' for key in outside
+                  if (status := (rows.get(key) or {}).get('status')) is None or (status == 'closed' and key not in boards)]
         settling = [(q['id'], key) for q in questions(ctx, 'draft', 'held', 'ready') for key in q.get('settles') or [] if key in outside]
         errors += settles_status_errors([(qid, key) for qid, key in settling if (rows.get(key) or {}).get('status') != 'closed'],
                                         {key: (rows.get(key) or {}).get('status') for key in outside})
-        errors += non_decision_errors(ctx, outside)
-        errors += board_status_errors([(q['id'], q['board']) for q in questions(ctx, 'draft', 'held', 'ready') if q['board'] in outside], rows)
+        errors += non_decision_errors(outside, rows)
         live, gone = split_holds(ctx, {key: (rows.get(key) or {}).get('assignee') or '' for key in outside})
         errors += [f'{key} is held by {holder}, a live session, so it cannot join the round' for key, holder in live.items()]
         r['selected'] = [*r['selected'], *outside]  # coverage counts them; a refusal saves nothing
@@ -310,10 +322,12 @@ def waits_errors(ctx: Context) -> list[str]:
 
 
 def question_set_errors(ctx: Context, changed: list[dict]) -> list[str]:
-    """The round's set errors: coverage, shared board items, non-decision items, and the board's dry-run of each changed
+    """The round's set errors: coverage, shared board items, non-decision and unrecordable items, and the board's dry-run of each changed
     question's record (a create or revision; a question already on its board item records nothing new)."""
+    boarded = [q for q in ctx.round['questions'] if q.get('board')]
+    rows = item_rows(ctx, [q['board'] for q in boarded])
     errors = coverage_errors(ctx) + shared_board_errors(ctx) + waits_errors(ctx) + non_decision_errors(
-        ctx, [q['board'] for q in ctx.round['questions'] if q.get('board')])
+        [q['board'] for q in boarded], rows) + board_status_errors([q for q in boarded if not q.get('recorded')], rows)
     if ctx.board and changed:
         from .record import record_board_command
 
@@ -396,6 +410,17 @@ def retire(ctx: Context, q: dict, update: dict, where: str) -> None:
     ctx.state['answers'][q['id']] = q['answer']
 
 
+def drop_unrecordable(ctx: Context, q: dict, status: str, reason: str | None) -> None:
+    """A question whose board item moved out of reach outside the round leaves it with no record (the item keeps its state), and
+    with it the selected keys no other question covers; the round's hold on the item ends at its close (release_claims)."""
+    r = ctx.round
+    r['questions'].remove(q)
+    covered = {key for other in r['questions'] for key in [other.get('board'), other.get('for'), *(other.get('settles') or [])] if key}
+    gone = [key for key in dict.fromkeys([q['board'], q.get('for'), *(q.get('settles') or [])]) if key and key not in covered]
+    r['selected'] = [key for key in r['selected'] if key not in gone]
+    ctx.log('removed', question=q['id'], reason=reason or f"{q['board']} is {status} on the board")
+
+
 def apply_update(ctx: Context, update, where: str, keys: dict) -> tuple[int, str]:
     """One update; returns (1 for a substantive change, else 0; the question's id)."""
     if not isinstance(update, dict):
@@ -417,6 +442,9 @@ def apply_update(ctx: Context, update, where: str, keys: dict) -> tuple[int, str
     if q['status'] in ('asked', 'answered'):
         fail(f"{where}: {q['id']} is {q['status']}; restart it first (protocol restart {q['id']} --quote \"<the user's exact words>\")")
     if update.get('remove'):
+        if q.get('board') and unrecordable(row := item_rows(ctx, [q['board']]).get(q['board']) or {}):
+            drop_unrecordable(ctx, q, row['status'], update.get('reason'))
+            return 1, q['id']
         if update.get('ruling'):
             retire(ctx, q, update, where)
             ctx.log('retired', question=q['id'], reason=update.get('reason'))

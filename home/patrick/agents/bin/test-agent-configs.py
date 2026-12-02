@@ -12170,12 +12170,13 @@ def test_protocol(root: Path, part: str) -> None:
                 raise ValueError("an unknown hold id is refused by board dry-run before staging")
             proto("abandon", cwd=repo, **hold_case)
 
-            # Existing questions read board-owned open block edges and reach in Stage and the dialog; their holds field is refused.
+            # Existing questions read board-owned open block edges and reach in Stage and the dialog; their holds field is refused
+            # (a decided and an open one: Record writes onto no other, nixes-ddhx7).
             configure(health={"counts": counts, "items": {"questions": [
                 {"id": "fx-question", "status": "open", "type": "decision", "title": "Released question?", "priority": 1, "blockedBy": []},
                 {"id": "fx-deferred", "status": "open", "type": "decision", "title": "Deferred question?", "priority": 1, "blockedBy": []}]}},
-                items={"fx-question": {"status": "in_force", "issue_type": "decision", "holds": 3, "holdsAll": 5},
-                       "fx-deferred": {"status": "deferred", "issue_type": "decision", "holds": 2, "holdsAll": 4},
+                items={"fx-question": {"status": "decided", "issue_type": "decision", "holds": 3, "holdsAll": 5},
+                       "fx-deferred": {"status": "open", "issue_type": "decision", "holds": 2, "holdsAll": 4},
                        "fx-work": {"status": "open", "issue_type": "task", "dependencies": [
                            {"issue_id": "fx-work", "depends_on_id": "fx-question", "type": "blocks"},
                            {"issue_id": "fx-work", "depends_on_id": "fx-deferred", "type": "blocks"}]}})
@@ -12185,7 +12186,7 @@ def test_protocol(root: Path, part: str) -> None:
             calls()
             stage_text = proto("show", cwd=repo, **hold_case).stdout
             if "fx-work (holds 3/5)" not in stage_text or "fx-work (holds 2/4)" not in stage_text:
-                raise ValueError(f"Stage must show released and deferred questions' current edges and reach: {stage_text}")
+                raise ValueError(f"Stage must show existing questions' current edges and reach: {stage_text}")
             if any(c["args"][0] == "position" for c in calls()):
                 raise ValueError("question holds must come from item show JSON, not the position dashboard")
             refused("step", stdin={**ROUND_INFO, "questions": [question("Released question?", board="fx-question", holds=[]),
@@ -12196,7 +12197,7 @@ def test_protocol(root: Path, part: str) -> None:
             converge(cwd=repo, **hold_case)
             batch = shown(cwd=repo, **hold_case)["batch"]
             if "fx-work (holds 3/5)" not in batch["notice"] or "fx-work (holds 2/4)" not in batch["notice"]:
-                raise ValueError(f"the dialog must show released and deferred questions' current edges and reach: {batch}")
+                raise ValueError(f"the dialog must show existing questions' current edges and reach: {batch}")
             proto("abandon", cwd=repo, **hold_case)
             configure(items={"fx-cr": {"status": "open", "issue_type": "change-request", "title": "Design CR"},
                             "fx-design": {"status": "open", "issue_type": "design", "title": "Design item"}})
@@ -12683,14 +12684,15 @@ def test_protocol(root: Path, part: str) -> None:
             board_calls = calls()
             records = Path(str(log) + ".records").read_text(encoding="utf-8")
             # fx-b rests on fx-a (waitsOn), decided, not in force: a person's answer is recorded decided and waits on it (nixes-rzfij).
-            # Each record: claimed, then recorded with its premise waits in the one call (nixes-ymay1), then linked.
-            expected = [["claim", "fx-a"], ["ruling", "record", "fx-a"], ["show", "fx-a", "--json", "--field", "status"],
+            # Each record: claimed, then recorded with its premise waits in the one call (nixes-ymay1), then linked; one status read
+            # first refuses an item settled since the last check before any write (nixes-ddhx7).
+            expected = [["show", "fx-a", "fx-b", "--json", "--field", "issue_type", "--field", "status", "--field", "metadata"], ["claim", "fx-a"], ["ruling", "record", "fx-a"], ["show", "fx-a", "--json", "--field", "status"],
                         ["claim", "fx-b"], ["ruling", "record", "fx-b"], ["bd", "list", "--external-ref"], ["ruling", "revise", "fx-old", "--title", "Pasted point", "--body-file"],
                         ["claim", "fx-rev1"], ["ruling", "record", "fx-rev1"],
                         ["show", "fx-rev1", "--json", "--field", "dependencies"], ["link", "fx-rev1", "fx-rel", "--type", "relates-to"],
                         ["health", "--json", "--items", "decided"]]  # one Record writes all three
             if [c["args"][:len(want)] for c, want in zip(board_calls, expected)] != expected or len(board_calls) != len(expected) \
-                    or board_calls[6]["args"][-2:] != ["--holds", "none"] or board_calls[4]["args"][-2:] != ["--waits-on", "fx-a"] \
+                    or board_calls[7]["args"][-2:] != ["--holds", "none"] or board_calls[5]["args"][-2:] != ["--waits-on", "fx-a"] \
                     or 'User (chat), ' not in records or '"keep   it,\nfinal"' not in records or "## Decision\nKeep the point." not in records \
                     or "Board: 3 open questions, 1 decided awaiting release, 0 in force to plan (2 wait), 0 to review, 1 to accept, 1 waiting on the user." not in out \
                     or "Held for a later round" in out:
@@ -13270,7 +13272,7 @@ def test_protocol(root: Path, part: str) -> None:
                              "fx-old": {"status": "closed", "issue_type": "decision", "title": "An old ruling"},
                              "fx-dfr": {"status": "deferred", "issue_type": "decision", "title": "A deferred question"}})
             for item, needle in (("fx-chc", "agents board ratify fx-chc yes|no"), ("fx-rul", "report fx-rul `supersedes` at Related"),
-                                 ("fx-old", "fx-old is unknown or closed"), ("fx-dfr", "agents board undefer fx-dfr")):
+                                 ("fx-old", "fx-old is closed, so no record"), ("fx-dfr", "agents board undefer fx-dfr")):
                 out = proto("start", "round", stdin={"points": ["Settled?"]}, cwd=repo).stdout
                 pasted = re.search(r"(pt\d+) \[pasted\]", out).group(1)
                 proto("step", stdin={"classes": {pasted: "user"}}, cwd=repo)
@@ -13280,6 +13282,39 @@ def test_protocol(root: Path, part: str) -> None:
                 if any(engine_verb(c) == "claim" for c in calls()):
                     raise ValueError(f"a refused board item must not be claimed: {item}")
                 proto("abandon", cwd=repo)
+            # nixes-ddhx7: an item settled outside the round after it joined (ratify, release and supersede take any holder): Record
+            # refuses before any write, naming the route; removing the question then needs no ruling and leaves no record.
+            ids = ("fx-drift", "fx-stay")
+            configure(items={rid: {"status": "open", "issue_type": "decision", "title": f"{rid}?"} for rid in ids},
+                      health={"counts": counts, "items": {"questions": [
+                          {"id": rid, "status": "open", "type": "decision", "title": f"{rid}?", "priority": 1, "blockedBy": []} for rid in ids]}})
+            proto("start", "round", cwd=repo)
+            proto("step", stdin={"classes": {rid: "user" for rid in ids}}, cwd=repo)
+            proto("step", stdin={"select": list(ids)}, cwd=repo)
+            proto("step", stdin={**ROUND_INFO, "questions": [question(f"{rid}?", board=rid) for rid in ids]}, cwd=repo)
+            converge(cwd=repo)
+            batch = shown(cwd=repo)["batch"]
+            proto("answer", "--origin", "dialog", stdin={"marker": batch["marker"], "answers": {q["question"]: "Keep" for q in batch["questions"]}}, cwd=repo)
+            after_answers(cwd=repo)
+            qid = {q["board"]: q["id"] for q in shown(cwd=repo)["questions"]}
+            patch_config(items={**json.loads(config.read_text(encoding="utf-8"))["items"], "fx-drift": {"status": "in_force", "issue_type": "decision", "title": "fx-drift?"}})
+            calls()
+            records = {"records": {q: {"rationale": "R.", "ruleOwner": "docs/x.md"} for q in qid.values()}}
+            refused("step", stdin=records, needle=f"{qid['fx-drift']}: fx-drift is in_force, so no record can be written onto it", cwd=repo)
+            if [c for c in calls() if engine_verb(c) in ("claim", "record")]:
+                raise ValueError("Record must refuse a settled item before any claim or write")
+            proto("restart", qid["fx-drift"], "--quote", "drop the settled one", cwd=repo)
+            proto("say", "--origin", "composer", stdin={"text": "drop the settled one"}, cwd=repo)
+            proto("edit", stdin={"updates": [{"id": qid["fx-drift"], "remove": True, "reason": "settled on the board"}], "quote": "drop the settled one"}, cwd=repo)
+            view = shown(cwd=repo)
+            if [q["id"] for q in view["questions"]] != [qid["fx-stay"]] or "fx-drift" in view["progress"]["selected"]:
+                raise ValueError(f"removing a question on a settled item must drop it and its uncovered key: {view["questions"]} {view["progress"]["selected"]}")
+            converge(cwd=repo)
+            calls()
+            proto("step", stdin={"records": {qid["fx-stay"]: records["records"][qid["fx-stay"]]}}, cwd=repo)
+            made = [c["args"][:3] for c in calls() if engine_verb(c) == "record"]
+            if made != [["ruling", "record", "fx-stay"]] or shown(cwd=repo)["round"] is not None:
+                raise ValueError(f"the round must record only the unsettled question and close: {made}")
             # agents r11-q41: Record writes each question onto its board item, so a second live question on one item is refused
             # at Stage and by an update, naming the draft route.
             out = proto("start", "round", stdin={"points": ["Split the decision?"]}, cwd=repo).stdout
