@@ -2,9 +2,10 @@
 # agy-hook: adapter between agy's hooks and the hooks Claude Code and Codex run. agy passes camelCase JSON on stdin and
 # wants a JSON decision (PreToolUse) or injectSteps (SessionStart) back; the sibling scripts speak Claude's payload.
 # - PreToolUse, every tool: session-activity.sh touches the session's activity mark. run_command also runs
-#   git-stash-guard.sh and bd-guard.sh on the translated payload; the first deny or ask wins. agy requires a decision, so
-#   everything else answers allow. agy treats ask as "defer to its permission system": a covering permissions.allow rule runs
-#   the command unprompted, otherwise agy asks (headless: refuses); deny always blocks (docs/peers.md, nixes-cxp2j).
+#   git-stash-guard.sh and bd-guard.sh on the translated payload and combines them as Claude does across hooks: every guard
+#   runs, any deny wins, else any ask, else allow (agy requires a decision). A guard's ask becomes agy's force_ask: agy's plain
+#   ask defers to its permission rules, so a covering permissions.allow rule would run the command unprompted; force_ask always
+#   prompts (headless: refuses), deny always blocks (docs/peers.md).
 # - SessionStart: the beads context the other two load. agy has no prompt-submit, compaction or resume event (SessionStart
 #   fires once per conversation, not on resume), so compact-reorient.sh and session-register.sh (agy payloads carry no worker id)
 #   have no agy counterpart.
@@ -36,12 +37,18 @@ case $event in
       tool_input: {command: (.toolCall.args.CommandLine // "")}}' <<<"$input" 2>/dev/null) || { echo "$allow"; exit 0; }
     bash "$here/session-activity.sh" <<<"$payload" >/dev/null 2>&1
     if [[ $(jq -r '.toolCall.name // ""' <<<"$input") == run_command ]]; then
+      ask=''
       for guard in git-stash-guard.sh bd-guard.sh; do
         answer=$(bash "$here/$guard" <<<"$payload" 2>/dev/null || true)
         verdict=$(jq -c '.hookSpecificOutput // {} | select(.permissionDecision == "deny" or .permissionDecision == "ask")
-          | {decision: .permissionDecision, reason: (.permissionDecisionReason // "")}' <<<"$answer" 2>/dev/null || true)
-        [[ -z "$verdict" ]] || { echo "$verdict"; exit 0; }
+          | {decision: (if .permissionDecision == "ask" then "force_ask" else "deny" end), reason: (.permissionDecisionReason // "")}' \
+          <<<"$answer" 2>/dev/null || true)
+        case $verdict in
+          '{"decision":"deny"'*) echo "$verdict"; exit 0 ;;
+          '{"decision":"force_ask"'*) [[ -n "$ask" ]] || ask=$verdict ;;
+        esac
       done
+      [[ -z "$ask" ]] || { echo "$ask"; exit 0; }
     fi
     echo "$allow" ;;
   *) echo '{}' ;;

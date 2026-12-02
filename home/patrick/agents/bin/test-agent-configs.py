@@ -2332,8 +2332,10 @@ def test_agy_hook(root: Path) -> None:
         return {"hookEventName": "PreToolUse", "conversationId": SESSION, "cwd": "/tmp", "toolCall": {"id": "t", "name": name, "args": args}}
 
     with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as bin_dir:
-        env = {**session_env(state_dir), "ANTIGRAVITY_CONVERSATION_ID": SESSION}
-        for command, expected in (("git stash push", {"decision": "deny"}), ("AGENT_ALLOW_STASH=1 git stash push", {"decision": "ask"}),
+        env = {**session_env(state_dir), "ANTIGRAVITY_CONVERSATION_ID": SESSION, "AGENT_SESSION_COMMAND": str(root / "bin" / "session")}
+        # A guard's ask is agy's force_ask; every guard runs and a deny beats an ask (the stash marker chained with a bd violation).
+        for command, expected in (("git stash push", {"decision": "deny"}), ("AGENT_ALLOW_STASH=1 git stash push", {"decision": "force_ask"}),
+                                  ("AGENT_ALLOW_STASH=1 git stash push && bd list", {"decision": "deny"}),
                                   ("bd list", {"decision": "deny"}), ("ls", {"decision": "allow"})):
             answer = run_hook(hook, tool_call("run_command", CommandLine=command), env)
             if answer is None or answer.get("decision") != expected["decision"] or (expected["decision"] != "allow" and not answer.get("reason")):

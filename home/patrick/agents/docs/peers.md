@@ -58,13 +58,15 @@ folder, `~/.gemini/config/agents/` (the workspace form `.agents/agents/` takes t
   `~/.gemini/config/hooks.json`; the scripts it calls sit beside it in `~/.gemini/hooks/`). It turns agy's camelCase payload
   into Claude's and the verdict back into agy's `decision`/`reason`. `PreToolUse` on every tool: `session-activity.sh` touches
   the conversation's activity mark; on `run_command` it also runs `git-stash-guard.sh` and `bd-guard.sh` (so rules added to
-  `bd-guard.sh` reach agy), the first deny or ask wins, anything else answers `allow` (agy requires a decision). `SessionStart`:
+  `bd-guard.sh` reach agy), every guard runs and the verdicts combine as Claude's hooks do: any deny wins, else any ask, else
+  `allow` (agy requires a decision). `SessionStart`:
   the beads memories the other two load, as an injected system message. No counterpart: `compact-reorient.sh` (agy has no
   compaction event, `SessionStart` does not fire on resume, and `PreInvocation` invocation 0 repeats every turn),
   `session-register.sh` (agy payloads carry no worker id) and `session alive` (the registry records a process only for
-  Claude Code). agy's `ask` decision defers to agy's own permission system (probed, nixes-cxp2j): a command covered by a
-  `permissions.allow` rule runs unprompted, otherwise agy asks (a headless run refuses it). So the stash marker reaches the
-  user as in Claude only while no allow rule covers `git stash`; `deny` is honored whatever the rules.
+  Claude Code). A guard's ask goes to agy as `force_ask`, which always prompts, whatever
+  `permissions.allow` covers (headless runs refuse it; probed on agy 1.5.21, nixes-fh2vf; the interactive prompt itself is not
+  verified). agy's plain `ask` defers to its permission rules, so it would run a covered command unprompted. `deny` is honored
+  whatever the rules.
 - **Subagent payloads.** Probe nixes-2grvx found that agy 1.5.21 `PreToolUse` payloads carry no `parentConversationId`,
   `rootConversationId` or `agentName`, for subagents or at top level. The keys present are `artifactDirectoryPath`,
   `conversationId`, `cwd`, `hookEventName`, `lastUserInput`, `modelName`, `stepIdx`, `toolCall`, `transcriptPath` and
