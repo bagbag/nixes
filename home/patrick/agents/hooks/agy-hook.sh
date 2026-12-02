@@ -3,7 +3,8 @@
 # wants a JSON decision (PreToolUse) or injectSteps (SessionStart) back; the sibling scripts speak Claude's payload.
 # - PreToolUse, every tool: session-activity.sh touches the session's activity mark. run_command also runs
 #   git-stash-guard.sh and bd-guard.sh on the translated payload; the first deny or ask wins. agy requires a decision, so
-#   everything else answers allow.
+#   everything else answers allow. agy treats ask as "defer to its permission system": a covering permissions.allow rule runs
+#   the command unprompted, otherwise agy asks (headless: refuses); deny always blocks (docs/peers.md, nixes-cxp2j).
 # - SessionStart: the beads context the other two load. agy has no prompt-submit, compaction or resume event (SessionStart
 #   fires once per conversation, not on resume), so compact-reorient.sh and session-register.sh (agy payloads carry no worker id)
 #   have no agy counterpart.
