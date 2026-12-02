@@ -6611,7 +6611,7 @@ def skip_text(words: str) -> str:
     return f"board: agent review of the conflict resolution skipped on the user's word: {words}"
 
 
-def skip_refusal(board: Board, cr: dict, words: str, merging_user_edit: bool) -> None:
+def skip_refusal(board: Board, cr: dict, merging_user_edit: bool) -> None:
     """`cr refresh --no-agent-review`, before any write (change-requests.md Review coverage): the user's words skip the agent review of
     one conflict resolution, a passed `look` `before` CR's, from a lead or solo session."""
     if not may_attend(board):
@@ -6973,7 +6973,7 @@ def refresh(board: Board, args) -> int:
     refuse_open(args.id, cr, 'a refresh')
     merging_user_edit = stopped_edit_commit(cr, wt) is not None
     if args.no_agent_review is not None:
-        skip_refusal(board, cr, args.no_agent_review, merging_user_edit)
+        skip_refusal(board, cr, merging_user_edit)
     result = checked_sync(board, cr, main, wt, args)
     print(f"refreshed {args.id}: tip {result['tip'][:12]} on base {result['baseTip'][:12]}; {check_said(args, not result['code'])}" + (f" (exit {result['code']})" if result['code'] else ''))
     if result['code']:
