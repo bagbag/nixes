@@ -153,7 +153,7 @@ On a shared board (`.beads/board-shared.json` exists):
 | `in_force` (shown "in force") | Binding. The open items it changes wait on it until a `plan` session plans it and closes it. It waits only for its own planning: a live decision, an in-force ruling until that is planned and closed, or a human gate. |
 | closed | `planned` (carried into work), `superseded` (a later ruling replaces it), `dropped` (never ruled) or `rejected` (the user's no on a choice record). A reversal is a revision record (`agents board ruling revise <id>`, [Rulings](../shared/board-coordination.md#rulings)). A wait on a question is met when it closes. |
 
-- A **choice record** is a two-way choice an agent made: a ruling with metadata `choice` `unratified` that awaits the user's `agents board ratify <ids> yes|no` while in force or closed planned; a no closes it `rejected` and files its Reversal as a change request.
+- A **choice record** is a two-way choice an agent made: a ruling with metadata `choice` `unratified` that awaits the user's `agents board ratify <ids> yes|no` while in force or closed planned; a no closes it `rejected` and opens one question for the user (its Reversal, its alternatives, Something else). `ratify` is the only verdict path: `cr land` of a look-before CR refuses while a choice it shaped has none.
 - Withdraw a question the user drops with
   `agents board close <id> --reason "withdrawn: <why>"`, quoting the user.
 - In role `agent`, put every user-facing question on the board, including

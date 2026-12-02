@@ -18078,30 +18078,30 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
 
     def ratify_no_resumes():
         gone = record("r-gone", "decision", status="closed", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)  # closed, its reason not recorded
-        made = record("r-rev", "change-request", external_ref="reverses:r-gone")
+        made = record("r-rev", "decision", external_ref="rejects:r-gone")
         code, out, err, fake = run(["ratify", "r-gone", "r-choice", "no"], [*world(), gone, made], actor=solo)
         noted = [w for w in fake.writes() if w[:3] == ["comments", "add", "r-gone"]]
-        if code or not noted or "rejected already; its reversal is filed as r-rev" not in out or "r-choice: rejected" not in out or len(fake.graphs) != 1:
+        if code or not noted or "rejected already; its replacement is asked in r-rev" not in out or "r-choice: rejected" not in out or len(fake.graphs) != 1:
             raise ValueError(f"a ratify no list stopped midway must be finished by the same call (a missing reason recorded, the rest filed): {code} {out} {err} {fake.calls}")
 
     def ratify_no_list():
         code, out, err, fake = run(["ratify", "r-choice", "r-choice2", "no"], actor=solo)
         plans = [node for plan in fake.graphs.values() for node in plan["nodes"]]
         closed = [w[1] for w in fake.writes() if w[0] == "close" and any(x[:2] == ["update", w[1]] and "outcome=rejected" in x for x in fake.writes())]
-        if code or sorted(n.get("external_ref") for n in plans) != ["reverses:r-choice", "reverses:r-choice2"] or sorted(closed) != ["r-choice", "r-choice2"] \
+        if code or sorted(n.get("external_ref") for n in plans) != ["rejects:r-choice", "rejects:r-choice2"] or sorted(closed) != ["r-choice", "r-choice2"] \
                 or "undo the second" not in next(n for n in plans if n["external_ref"].endswith("2"))["description"]:
             raise ValueError(f"ratify no on a list must file each recorded reversal as its own change request and close every choice rejected: {code} {out} {err} {fake.writes()}")
 
     def ratify_no_files_once():
         code, out, err, fake = run(["ratify", "r-choice", "no"], actor=solo)
         node = next(iter(fake.graphs.values()))["nodes"][0] if fake.graphs else None
-        if code or not node or node.get("type") != "change-request" or node.get("external_ref") != "reverses:r-choice" or "undo it" not in node.get("description", "") \
-                or node.get("metadata", {}).get("plan_first") is None or "reversal is filed as r-new" not in out \
+        if code or not node or node.get("type") != "decision" or node.get("external_ref") != "rejects:r-choice" or "Reverse it: undo it" not in node.get("description", "") \
+                or "- a\n" not in node.get("description", "") or "Something else" not in node.get("description", "") or "replacement is asked in r-new" not in out \
                 or not any(w[:2] == ["update", "r-choice"] and "outcome=rejected" in w for w in fake.writes()) or not any(w[:2] == ["close", "r-choice"] for w in fake.writes()):
-            raise ValueError(f"ratify no must file the recorded reversal as a planned change request citing the choice, then close it rejected: {code} {out} {err} {fake.writes()}")
-        made = record("r-rev", "change-request", external_ref="reverses:r-choice")
+            raise ValueError(f"ratify no must open a question (the Reversal, the alternatives, Something else) citing the choice, then close it rejected: {code} {out} {err} {fake.writes()}")
+        made = record("r-rev", "decision", external_ref="rejects:r-choice")
         code, out, err, fake = run(["ratify", "r-choice", "no"], [*world(), made], actor=solo)
-        if code or fake.graphs or "filed as r-rev" not in out:
+        if code or fake.graphs or "asked in r-rev" not in out:
             raise ValueError(f"a rerun of ratify no must find the change request by its tag, not file a second: {code} {out} {err} {fake.graphs}")
 
     def ratify_no_planned():
@@ -18110,11 +18110,11 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         code, out, err, fake = run(["ratify", "r-chp", "no"], [*world(), planned], actor=solo)
         node = next(iter(fake.graphs.values()))["nodes"][0] if fake.graphs else None
         written = [w for w in fake.writes() if w[:2] == ["update", "r-chp"]]
-        if code or not node or node.get("external_ref") != "reverses:r-chp" or len(written) != 1 or "outcome=rejected" not in written[0] or "--status" in written[0] \
+        if code or not node or node.get("external_ref") != "rejects:r-chp" or len(written) != 1 or "outcome=rejected" not in written[0] or "--status" in written[0] \
                 or any(w[:2] == ["close", "r-chp"] for w in fake.writes()) or not with_comment(None, "r-chp")(fake.writes(), fake):
             raise ValueError(f"ratify no on a closed planned choice must file its reversal, set outcome rejected without closing again, and comment the reason: {code} {out} {err} {fake.writes()}")
-        made = record("r-rev", "change-request", external_ref="reverses:r-chp")
-        noted = [{"text": "rejected by the user; its reversal is filed as r-rev"}]
+        made = record("r-rev", "decision", external_ref="rejects:r-chp")
+        noted = [{"text": "rejected by the user; its replacement is asked in r-rev"}]
         code, out, err, fake = run(["ratify", "r-chp", "no"], [*world(), {**planned, "metadata": {"choice": "unratified", "outcome": "rejected"}, "comments": noted}, made], actor=solo,
                                    patches=((board, "bd_show", lambda ids: [{"id": "r-chp", "comments": noted}]),))
         if code or fake.writes() or "rejected already" not in out:
@@ -18133,13 +18133,13 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     def no_begun():
         """A `no` files the reversal before its outcome write: a stop there (in force or closed planned) or the outcome put back leaves the filed CR
         as the only trace, so `ratify yes` refuses while it exists, and `ratify no` finishes from it."""
-        made = record("r-rev", "change-request", external_ref="reverses:r-pend")
+        made = record("r-rev", "decision", external_ref="rejects:r-pend")
         for status, outcome in (("in_force", None), ("closed", "planned"), ("in_force", "rejected")):
             pending = record("r-pend", "decision", status=status, metadata={"choice": "unratified", **({"outcome": outcome} if outcome else {})}, description=choice_text)
             refused(["ratify", "r-pend", "yes"], "agents board ratify r-pend no", cell="status.row", actor=solo, issues=[*world(), pending, made])()
         pending = record("r-pend", "decision", status="in_force", metadata={"choice": "unratified"}, description=choice_text)
         code, out, err, fake = run(["ratify", "r-pend", "no"], [*world(), pending, made], actor=solo)
-        if code or fake.graphs or not any(w[:2] == ["close", "r-pend"] and "--force" in w for w in fake.writes()) or "filed as r-rev" not in out:
+        if code or fake.graphs or not any(w[:2] == ["close", "r-pend"] and "--force" in w for w in fake.writes()) or "asked in r-rev" not in out:
             raise ValueError(f"ratify no must finish a begun no with the filed reversal, closing it forced and filing no second CR: {code} {out} {err} {fake.writes()}")
 
     def plain_record_clears_choice(case_cell=None):
@@ -18787,7 +18787,12 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
     add("meta.seen-tip", {("handover", "any"): refused(["handover", "r-ir", "reviewed"], "since you looked", actor=agent, patches=handover_git,
                                                        issues=W(r_ir={"assignee": agent, "metadata": {"author": roleless, "reviewing_tip": "t0"}}),
                                                        writes=lambda w: all(x[:2] == ["update", "r-ir"] and "reviewing_tip=t1" in " ".join(x) for x in w))})
-    add("status.land", {("cr land", "any"): refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "lead or solo", issues=land_world, actor=agent)})
+    add("status.land", {("cr land", "any"): every(refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "lead or solo", issues=land_world, actor=agent),
+                                                  # nixes-pbqtt: a look-before CR lands only once each choice it shaped has a verdict; the refusal lists it and names ratify
+                                                  refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "agents board ratify r-choice yes|no", writes=seen_only, patches=land_git, actor=lead,
+                                                          issues=W(("r-choice", "r-cr", "relates-to"), r_cr={"status": "passed", "metadata": {"look": "before"}}, r_cr_item=passed["r_cr_item"])),
+                                                  refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "decision: d", patches=land_git, actor=lead,
+                                                          issues=W(("r-choice", "r-cr", "relates-to"), r_cr={"status": "passed", "metadata": {"look": "before"}}, r_cr_item=passed["r_cr_item"])))})
     add("status.landing", {("cr land", "any"): refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "its check is", writes=seen_only, patches=land_git, issues=land_world, actor=lead)})
     add("status.prune", {("cr prune", "any"): refused(["cr", "prune", "r-cr"], "lead or solo", actor=agent)})
     add("status.refresh", {("cr refresh", "any"): refused(["cr", "refresh", "r-cr"], "no worktree in use", actor=solo)})
@@ -19077,23 +19082,23 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                 "N2 a stopped record reruns to the end": lambda case_cell=None: record_rerun_after_stop(),
                 # nixes-cop95: a verdict on a list is checked whole before the first write, and a no files its reversal once
                 "ratify checks every choice before the first write": refused(["ratify", "r-choice", "r-rule", "yes"], "not a choice record", cell="status.row", actor=solo),
-                "ratify no names the change request its reversal filed, and a rerun finds it by its tag": lambda case_cell=None: ratify_no_files_once(),
+                "ratify no opens a question for the choice, and a rerun finds it by its tag": lambda case_cell=None: ratify_no_files_once(),
                 "ratify resumes a list: a choice already at the verdict is left, the rest are written": wrote(
                     ["ratify", "r-choiced", "r-choice", "yes"], lambda w, f: len([x for x in w if x[0] == "update"]) == 1 and update_has("r-choice", "choice=ratified")(w, f), actor=solo),
-                "ratify no resumes a list: a rejected choice finds its change request, the rest are filed": lambda case_cell=None: ratify_no_resumes(),
+                "ratify no resumes a list: a rejected choice finds its question, the rest are opened": lambda case_cell=None: ratify_no_resumes(),
                 "a bare Reversal is refused at ratify no": refused(["ratify", "r-bare", "no"], "no recorded Reversal", cell="status.row", actor=solo, issues=[*world(), record(
                     "r-bare", "decision", status="in_force", metadata={"choice": "unratified"}, description="## Question\nq\n## Reversal\n")]),
                 "ratify refuses a worker on an id already rejected, and writes nothing": refused(["ratify", "r-rej", "no"], "lead or solo", cell="status.row", actor=agent, issues=[*world(), record(
                     "r-rej", "decision", status="closed", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)]),
                 "a bare Reversal is refused at record time": refused(["ruling", "record", "r-dec", "--body-file", str(bare_body), "--unratified"], "Reversal has no steps", cell=None, actor=lead),
                 "ratify yes writes every choice of the list": wrote(["ratify", "r-choice", "r-choice2", "yes"], lambda w, f: all(update_has(one, "choice=ratified")(w, f) for one in ("r-choice", "r-choice2")), actor=solo),
-                "ratify no files one change request per choice of the list and closes each rejected": lambda case_cell=None: ratify_no_list(),
-                "ratify no on a closed planned choice sets outcome rejected and files its reversal; a rerun changes nothing": lambda case_cell=None: ratify_no_planned(),
+                "ratify no opens one question per choice of the list and closes each rejected": lambda case_cell=None: ratify_no_list(),
+                "ratify no on a closed planned choice sets outcome rejected and opens its question; a rerun changes nothing": lambda case_cell=None: ratify_no_planned(),
                 "ratify no rejects a choice waiting on an in-force premise (its inputs hold no rejection)": wrote(
                     ["ratify", "r-cw", "no"], lambda w, f: update_has("r-cw", "outcome=rejected")(w, f) and bool(f.graphs), actor=solo, issues=[*world(), record(
                         "r-cw", "decision", status="in_force", metadata={"choice": "unratified"}, description=choice_text, waits=("r-rule",))]),
                 "next offers ratify for a choice in force or closed planned, never one judged": lambda case_cell=None: next_closed_choices(),
-                "ratify yes refuses a choice whose no began (its reversal filed), wherever it stopped; ratify no finishes it": lambda case_cell=None: no_begun(),
+                "ratify yes refuses a choice whose no began (its question opened), wherever it stopped; ratify no finishes it": lambda case_cell=None: no_begun(),
                 "ratify is the user's, not a worker's": refused(["ratify", "r-choice", "yes"], "lead or solo", cell="status.row", actor=agent),
                 "R1 record stops before superseding when a replaced record's waiter cannot be moved": lambda case_cell=None: record_stops_on_failed_transfer(),
                 "malformed --inputs are bad input before any write": lambda case_cell=None: malformed_inputs(),

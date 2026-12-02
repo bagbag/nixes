@@ -324,7 +324,7 @@ A round:
   solo` for a person who is back. `act` takes the recommendation as the answer
   (origin `away`, which no verb accepts from a caller, so no person origin can pass as
   it): Record then asks `reversal` beside the rationale and rule owner, writes a
-  `## Reversal` section (the recorded reversal steps alone: `ratify no` files them as a change request), runs `agents board ruling record … --unratified`, which releases the
+  `## Reversal` section (the recorded reversal steps alone: `ratify no` offers them first in the question it opens), runs `agents board ruling record … --unratified`, which releases the
   ruling as a choice record the user judges with `agents board ratify`, and the
   record's source line reads `Away round (autopilot took the recommendation; no
   person answered), <date>: "<option>"`. `park` leaves the question an open, unassigned

@@ -1287,6 +1287,16 @@ def t_cr() -> None:
     rc, out, err, _ = run('a', 'handover', cr, 'reviewed: fine', role='solo')
     check(rc == 0 and items('a')[cr]['status'] == 'passed', 'cr: the review passes it to the Accept (look before)', err + out)
     rc, out, err, _ = run('a', 'cr', 'land', cr, '--tip', tip, '--base', main_tip)
+    check(rc != 0 and f'agents board ratify {chosen} yes|no' in err and items('a')[cr]['status'] == 'passed',
+          'cr: land on a look-before change request refuses while a choice has no verdict, naming ratify', err + out)
+    rc, out, err, _ = run('a', 'ratify', chosen, 'no', role='solo')
+    asked = [i for i in items('a').values() if i.get('external_ref') == f'rejects:{chosen}']
+    check(rc == 0 and items('a')[chosen]['status'] == 'closed' and (items('a')[chosen].get('metadata') or {}).get('outcome') == 'rejected'
+          and len(asked) == 1 and asked[0]['status'] == 'open' and asked[0]['issue_type'] == 'decision'
+          and all(text in asked[0]['description'] for text in ('- Reverse it: undo it', '- b', '- Something else'))
+          and not [i for i in items('a').values() if i.get('external_ref') == f'reverses:{chosen}'],
+          'cr: ratify no closes the choice rejected and opens one question (Reversal, alternatives, Something else), filing no change request', err + out + str(asked))
+    rc, out, err, _ = run('a', 'cr', 'land', cr, '--tip', tip, '--base', main_tip)
     check(rc == 0 and items('a')[cr]['status'] == 'closed' and git('rev-parse', target, cwd=side).strip() == tip
           and not (worktree / cr).exists() and not git('branch', '--list', f'cr/{cr}', cwd=side).strip(),
           'cr: the Accept lands it and removes its worktree and branch', err + out)

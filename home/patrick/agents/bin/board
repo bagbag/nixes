@@ -947,16 +947,16 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
         f"again, or drop {old} from {', '.join(rivals)} first" for old in ruling_ids(issue, REPLACES)
         if (rivals := board.replacer(old)))),
     'not-rejected': ('meta.choice', lambda issue, board, reason, outcome, together, who: meta(issue).get('outcome') == 'rejected' and (
-        f"it is a choice the user rejected, which is final: its reversal is {tagged(reversal_tag(issue['id'])) or 'not filed yet (agents board ratify ' + issue['id'] + ' no files it)'}; "
+        f"it is a choice the user rejected, which is final: what replaces it is asked in {tagged(rejected_tag(issue['id'])) or 'a question not opened yet (agents board ratify ' + issue['id'] + ' no opens it)'}; "
         'record a new choice instead (agents board ruling record <new id> --body-file <file> --unratified)')),
     'not-superseded': ('supersedes.row', lambda issue, board, reason, outcome, together, who: f'it is superseded by {", ".join(found)}: record a revision to put it back in force (agents board ruling revise {issue["id"]})' if board and (found := superseding(board, issue['id'])) else None),
     'release-done': ('status.release-done', lambda issue, board, reason, outcome, together, who: board and issue['status'] == 'in_force' and (left := board.release_left(issue['id'])) and
                      f"its release is not done ({', '.join(write['id'] for write in left)} left): finish it first: agents board ruling release {issue['id']}"),
     'unratified': ('status.row', lambda issue, board, reason, outcome, together, who: None if choice_awaiting(issue) else
                    f"it is {'a ruling, not a choice record' if not meta(issue).get(CHOICE) else 'rejected' if meta(issue).get('outcome') == 'rejected' else meta(issue)[CHOICE] + ' already'}: only a choice record awaiting ratification takes a verdict (agents board ruling record --unratified writes one)"),
-    'no-begun': ('status.row', lambda issue, board, reason, outcome, together, who: (filed := filed_reversal(board, issue['id'])) and (  # ratify files it first
-        f"a no on it began (its reversal is filed as {filed}): finish it with agents board ratify {issue['id']} no")),
-    'reversal': ('status.row', lambda issue, board, reason, outcome, together, who: None if reversal_body(issue) else 'no recorded Reversal to file as a change request'),
+    'no-begun': ('status.row', lambda issue, board, reason, outcome, together, who: (filed := filed_question(board, issue['id'])) and (  # ratify opens it first
+        f"a no on it began (its question is {filed}): finish it with agents board ratify {issue['id']} no")),
+    'reversal': ('status.row', lambda issue, board, reason, outcome, together, who: None if reversal_body(issue) else 'no recorded Reversal: the question a no opens offers it first'),
     'settled-premises': ('status.release-holds', lambda issue, board, reason, outcome, together, who: board and issue['status'] != 'in_force' and release_holds_refusal(board, issue['id'], together)),
     'no-deferred-target': ('blocks.target', lambda issue, board, reason, outcome, together, who: board and (undefer_refusal(board, issue, together) or guard_problems(
         board, issue, together, lambda record: {'status': 'open'}, 'deferred-blocker'))),
@@ -974,10 +974,10 @@ GUARDS = {  # name -> (its Write-rules cell, the rule: None or why the move is r
 }
 
 
-def filed_reversal(board: 'Board | None', choice: str) -> str | None:
-    """The change request a `no` on the choice filed (tagged `reverses:<id>`), from the snapshot (`ratify` reads the whole board; a live one is in
+def filed_question(board: 'Board | None', choice: str) -> str | None:
+    """The question a `no` on the choice opened (tagged `rejects:<id>`), from the snapshot (`ratify` reads the whole board; a live one is in
     every snapshot), else by its tag."""
-    tag = reversal_tag(choice)
+    tag = rejected_tag(choice)
     if board is None:
         return tagged(tag)
     found = [i for i in board.issues if i.get('external_ref') == tag]
@@ -6759,6 +6759,13 @@ def land(board: Board, args) -> int:
         raise bad_input(f'{args.id}: --tip <sha> and --base <sha> are required: pass the pair shown at Accept',
                          next=[{'action': 'ask-user', 'text': f"ask the user to Accept the current pair, then agents board cr land {args.id} "
                                                                f"--tip {now.get('tip') or '<tip>'} --base {now.get('baseTip') or '<base>'}"}])
+    if open_choices := unjudged_choices(board, cr):
+        ids = ' '.join(issue['id'] for issue in open_choices)
+        rows = [f"  {issue['id']}: {issue.get('title', '')}\n    decision: {record_section(issue, 'Decision')}\n    alternative not taken: {record_section(issue, 'Alternatives Considered')}\n"
+                f"    reason: {record_section(issue, 'Rationale')}\n    reversal: {reversal_body(issue)}" for issue in open_choices]
+        raise refuse('status.land', f"{args.id}: choices without the user's verdict:\n" + '\n'.join(rows)
+                     + f'\nshow them to the user, then give each its verdict with agents board ratify {ids} yes|no (one line per verdict: the ids judged the same way), and land again',
+                     next=[{'action': 'ask-user', 'text': f'agents board ratify {ids} yes|no, then agents board cr land {args.id} --tip <tip> --base <base>'}])
     incoming_base = incoming_base_of(cr)
     try:
         branch_tip, branch_base = prepare_land(board, cr, main, args.tip, args.base)
@@ -6778,6 +6785,18 @@ def land(board: Board, args) -> int:
         print(note)
     print(f"landed {args.id} on {board_setting(board, 'target')}")
     return 0
+
+
+def unjudged_choices(board: Board, cr: dict) -> list[dict]:
+    """The choices a look-before change request shaped that lack the user's verdict (nixes-pbqtt): it lands only once each has one. A look-after one
+    lands first and is judged after (accept.md After the fact)."""
+    if cr_look(board, cr) != 'before':
+        return []
+    linked = board.related.get(cr['id'], set())
+    found = [board.by_id[one] for one in sorted(linked) if one in board.by_id and choice_awaiting(board.by_id[one])]
+    if linked <= set(board.by_id):  # a closed (planned) choice is no status-snapshot record: one read of them only when the request links one outside it
+        return found
+    return found + [issue for issue in closed_choices(board, None) if issue['id'] in linked]
 
 
 def prepare_land(board: Board, cr: dict, main: Path, tip: str, base: str) -> tuple[str, str]:
@@ -8654,29 +8673,41 @@ def with_sets(issue: dict, replaces: list[str], answers: list[str]) -> dict:
 PREMISE_FOR = 'the record rests on it: a ruling comes into force only on settled premises'  # nixes-9cbib
 
 
+def record_section(record: dict, title: str) -> str:
+    """The text under a record's `## <title>` heading (empty when the section has none)."""
+    return '\n'.join(section_text(record, 'description', title).splitlines()[1:]).strip()
+
+
 def reversal_body(record: dict) -> str:
-    """The text under a record's `## Reversal` heading (empty when the section has none)."""
-    return '\n'.join(section_text(record, 'description', 'Reversal').splitlines()[1:]).strip()
+    return record_section(record, 'Reversal')
 
 
-def reversal_tag(choice: str) -> str:
-    return f'reverses:{choice}'
+def rejected_tag(choice: str) -> str:
+    return f'rejects:{choice}'
 
 
-def reversal_cr(board: Board, choice: dict) -> str:
-    """The change request a rejected choice's recorded reversal becomes: made once (a rerun finds it by its tag), citing the choice, and planned before
-    anyone implements it."""
-    tag = reversal_tag(choice['id'])
+def options_of(text: str) -> list[str]:
+    """The options a record's text lists: its bullet lines, or the whole text as one."""
+    bullets = [line.strip()[2:].strip() for line in text.splitlines() if line.strip().startswith('- ')]
+    return bullets or ([text] if text else [])
+
+
+def rejection_question(board: Board, choice: dict) -> str:
+    """The question a rejected choice opens for the user (nixes-8jiuh): made once (a rerun finds it by its tag), citing the choice. Its options are the
+    choice's recorded Reversal first, then its alternatives, then Something else; the user's answer decides what replaces the choice."""
+    tag = rejected_tag(choice['id'])
     if found := tagged(tag):
         return found
     labels = [label for label in choice.get('labels') or [] if label.startswith('topic:')]
-    return create_item(board, f"Reverse: {choice.get('title', '')}", CR_TYPE, labels=labels, verb='ratify', external_ref=tag, priority=choice.get('priority', 2),
-                       description=f"Reverses the choice {choice['id']}, which the user rejected. Its recorded reversal:\n\n{reversal_body(choice)}\n",
-                       metadata={PLAN_FIRST: f"reversal of the rejected choice {choice['id']}"}, deps=[('relates-to', choice['id'])])
+    options = [f'Reverse it: {reversal_body(choice)}', *options_of(record_section(choice, 'Alternatives Considered')), 'Something else: you say what replaces it']
+    text = '\n'.join(('## Question', f"The user rejected the choice {choice['id']} ({choice.get('title', '')}): what replaces it?", '', '## Alternatives Considered',
+                      *(f'- {option}' for option in options), ''))
+    return create_item(board, f"What replaces the rejected choice: {choice.get('title', '')}", 'decision', labels=labels, verb='ratify', external_ref=tag,
+                       priority=choice.get('priority', 2), description=text, deps=[('relates-to', choice['id'])])
 
 
 def rejection(made: str) -> str:
-    return f'rejected by the user; its reversal is filed as {made}'
+    return f'rejected by the user; its replacement is asked in {made}'
 
 
 def record_rejection(choice: dict, made: str) -> None:
@@ -8690,7 +8721,7 @@ def record_rejection(choice: dict, made: str) -> None:
 def ratify(board: Board, args) -> int:
     """`ratify <id>... yes|no` (model.md Choice records): the user's verdict on choice records. Every id still to judge is checked before the first
     write, and every id (done ones too) for the verdict's authority; one already at the verdict is left as it is, so a list stopped midway is finished by the same call. yes sets the choice ratified; no
-    files its recorded reversal as a change request (found again by its tag) and closes the choice rejected, citing it (a choice closed planned
+    opens a question for the choice (its reversal, alternatives, Something else; found again by its tag, nixes-8jiuh) and closes the choice rejected, citing it (a choice closed planned
     keeps its close and takes outcome rejected, the reason a comment). A rerun finishes a stop: an in-force choice still in force gets the forced
     close again, its reason included; one closed planned, or closed without its reason, gets the comment it lacks."""
     ids = list(dict.fromkeys(args.ids))
@@ -8705,24 +8736,24 @@ def ratify(board: Board, args) -> int:
     for one in done:  # no row covers a record already at the verdict, but the verdict is the same authority's, whatever the state
         if why := authority_refusal(board.by_id[one], row.who, verb, acting(None), board):
             raise refuse('status.row', why)
-    check_moves(board, records, list(records), verb, nothing='ratified', reason=None if yes else 'rejected by the user; its reversal is filed as a change request')
+    check_moves(board, records, list(records), verb, nothing='ratified', reason=None if yes else 'rejected by the user; its replacement is asked in a question')
     for one in ids:
         if one in done and yes:
             print(f'{one}: ratified already')
         elif one in done:
-            made = reversal_cr(board, board.by_id[one])
+            made = rejection_question(board, board.by_id[one])
             record_rejection(board.by_id[one], made)  # a stop before the reason was recorded
-            print(f'{one}: rejected already; its reversal is filed as {made}')
+            print(f'{one}: rejected already; its replacement is asked in {made}')
         elif yes:
             move(records[one], verb, board=board, fields={CHOICE: RATIFIED})
             print(f'{one}: ratified')
         else:
-            made = reversal_cr(board, records[one])
+            made = rejection_question(board, records[one])
             closed = records[one]['status'] == 'closed'
             move(records[one], verb, board=board, reason=rejection(made))
             if closed:
                 record_rejection(records[one], made)
-            print(f'{one}: rejected; its reversal is filed as {made}')
+            print(f'{one}: rejected; its replacement is asked in {made}')
     return 0
 
 
@@ -10855,7 +10886,7 @@ def build_parser():
                      help='the input it uses, kept as a comment; required for a work item, optional on a decision or gate target')
     sub.add_argument('--resume', metavar='TEXT', type=nonempty,
                      help='the next action of your own work in progress that this wait hands back: required then, refused otherwise (as unclaim --resume)')
-    sub = add('land', "Accept the tip/base pair shown at Accept; bare `cr land <id>` on a landing a command left pending finishes it and reports it landed", land, group='cr')
+    sub = add('land', "Accept the tip/base pair shown at Accept (no verdict flags: a look-before change request with a choice lacking the user's verdict is refused, listing it and the `ratify` line); bare `cr land <id>` on a landing a command left pending finishes it and reports it landed", land, group='cr')
     sub.add_argument('id', type=board_id)
     sub.add_argument('--tip', metavar='SHA', help='the tip shown at Accept; required for a new Accept, not for a pending landing')
     sub.add_argument('--base', metavar='SHA', help='the base tip shown at Accept; required for a new Accept, not for a pending landing')
@@ -10903,7 +10934,7 @@ def build_parser():
                      "the file; replaces and answers add to the approved (else stored) sets; a record whose state is neither the approved nor the written one is refused")
     sub.add_argument('--dry-run', action='store_true', help='every check, nothing written: the writes it would make, in order, and what it refuses')
     sub.add_argument('--json', action='store_true', help='with --dry-run: the plan as JSON {writes: [{write, id, by}], skipped, refused}')
-    sub = add('ratify', "the user's verdict on choice records (an agent's two-way choices): yes ratifies them; no files each one's recorded Reversal as a change request and closes the choice rejected", ratify)
+    sub = add('ratify', "the user's verdict on choice records (an agent's two-way choices), the only verdict path (cr land only checks): yes ratifies them; no closes each choice rejected and opens a question for it (its recorded Reversal, its alternatives, Something else)", ratify)
     sub.add_argument('ids', nargs='+', type=board_id, metavar='choice')
     sub.add_argument('verdict', choices=('yes', 'no'))
     sub = add('supersede', "supersede a ruling; the replacement blocks the old record's open items", supersede, group='ruling')
