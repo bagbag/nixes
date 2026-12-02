@@ -19,8 +19,8 @@ from .stage import related_accept, related_enter, related_text, stage_accept, st
 
 def pass_text(ctx: Context, command: str) -> str:
     args = (ctx.round['pending'] or {}).get('args') or ''
-    if ctx.codex:
-        return words.codex_pass(command, args)
+    if not ctx.console:
+        return words.model_pass(command, args)
     return words.HAND_OVER
 
 
@@ -41,7 +41,7 @@ def check_why(ctx: Context) -> str:
     check = ctx.round['check']
     challenge = check.get('challenge') or {}
     return (words.CHECK_PLAIN
-            if not ctx.codex else
+            if ctx.console else
             words.CHECK_AFTER_ANSWERS
             if challenge.get('kind') == 'answers' else
             words.check_raised(challenge['ids'])
@@ -62,13 +62,13 @@ def check_text(ctx: Context) -> str:
     changed = changed_rows(ctx, r['id'], every)
     rows = [*changed, words.questions_counted(len(every), len(changed))]  # only what differs from the last output, then the count
     return lines(
-        words.check_title(r['id'], f"{check['cycle']}/{check['cap']}" if ctx.codex else None) + check_why(ctx),
+        words.check_title(r['id'], None if ctx.console else f"{check['cycle']}/{check['cap']}") + check_why(ctx),
         *rows,
         *same_options_lines(ctx),
         pass_text(ctx, command),
-        scope_text(ctx, command) if ctx.codex else '',
-        pass_report_format(ctx, command) if ctx.codex else '',
-        challenge_report_format(ctx) if ctx.codex and command == 'challenge-rulings' else '',
+        '' if ctx.console else scope_text(ctx, command),
+        '' if ctx.console else pass_report_format(ctx, command),
+        '' if ctx.console or command != 'challenge-rulings' else challenge_report_format(ctx),
     )
 
 

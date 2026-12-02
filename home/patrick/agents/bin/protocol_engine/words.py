@@ -30,7 +30,7 @@ def report_hint(example) -> str:
 
 # Round: the Check step (round.py).
 
-def codex_pass(command: str, args: str) -> str:
+def model_pass(command: str, args: str) -> str:
     scope = f'with the argument `{args}` (lenses, the questions to strengthen, then any focus)' if args else 'on the whole round'
     return f'Run the {command} skill now {scope} (read its SKILL.md), then report the pass.'
 
@@ -54,7 +54,7 @@ def questions_counted(n: int, changed: int) -> str:
 
 
 def check_title(round_id: str, cycle: str | None) -> str:
-    """`cycle`: `n/cap` for Codex, which reads the pass sequence; Claude's model does not."""
+    """`cycle`: `n/cap` for consoleless sessions, which read the pass sequence; with a console, the pane shows it."""
     return f"Round {round_id} · Check" + ('' if cycle is None else f' cycle {cycle}')
 
 
@@ -171,7 +171,7 @@ PREPASS_EXAMPLE = {'pass': 'step-back', 'summary': '<one line: what the pre-pass
 
 
 def prepass_instructions(round_id: str, subject: str | None, args: str, rows: list[str], items_listed: bool) -> str:
-    """The Codex step text: the model runs the step-back itself."""
+    """The consoleless step text: the model runs the step-back itself."""
     return prepass_body(
         f"Round {round_id} · Pre-pass: a step-back over the whole point set. Run the step-back skill now with the argument `{args}` (read its SKILL.md), then report the pass.",
         subject, rows, items_listed)
@@ -433,12 +433,12 @@ CONSOLE_OPENS = ('write one short line that questions are coming, nothing about 
                  'If a console message asks you to open the dialog: call AskUserQuestion with the input `protocol show` gives.')
 
 
-def ask_lead(round_id: str, marker: str, cap: bool, codex: bool, numbered: bool) -> str:
-    return f"Round {round_id} · " + (f"Check cap reached: {'ask the user how to go on.' if codex else CONSOLE_OPENS}" if cap else
-                                     f"Ask batch {marker}" + (f' (show the user the text below first, then ask{ask_order(numbered)}).' if codex else f': {CONSOLE_OPENS}'))
+def ask_lead(round_id: str, marker: str, cap: bool, console: bool, numbered: bool) -> str:
+    return f"Round {round_id} · " + (f"Check cap reached: {CONSOLE_OPENS if console else 'ask the user how to go on.'}" if cap else
+                                     f"Ask batch {marker}" + (f': {CONSOLE_OPENS}' if console else f' (show the user the text below first, then ask{ask_order(numbered)}).'))
 
 
-def codex_answer_how(marker: str, first_question: str) -> str:
+def model_answer_how(marker: str, first_question: str) -> str:
     return ('Then record the reply: `protocol answer --origin model-reported` with stdin '
             + json_block({'marker': marker, 'answers': {first_question: "<the user's own words, quoted verbatim>"}})
             + ". Key each answer by the question's exact text and quote only what the user wrote; leave out questions "
@@ -447,7 +447,7 @@ def codex_answer_how(marker: str, first_question: str) -> str:
             f'run `protocol edit` (stdin {EDIT_STDIN}); ' + EDIT_WORDS)
 
 
-def codex_answer_again(marker: str) -> str:
+def model_answer_again(marker: str) -> str:
     return f"Record the reply as before: `protocol answer --origin model-reported` (or `decline`), marker {marker}."
 
 
@@ -463,7 +463,7 @@ def dialog_input(order: str, tool_input: dict) -> str:
     return f'AskUserQuestion input{order}: {json_block(tool_input)}'
 
 
-def claude_answer_how(first_id: str | None) -> str:
+def console_answer_how(first_id: str | None) -> str:
     return (f'To apply a change the user asked for to a question before they answer, use `protocol edit` (stdin {EDIT_STDIN}); '
             + EDIT_WORDS +
             ' A pass report updates questions only for a pass.\n'
@@ -1098,18 +1098,19 @@ def release_stamped(round_id: str) -> str:
     return f"Release {round_id}: the /release-round is the go; the release runs on once no record or question is left to decide."
 
 
-def go_ask(codex: bool) -> str:
-    how = ('to type $release-round, then report their quoted words with `protocol pass --origin model-reported` '
-           '(stdin: command release-round, quote)' if codex else 'to type or press /release-round')
+def go_ask(console: bool, skill_prefix: str = '/') -> str:
+    how = ('to type or press /release-round' if console else
+           f'to type {skill_prefix}release-round, then report their quoted words with `protocol pass --origin model-reported` '
+           '(stdin: command release-round, quote)')
     return f'ask them, as a plain ask, {how}; a `protocol step` cannot give it.'
 
 
-def go_waits(round_id: str, codex: bool = False) -> str:
-    return f"Release {round_id} waits for the user's go: {go_ask(codex)}"
+def go_waits(round_id: str, console: bool = True, skill_prefix: str = '/') -> str:
+    return f"Release {round_id} waits for the user's go: {go_ask(console, skill_prefix)}"
 
 
-def go_text(round_id: str, codex: bool = False) -> str:
-    return f"Release {round_id} · Go: {go_ask(codex)} The release continues on its own once they do."
+def go_text(round_id: str, console: bool = True, skill_prefix: str = '/') -> str:
+    return f"Release {round_id} · Go: {go_ask(console, skill_prefix)} The release continues on its own once they do."
 
 
 def abandon_unread(error) -> str:
@@ -1188,10 +1189,10 @@ def own_rulings_example(first: str) -> dict:
                          'evidence': '<source>', 'sure': True}]}
 
 
-def scoped_text(round_id: str, command: str, args: str, codex: bool) -> str:
+def scoped_text(round_id: str, command: str, args: str, console: bool) -> str:
     lead = (f"Release {round_id} · Scoped {command} pass (decide.md Release 1) on the revised records {args}: the "
             'corrected record text, each against its sources and the rest of the set. ')
-    how = f'Run the {command} skill now with the argument `{args}` (read its SKILL.md), then report the pass. ' if codex else ''
+    how = '' if console else f'Run the {command} skill now with the argument `{args}` (read its SKILL.md), then report the pass. '
     return lead + how + 'Report each revised record as "unchanged" or a change as in the re-check:'
 
 

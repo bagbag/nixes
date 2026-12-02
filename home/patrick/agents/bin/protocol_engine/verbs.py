@@ -1,4 +1,4 @@
-"""Write verbs relayed by the console (and the Codex model-reported path)."""
+"""Write verbs relayed by the console (and the consoleless model-reported path)."""
 from __future__ import annotations
 
 import json
@@ -24,9 +24,9 @@ def require_origin(ctx: Context, verb: str, origin: str | None) -> None:
         return
     if origin not in allowed:
         fail(f"{verb}: origin {origin!r} is not accepted here (accepted: {', '.join(allowed)})")
-    if origin == 'model-reported' and not ctx.codex:
-        fail(f'{verb}: origin model-reported is the Codex path only; in Claude the console records the dialog, and '
-             'an answer typed in chat goes through answer --origin chat with its quote')
+    if origin == 'model-reported' and ctx.console:
+        fail(f'{verb}: origin model-reported is only for sessions without a console; with a console, the console records '
+             'the dialog, and an answer typed in chat goes through answer --origin chat with its quote')
 
 
 def drop_report(ctx: Context, report: dict) -> None:
@@ -139,14 +139,14 @@ def mark_unchecked(ctx: Context, before: dict[str, tuple]) -> None:
 
 
 def quote_check(ctx: Context, verb: str, quote: str) -> None:
-    """The quote must appear in a message the console relayed in this round (Codex has no relay: its quote is not checked)."""
-    if not ctx.codex and not any(normalized(quote) in normalized(message['text']) for message in ctx.round['messages']):
+    """The quote must appear in a message the console relayed in this round (without a console relay, quotes are not checked)."""
+    if ctx.console and not any(normalized(quote) in normalized(message['text']) for message in ctx.round['messages']):
         fail(f'{verb}: quote check failed: the quote appears in no message the user sent in this round')
 
 
 def edit_round(ctx: Context, report: dict) -> str:
     """The user's requested change to the questions: the quote must appear in a message the console relayed (or a typed
-    dialog text) in this round, also one sent before the questions went out (Codex has no relay: its quote is not checked).
+    dialog text) in this round, also one sent before the questions went out (without a console relay, its quote is not checked).
     Changes apply without a pass and a batch that is out comes back and goes out again, except an edit that only adds
     questions, which leaves it out. A new question or a changed recommendation then gets the scoped check, a raise to strong one
     challenge-rulings pass, before it is asked (`mark_unchecked`): at the hand-over, or at once when nothing else waits.
@@ -355,7 +355,7 @@ def answer(ctx: Context, report: dict, origin: str) -> str:
             continue
         pick = option_pick(q, value)
         if pick is None and value and origin != 'dialog':
-            pick = value  # model-reported (Codex): the user's quoted words, read at Record
+            pick = value  # model-reported (consoleless): the user's quoted words, read at Record
         if pick is not None:
             annotation = (report.get('annotations') or {}).get(text)
             q.update(status='answered', answer=pick, origin=origin, answeredAt=now, annotations=annotation)

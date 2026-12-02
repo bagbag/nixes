@@ -252,5 +252,7 @@ those tools): a marked block in `~/.codex/config.toml` with the whole roots (fou
 `permissions.allow` an `Edit(<part>/**)` rule per root covering only what the model edits (the state root's `scratch/`,
 so session and lock state stays checked) plus `CLAUDE_RULES` (board commands, with the actor prefix
 `hooks/bd-guard.sh` adds for subagents, skip the auto-mode classifier; the board's own rules gate them, and
-`--raw --yes` raw writes), all tracked in the state file. `install.py` owns these rules: this machine's
-`../claude/settings.json` and `../codex/config.toml` hold copies, which the suite checks against it.
+`--raw --yes` raw writes), and in agy's `~/.gemini/antigravity-cli/settings.json` `permissions.allow` a
+`write_file(<absolute part>)` rule per model-edit root plus `AGY_RULES` (`command(agents)`), all tracked in the state
+file. `install.py` owns these rules: this machine's `../claude/settings.json` and `../codex/config.toml` hold copies
+(checked by the suite), and `../agents.nix` merges the agy rules via `install.py` at activation.

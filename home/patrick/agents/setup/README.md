@@ -42,10 +42,12 @@ The installer:
    the installer after switching or removing that Python; it prints the pinned path.
 8. Grants the agents their write folders outside repositories (`agents` state, holding scratch and sessions, under
    `$XDG_STATE_HOME` or `~/.local/state`, `agents/decisions` under `$XDG_DATA_HOME` or
-   `~/.local/share`): a marked `[sandbox_workspace_write]` block with both folders in `~/.codex/config.toml`, and in
-   Claude's `permissions.allow` an `Edit(<folder>/**)` rule for `agents/scratch` and `agents/decisions` only, plus
-   `Bash(agents board:*)` and `Bash(export BEADS_ACTOR=*)` (board commands skip the auto-mode classifier; the board's
-   own rules gate them). If that file already has the table, or is a symlink, the installer
+   `~/.local/share`): a marked `[sandbox_workspace_write]` block with both folders in `~/.codex/config.toml`, in
+   Claude's `permissions.allow` an `Edit(<folder>/**)` rule for `agents/scratch` and `agents/decisions` only plus
+   `Bash(agents board:*)` and `Bash(export BEADS_ACTOR=*)`, and in agy's `~/.gemini/antigravity-cli/settings.json`
+   `permissions.allow` a `write_file(<absolute folder>)` rule for `agents/scratch` and `agents/decisions` (agy requires
+   absolute paths) plus `command(agents)` (board commands skip the auto-mode classifier; the board's
+   own rules gate them). If `~/.codex/config.toml` already has the table, or is a symlink, the installer
    prints the folders to add to `writable_roots` and leaves it alone. A rule you had before the
    first install stays yours on upgrade and uninstall.
 9. Moves an older session registry, `agent-sessions` under the state folder, to `agents/sessions` when the
@@ -62,10 +64,9 @@ instead of prompting you, add `approvals_reviewer = "auto_review"` to `~/.codex/
 the installer leaves your approval setting alone.
 
 agy: headless runs (`agy -p`) soft-deny every action that would ask: the run continues, exits 0 and
-prints the denied tool to stderr. Allow what the agents use ahead of time under `permissions.allow` in
-`~/.gemini/antigravity-cli/settings.json`, for example `command(agents)` for the board commands and
-`write_file(<absolute agents state folder>)` (the `agents` folder under `$XDG_STATE_HOME` or `~/.local/state`) for the scratch and
-session files the agents write outside the workspace. The installer leaves that file alone.
+prints the denied tool to stderr. The installer merges the baseline `write_file` grants (`agents/scratch`,
+`agents/decisions`) and `command(agents)` into `~/.gemini/antigravity-cli/settings.json` (keeping your other
+settings and rules); add any extra peer-specific rules under `permissions.allow` there yourself.
 
 Nothing else in `settings.json` or `config.toml` is touched. Models, plugins, your other
 permissions and `env` stay yours. The `settings/` folder holds the unmerged hook templates for reference.
@@ -116,5 +117,5 @@ in the backup folder; restore them by hand.
 `~/.claude/mods/console` is a Claude Code mod. It registers the `protocol` tool, the Console pane
 (`/console`) and the dialog gate for decision rounds. It needs a Claude Code build with mod support.
 If yours has none, use `--no-mod`. Claude Code lays the mod's API types into
-`.claude-plugin/types/` on first load. The Claude flows for decision rounds expect the mod; Codex
-works without it.
+`.claude-plugin/types/` on first load. The Claude flows for decision rounds expect the mod; Codex and agy
+work without it.

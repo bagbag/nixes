@@ -71,6 +71,27 @@ in
   # scripts it calls link into ~/.gemini/hooks (not config/: agy's own files).
   home.file.".gemini/config/hooks.json".source = "${agentArtifacts}/agy-hooks.json";
 
+  # agy mutates ~/.gemini/antigravity-cli/settings.json itself and requires absolute paths in permissions.allow (~ does
+  # not expand), so merge the setup's agy rules in place at activation using install.py as the single owner.
+  home.activation.mergeAgySettings = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    ${agentPackage.python}/bin/python3 -c '
+import importlib.util, os, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("agent_install", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+home = Path(sys.argv[2])
+path = home / ".gemini" / "antigravity-cli" / "settings.json"
+if path.is_symlink():
+    print(f"agents.nix: {path} is a symlink; leaving it untouched", file=sys.stderr)
+else:
+    try:
+        mod.ensure_agy_grants(home, os.environ)
+    except mod.Fail as err:
+        print(f"agents.nix: {err}; leaving {path} untouched", file=sys.stderr)
+' ${lib.escapeShellArg "${./agents/setup/install.py}"} ${lib.escapeShellArg config.home.homeDirectory}
+  '';
+
   # settings.json is written by Claude Code itself (atomic write: temp file
   # + rename, one readlink deep). home.file's mkOutOfStoreSymlink goes
   # through home-manager's per-generation store symlink farm, so the

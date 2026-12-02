@@ -143,7 +143,7 @@ def refused_formats(ctx: Context, step: Step, report: dict, before: dict) -> str
 
 def settles(ctx: Context, command: str) -> bool:
     """Whether a report of `command` settles the pending pass: the run it reports carried the pending pass's id (the console
-    stamps a run whose command and arguments match it, `protocol pass`); Codex has no console to observe its runs, so its
+    stamps a run whose command and arguments match it, `protocol pass`); consoleless sessions have no console to observe their runs, so a
     report of the pending command counts. Any other report is an extra pass."""
     return stamp_settles(ctx, command, (ctx.round['observed'].get(command) or {}).get('pending'))
 
@@ -153,7 +153,7 @@ def stamp_settles(ctx: Context, command: str, stamp: str | None) -> bool:
     pending = ctx.round['pending']
     if not pending or pending['command'] != command:
         return False
-    return ctx.codex or stamp == pending['id']
+    return not ctx.console or stamp == pending['id']
 
 
 # Scoped coverage (r4-q15, q16): each pass report keys `checked` by question for its scope; a change stamps the question

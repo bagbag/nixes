@@ -5,8 +5,8 @@ argument: the engine runs calls with different environments in one process.
 
 activate and actor take the session from the environment; Codex's variables win, then Claude Code's, then agy's, so a Codex
 session started from Claude is itself (a Claude session started from Codex is not: it inherits CODEX_SESSION_ID; likewise an
-agy session started from either). The session-register hook keeps workers from registering. activate and alive record the
-Claude Code process (pid, pid_started) so board position can tell a gone session, and the project (the resolved folder of the
+session started from either). The session-register hook keeps workers from registering. activate and alive record the
+Claude Code or agy process (pid, pid_started) so board position can tell a gone session, and the project (the resolved folder of the
 board: `board bd where`) so it lists only the sessions of its own. Codex records no process: the nearest `codex` ancestor can be
 an app-server daemon shared by many sessions or a per-command `codex sandbox` helper, so Codex holds keep the idle hint.
 
@@ -47,7 +47,7 @@ HELP = """usage: agents session <verb> [args]
   agents session ended                                       actors of pruned registrations
   agents session find <id>                                   transcripts and scratch folders of a session id (6+ characters)
   agents session state-dir                                   the registry folder
-  agents session alive                                       record this Claude Code process (hook)
+  agents session alive                                       record this session's process (hook)
   agents session session-active                              touch the session's activity mark (hook)
   agents session worker-started <agent-id>                   mark a worker running (hook)
   agents session worker-active <agent-id>                    touch a worker's mark (hook)
@@ -90,14 +90,28 @@ def state_dir(env) -> str:
 
 
 def environment_session(env) -> tuple[str, str, str] | None:
-    """(session id, tool, Codex thread) of the agent session running this command (board-core.md#actors-and-holds), or None. Codex's
-    variables win over Claude Code's, and those over agy's (ANTIGRAVITY_CONVERSATION_ID, set for the commands agy runs)."""
+    """(session id, tool, worker id) of the agent session running this command (board-core.md#actors-and-holds), or None. Codex's
+    variables win over Claude Code's, and those over agy's (ANTIGRAVITY_CONVERSATION_ID, with ANTIGRAVITY_SOURCE_METADATA's
+    rootConversationId when a subagent runs a command)."""
     if env.get('CODEX_SESSION_ID'):
         return env['CODEX_SESSION_ID'], 'codex', env.get('CODEX_THREAD_ID', '')
     if env.get('CLAUDE_CODE_SESSION_ID'):
         return env['CLAUDE_CODE_SESSION_ID'], 'claude', ''
     if env.get('ANTIGRAVITY_CONVERSATION_ID'):
-        return env['ANTIGRAVITY_CONVERSATION_ID'], 'agy', ''
+        conv_id = env['ANTIGRAVITY_CONVERSATION_ID']
+        meta_raw = env.get('ANTIGRAVITY_SOURCE_METADATA', '')
+        if meta_raw:
+            import json
+            try:
+                meta = json.loads(meta_raw)
+            except ValueError:
+                meta = None
+            meta_conv = meta.get('conversationId') if isinstance(meta, dict) else None
+            root_id = meta.get('rootConversationId') if isinstance(meta, dict) else None
+            if (meta_conv in (None, conv_id) and isinstance(root_id, str)
+                    and valid_id(root_id) and root_id != conv_id):
+                return root_id, 'agy', conv_id
+        return conv_id, 'agy', ''
     return None
 
 
@@ -111,11 +125,11 @@ def from_environment(env) -> tuple[str, str, str]:
 
 
 def actor(env) -> str:
-    """This session's actor: its id's last 8 characters, plus a Codex worker's own thread."""
-    session, _, thread = from_environment(env)
+    """This session's actor: its id's last 8 characters, plus a worker's own id when distinct."""
+    session, _, worker_id = from_environment(env)
     name = session[-8:]
-    if thread and thread != session:
-        name += f'/{thread[-8:]}'
+    if worker_id and worker_id != session:
+        name += f'/{worker_id[-8:]}'
     return name
 
 
@@ -304,16 +318,22 @@ def _ps(env, *arguments: str) -> tuple[int, str]:
     return done.returncode, done.stdout.strip()
 
 
-def _process_identity(env) -> tuple[int, str] | None:
-    """(pid, UTC start time) of the Claude Code process running this command, or None (Codex, no agent ancestor, ps
+PROCESS_NAMES = {'claude': ('claude',), 'agy': ('agy', 'antigravity')}
+
+
+def _process_identity(env, tool: str) -> tuple[int, str] | None:
+    """(pid, UTC start time) of the session's CLI process running this command, or None (Codex, no matching ancestor, ps
     unavailable). UTC, as board compares it: a time-zone change must not read as a new process."""
+    wanted = PROCESS_NAMES.get(tool)
+    if not wanted:
+        return None
     pid = os.getpid()
     while pid > 1:
         status, name = _ps(env, '-o', 'comm=', '-p', str(pid))
         if status:
             return None
         base = name.rsplit('/', 1)[-1]
-        if base == 'claude':
+        if base in wanted:
             status, started = _ps(env, '-o', 'lstart=', '-p', str(pid))
             return (pid, ' '.join(started.split())) if not status and started else None
         if base == 'codex':
@@ -343,7 +363,7 @@ def _project(env) -> str | None:
 
 
 def _identity(env, tool: str) -> dict:
-    found = _process_identity(env) if tool == 'claude' else None
+    found = _process_identity(env, tool)
     return {'pid': found[0], 'pid_started': found[1]} if found else {}
 
 
@@ -352,7 +372,9 @@ def activate(env, role: str, pulls: str | None = None, without: str = '', worker
     preset). Raises UsageError for a role that is none."""
     if role not in ROLES:
         raise UsageError
-    session, tool, _ = from_environment(env)
+    session, tool, worker_id = from_environment(env)
+    if worker_id and worker_id != session:
+        raise RegistryError("workers do not register a role; the session's registration covers its workers")
     if pulls is not None and without:
         raise RegistryError('give --pulls or --without, not both')
     preset = PRESET_PULLS.get(role, ())
@@ -429,12 +451,18 @@ def set_workers(env, session: str, workers: str) -> None:
 
 
 def alive(env) -> None:
-    """Records this Claude Code process and the board's folder in the registration; a no-op for an unregistered session."""
+    """Records this session's process and the board's folder in the registration; a no-op for an unregistered session, and
+    a lock-free fast path when the stored process identity and project are already current (agy PreInvocation runs every turn)."""
     found = _registered(env)
     if found is None:
         return
     _, path, tool = found
-    identity, project = _identity(env, tool), _project(env)
+    existing = _load(path)
+    identity = _identity(env, tool)
+    if (tool == 'agy' and identity and existing.get('pid') == identity['pid']
+            and existing.get('pid_started') == identity['pid_started'] and 'ended_workers' not in existing):
+        return
+    project = _project(env)
     with _Lock(env, LOCK_WAIT) as lock:
         lock.require()
         if not os.path.isfile(path):  # pruned meanwhile: it registers again
@@ -544,7 +572,8 @@ def _write_lines(path: str, lines: list[str]) -> None:
 
 def find(env, fragment: str) -> list[str]:
     """Transcripts and scratch folders of a session id, by file names alone (an actor is the id's last 8 characters): Claude
-    projects/<project>/<id>.jsonl, Codex sessions/Y/M/D/rollout-<time>-<id>.jsonl, scratch <project>/sessions/<actor>."""
+    projects/<project>/<id>.jsonl, Codex sessions/Y/M/D/rollout-<time>-<id>.jsonl, agy brain/<id>/.system_generated/logs/transcript.jsonl,
+    scratch <project>/sessions/<actor>."""
     import glob
     if len(fragment) < 6 or not FIND_CHARACTERS.issuperset(fragment):
         raise RegistryError('find needs 6 or more characters of a session id')
@@ -552,10 +581,12 @@ def find(env, fragment: str) -> list[str]:
     state_home = env.get('XDG_STATE_HOME') or f'{home}/.local/state'
     claude = env.get('CLAUDE_CONFIG_DIR') or f'{home}/.claude'
     codex = env.get('CODEX_HOME') or f'{home}/.codex'
+    agy = env.get('ANTIGRAVITY_APP_DATA_DIR') or f'{home}/.gemini/antigravity-cli'
     tail = fragment[-8:]
     found = []
     for kind, pattern in (('claude', f'{glob.escape(claude)}/projects/*/*{fragment}*.jsonl'),
                           ('codex', f'{glob.escape(codex)}/sessions/*/*/*/*{fragment}*.jsonl'),
+                          ('agy', f'{glob.escape(agy)}/brain/*{fragment}*/.system_generated/logs/transcript.jsonl'),
                           ('scratch', f'{glob.escape(state_home)}/agents/scratch/*/sessions/*{tail}')):
         found += [f'{kind} {path}' for path in sorted(glob.glob(pattern))]
     return found

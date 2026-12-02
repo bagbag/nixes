@@ -32,7 +32,7 @@ def prepass_listing(ctx: Context) -> str:
 def prepass_text(ctx: Context) -> str:
     r = ctx.round
     rows = [words.collect_point(p) for p in r['points']]
-    if not ctx.codex:
+    if ctx.console:
         return lines(f"Round {r['id']} · Pre-pass: the console starts the pending step-back.",
                      '- The point set:' if rows else '- The point set: a finding or a missing point is new.',
                      *rows)

@@ -65,7 +65,7 @@ VERBS = (
     Verb(name='start', audience='session', origins=(), summary='open a protocol run', example='protocol start round', stdin=('start',)),
     Verb(name='step', audience='session', origins=(), summary="submit the current step's report; prints the next step",
          example='protocol step < report.json', stdin=STEP_FORMS),
-    # model-reported: Codex sessions only
+    # model-reported: consoleless sessions only (Codex, agy)
     Verb(name='answer', audience='origin', origins=('dialog', 'chat', 'model-reported'), summary='record answers; prints show --json with a note',
          example='protocol answer --origin chat < answer.json', stdin=('answer', 'answer-chat')),
     Verb(name='decline', audience='origin', origins=('dialog', 'model-reported'), summary='a declined batch returns to ready; prints show --json',

@@ -129,14 +129,14 @@ def next_words(ctx: Context) -> str | None:
     if r['batch']:
         if r['batch']['cap']:
             return words.NEXT_CAP
-        # Claude: the lead's turn ends; the console prints the parts, if any, and opens the dialog
-        return words.next_answers(not ctx.codex, bool(r['batch'].get('notice')), words.batch_number(r['batch']['marker']))
+        # Console: the lead's turn ends; the console prints the parts, if any, and opens the dialog
+        return words.next_answers(ctx.console, bool(r['batch'].get('notice')), words.batch_number(r['batch']['marker']))
     if r['step'] == 'check':
         check = r['check']
         if check.get('paused'):
             return words.NEXT_PAUSED
-        if not ctx.codex:
-            return None  # the pass sequence stays out of what Claude's model reads; the pane shows it (r34-q165)
+        if ctx.console:
+            return None  # the pass sequence stays out of what the model reads when the console pane shows it (r34-q165)
         if check.get('challenge'):
             return words.next_challenge(check['challenge']['kind'], check['challenge']['ids'])
         if check['expect'] == 'challenge-rulings':

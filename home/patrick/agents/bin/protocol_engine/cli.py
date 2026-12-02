@@ -9,10 +9,10 @@ is `state['told']`, cleared by `compacted` (docs/protocol-engine.md). The consol
 
 Approvals (answers, the check cap's "ask now") count only from the person: `answer` takes origin `dialog` (the
 console relays the dialog result of the batch out), `chat` (the model maps an answer the user typed, accepted only
-when its quote appears in a message the console relayed with `say`), or `model-reported` in a Codex session (no
-console: the model records the user's quoted words). A release asks no question: its go is a /release-round
-the person typed or pressed (`pass --origin composer|bridge|press`; in Codex the model reports their quoted words, `pass --origin model-reported`). Board writes run through `board`
-with the session's actor. While the session's registered role is autopilot (away, in Claude and Codex alike) Ask opens no batch:
+when its quote appears in a message the console relayed with `say`), or `model-reported` in a session without a console
+(Codex, agy: the model records the user's quoted words). A release asks no question: its go is a /release-round
+the person typed or pressed (`pass --origin composer|bridge|press`; without a console the model reports their quoted words, `pass --origin model-reported`). Board writes run through `board`
+with the session's actor. While the session's registered role is autopilot (away, in Claude, Codex and agy alike) Ask opens no batch:
 the model reports `act` or `park` per question (docs/protocol-engine.md, Away rounds).
 """
 from __future__ import annotations
@@ -194,8 +194,7 @@ def run_cli(argv: list[str], env: Mapping[str, str], cwd: Path, stdin) -> tuple[
 def cli(argv: list[str]) -> int:
     # No abbreviations: `--orig dialog` must not pass as --origin (person origins are refused by exact name).
     parser = Parser(prog='protocol', description=__doc__.split('\n\n')[0], allow_abbrev=False)
-    parser.add_argument('--session', help='session id (the console passes it); default: CODEX_THREAD_ID, else the '
-                                          'registered session of this environment')
+    parser.add_argument('--session', help='session id (the console passes it); default: the session of this environment')
     parser.add_argument('--origin', dest='global_origin', help='who caused the call (also accepted after the verb)')
     origin = Parser(add_help=False, allow_abbrev=False)
     origin.add_argument('--origin', help='who caused the call: ' + '; '.join(f"{v.name} {'|'.join(v.origins)}" for v in VERBS if v.origins)

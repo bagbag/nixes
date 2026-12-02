@@ -27,22 +27,30 @@ def state_root() -> Path:
 
 
 def resolve_session(flag: str | None) -> tuple[str, dict]:
-    """(session id, registry entry): --session, else CODEX_THREAD_ID, else the registered session whose actor
-    session_registry derives from the environment."""
+    """(session id, registry entry): --session, else CODEX_THREAD_ID, else the environment's session via session_registry
+    (unregistered Codex and agy sessions still resolve for consoleless --no-board runs; Claude Bash calls without --session
+    require a registration)."""
+    reg_env = registry_env()
     try:
-        if flag or env().get('CODEX_THREAD_ID'):
-            session = flag or env()['CODEX_THREAD_ID']
-            entry = session_registry.show(registry_env(), session)
-            if not flag and not entry.get('tool'):
-                entry['tool'] = 'codex'  # an unregistered Codex thread is still Codex
+        if flag:
+            return flag, session_registry.show(reg_env, flag)
+        if env().get('CODEX_THREAD_ID'):
+            session = env()['CODEX_THREAD_ID']
+            entry = session_registry.show(reg_env, session)
+            if not entry.get('tool'):
+                entry['tool'] = 'codex'
             return session, entry
-        try:
-            actor = session_registry.actor(registry_env())
-        except session_registry.RegistryError as error:
-            raise ProtocolError(f'no session: pass --session <id> ({error})') from None
-        entry = next((row for row in session_registry.entries(registry_env()) if row.get('actor') == actor.split('/', 1)[0]), None)
+        found = session_registry.environment_session(reg_env)
+        if found is None:
+            raise ProtocolError('no session: pass --session <id> (no agent session: run inside Claude Code, Codex or agy)')
+        session, tool, _ = found
+        entry = session_registry.show(reg_env, session)
+        if entry.get('role') is not None:
+            return session, entry
+        if tool != 'claude':
+            if not entry.get('tool'):
+                entry['tool'] = tool
+            return session, entry
     except session_registry.RegistryError as error:
         raise ProtocolError(str(error)) from None
-    if entry is None:
-        raise ProtocolError(f'no registered session for actor {actor}: pass --session <id> or register a role (/role)')
-    return entry['session'], entry
+    raise ProtocolError(f'no registered session for actor {session[-8:]}: pass --session <id> or register a role (/role)')

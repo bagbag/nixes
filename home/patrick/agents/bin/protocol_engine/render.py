@@ -7,7 +7,7 @@ from .engine import Context, by_id
 
 
 # The text printed before a dialog (r24-q99): rendered from the question data, which owns the format. The console prints it as a
-# system notice right before the dialog (the model never reads it); Codex has no console, so its ask text carries it.
+# system notice right before the dialog (the model never reads it); consoleless sessions carry it in their ask text.
 
 def settled_lines(ctx: Context, q: dict) -> list[str]:
     """One line per item a rule question settles: its id and title, from the round's items and pasted points."""

@@ -199,9 +199,9 @@ def scoped_text(ctx: Context) -> str:
     r = ctx.round
     pending = r['pending'] or {}
     command, args = pending.get('command'), pending.get('args')
-    if not ctx.codex:
+    if ctx.console:
         return words.HAND_OVER
-    return lines(words.scoped_text(r['id'], command, args, True), *staged_rows(ctx),
+    return lines(words.scoped_text(r['id'], command, args, False), *staged_rows(ctx),
                  report_hint(ctx, 'scoped', words.scoped_example(command, scoped_records(ctx)[:1])))
 
 
@@ -222,7 +222,7 @@ def start_scope(ctx: Context, report: dict) -> dict:
         return {'covers': [], 'text': ''}
     records = scoped_records(ctx)
     command, args = pending['command'], pending.get('args') or ''
-    text = lines(words.scoped_text(r['id'], command, args, False), *staged_rows(ctx))
+    text = lines(words.scoped_text(r['id'], command, args, True), *staged_rows(ctx))
     text += '\n' + report_hint(ctx, 'scoped', words.scoped_example(command, records[:1]))
     return {'covers': records, 'text': text}
 

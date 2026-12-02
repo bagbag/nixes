@@ -62,13 +62,13 @@ def go_enter(ctx: Context) -> str | None:
 
 
 def go_text(ctx: Context) -> str:
-    return words.go_text(ctx.round['id'], ctx.codex)
+    return words.go_text(ctx.round['id'], ctx.console, ctx.skill_prefix)
 
 
 def go_accept(ctx: Context, report: dict) -> str:
     if ctx.away:
         away_guard(ctx)
-    fail(words.go_waits(ctx.round['id'], ctx.codex))
+    fail(words.go_waits(ctx.round['id'], ctx.console, ctx.skill_prefix))
 
 
 def anchors_of(text: str) -> set[str]:
@@ -337,7 +337,7 @@ def stamp_release(ctx: Context, origin: str, args: str = '', quote: str | None =
     release it starts, kept as the stamp until the Go step takes it; ordinary drops and corrections do not lapse it. Leading
     id-shaped words after the command name the set; the rest is the skill's focus."""
     if origin not in ('composer', 'bridge', 'press', 'model-reported'):
-        fail(f'release-round: only the person gives the go (origin composer, bridge, press or, in Codex, model-reported), not {origin}')
+        fail(f'release-round: only the person gives the go (origin composer, bridge, press or, without a console, model-reported), not {origin}')
     if origin == 'model-reported' and not (quote or '').strip():
         fail("release-round: origin model-reported needs `quote`, the user's exact words")
     ids = named_ids(args)

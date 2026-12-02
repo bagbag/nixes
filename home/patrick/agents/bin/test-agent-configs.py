@@ -813,7 +813,7 @@ def _session_environment() -> tuple[str, ...]:
     return module.SESSION_ENVIRONMENT
 
 
-NO_SESSION = {name: "" for name in _session_environment()}
+NO_SESSION = {**{name: "" for name in _session_environment()}, "ANTIGRAVITY_SOURCE_METADATA": ""}
 SESSION = "01a1641b-8b02-7501-984d-a93f189276fd"
 SESSION_ACTOR = "189276fd"
 
@@ -857,6 +857,70 @@ def test_session_registry_agy(root: Path) -> None:
 
         if tool_of(conversation, ANTIGRAVITY_CONVERSATION_ID=conversation) != "agy":
             raise ValueError("a session with only ANTIGRAVITY_CONVERSATION_ID registers as agy")
+        # Subagent: ANTIGRAVITY_SOURCE_METADATA.rootConversationId gives <root8>/<worker8> actor; corrupt or invalid falls back safely.
+        worker_conv = "c7d8e9f0-0000-4000-8000-00000000cafe"
+        for meta, expected in (
+            (json.dumps({"conversationId": worker_conv, "rootConversationId": conversation}), f"{conversation[-8:]}/{worker_conv[-8:]}"),
+            (json.dumps({"conversationId": conversation, "rootConversationId": conversation}), conversation[-8:]),
+            ("not-json", worker_conv[-8:]),
+            (json.dumps({"rootConversationId": "bad"}), worker_conv[-8:]),
+        ):
+            conv = conversation if expected == conversation[-8:] else worker_conv
+            got = subprocess.run([str(root / "bin" / "session"), "actor"],
+                                 env={**env, "ANTIGRAVITY_CONVERSATION_ID": conv, "ANTIGRAVITY_SOURCE_METADATA": meta},
+                                 text=True, capture_output=True, check=True).stdout.strip()
+            if got != expected:
+                raise ValueError(f"agy actor for meta={meta!r}: got {got!r}, expected {expected!r}")
+        # Workers (agy subagents and Codex worker threads) cannot activate a role directly in session_registry.
+        for worker_env in (
+            {"ANTIGRAVITY_CONVERSATION_ID": worker_conv,
+             "ANTIGRAVITY_SOURCE_METADATA": json.dumps({"conversationId": worker_conv, "rootConversationId": conversation})},
+            {"CODEX_SESSION_ID": conversation, "CODEX_THREAD_ID": worker_conv},
+        ):
+            refused = subprocess.run([str(root / "bin" / "session"), "activate", "solo"],
+                                     env={**env, **worker_env}, text=True, capture_output=True)
+            if refused.returncode != 2 or "workers do not register a role" not in refused.stderr:
+                raise ValueError(f"session activate must refuse a worker {worker_env}: {refused!r}")
+        # agy process liveness: matches both `agy` and Homebrew's `antigravity` binary; alive refreshes a stale PID and
+        # fast-paths when PID/project are already current.
+        bash = shutil.which("bash") or "/bin/bash"
+        ps = shutil.which("ps") or "/bin/ps"
+        if subprocess.run([ps, "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True).returncode == 0:
+            for bin_name in ("agy", "antigravity"):
+                fake_bin = Path(state_dir) / bin_name
+                if not fake_bin.exists():
+                    fake_bin.symlink_to(bash)
+                proc = subprocess.Popen(
+                    [str(fake_bin), "-c", f'"{root / "bin" / "session"}" "$@"; LC_ALL=C TZ=UTC0 "{ps}" -o lstart= -p $$',
+                     bin_name, "activate", "solo"],
+                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env={**env, "ANTIGRAVITY_CONVERSATION_ID": conversation, "TZ": "Asia/Tokyo"},
+                )
+                out, _ = proc.communicate()
+                entry_path = Path(state_dir) / f"{conversation}.json"
+                entry = json.loads(entry_path.read_text(encoding="utf-8"))
+                if proc.returncode != 0 or entry.get("pid") != proc.pid or entry.get("pid_started") != " ".join(out.split()):
+                    raise ValueError(f"agy activate under {bin_name} did not record PID {proc.pid}: {entry}")
+            entry_path.write_text(json.dumps({**entry, "pid": 1, "pid_started": "stale"}), encoding="utf-8")
+            proc = subprocess.Popen(
+                [str(Path(state_dir) / "antigravity"), "-c", f'"{root / "bin" / "session"}" alive; LC_ALL=C TZ=UTC0 "{ps}" -o lstart= -p $$',
+                 "antigravity"],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env={**env, "ANTIGRAVITY_CONVERSATION_ID": conversation, "TZ": "Asia/Tokyo"},
+            )
+            out, _ = proc.communicate()
+            refreshed = json.loads(entry_path.read_text(encoding="utf-8"))
+            if proc.returncode != 0 or refreshed.get("pid") != proc.pid or refreshed.get("pid_started") != " ".join(out.split()):
+                raise ValueError(f"agy alive did not refresh PID: {refreshed}")
+        # find locates agy transcripts under ANTIGRAVITY_APP_DATA_DIR/brain/<id>/.system_generated/logs/transcript.jsonl.
+        agy_transcript = Path(state_dir) / "agy-app" / "brain" / conversation / ".system_generated" / "logs" / "transcript.jsonl"
+        agy_transcript.parent.mkdir(parents=True)
+        agy_transcript.write_text("{}\n", encoding="utf-8")
+        found = subprocess.run([str(root / "bin" / "session"), "find", conversation[-8:]],
+                               env={**env, "HOME": state_dir, "ANTIGRAVITY_APP_DATA_DIR": str(Path(state_dir) / "agy-app")},
+                               text=True, capture_output=True, check=True).stdout.splitlines()
+        if f"agy {agy_transcript}" not in found:
+            raise ValueError(f"session find missed agy transcript: {found}")
         # agy's variable is the weakest: a session started from Claude or Codex keeps its own, so the precedence stays as before.
         if tool_of(SESSION, **{**as_session(SESSION), "ANTIGRAVITY_CONVERSATION_ID": conversation}) != "claude":
             raise ValueError("Claude's variable wins over agy's")
@@ -1823,6 +1887,14 @@ def test_setup_installer(root: Path) -> None:
         if grants() != both or \
                 tomllib.loads(config.read_text(encoding="utf-8"))["model"] != "mine" or "claude-codex-setup" not in config.read_text(encoding="utf-8"):
             raise ValueError(f"install.py must add the write grants and keep the user's settings: {grants()} {config.read_text(encoding='utf-8')}")
+        agy_settings = home / ".gemini" / "antigravity-cli" / "settings.json"
+        agy_allow = json.loads(agy_settings.read_text(encoding="utf-8")).get("permissions", {}).get("allow", [])
+        home_str = str(home)
+        expected_agy = [f"write_file({home_str + edit_scratch[1:] if edit_scratch.startswith('~/') else edit_scratch})",
+                        f"write_file({home_str + records_root[1:] if records_root.startswith('~/') else records_root})",
+                        "command(agents)"]
+        if agy_allow != expected_agy:
+            raise ValueError(f"install.py must merge agy write_file and command grants with absolute paths: {agy_allow} vs {expected_agy}")
 
         # A rerun of the same bundle changes nothing, not even a backup.
         # A state file from the shell installer has no grants; it reads as none owned.
@@ -2035,6 +2107,8 @@ def test_setup_installer(root: Path) -> None:
             raise ValueError(f"--uninstall must leave only the user's agy hooks: {agy_commands()}")
         if grants() != (sorted(["Bash(ls)", rule(records_root)]), []) or config.read_text(encoding="utf-8") != user_config:
             raise ValueError(f"--uninstall must remove the grants it added and keep the user's: {grants()} {config.read_text(encoding='utf-8')!r}")
+        if json.loads(agy_settings.read_text(encoding="utf-8")).get("permissions", {}).get("allow"):
+            raise ValueError(f"--uninstall left agy grants behind: {agy_settings.read_text(encoding='utf-8')}")
 
         # A Codex table of the user's own is never edited: the installer names the roots to add.
         own_table = 'model = "mine"\n\n[sandbox_workspace_write]\nwritable_roots = ["' + scratch_root + '"]\n'
@@ -2258,6 +2332,20 @@ def test_agent_grants(root: Path) -> None:
         if moved != ["~/s/agents", "/srv/d/agents/decisions"] or moved_edits[0] != "~/s/agents/scratch" or \
                 installer.edit_rule(moved_edits[1]) != "Edit(//srv/d/agents/decisions/**)":
             raise ValueError(f"install.py must follow XDG_STATE_HOME and XDG_DATA_HOME: {moved} {moved_edits}")
+        agy_default = installer.agy_rules(home, {})
+        agy_moved = installer.agy_rules(home, {"XDG_STATE_HOME": home + "/s", "XDG_DATA_HOME": "/srv/d"})
+        if agy_default != [f"write_file({home}/.local/state/agents/scratch)", f"write_file({home}/.local/share/agents/decisions)", "command(agents)"] or \
+                agy_moved != [f"write_file({home}/s/agents/scratch)", "write_file(/srv/d/agents/decisions)", "command(agents)"]:
+            raise ValueError(f"install.py agy_rules must render absolute paths from GRANT_ROOTS: {agy_default} {agy_moved}")
+        # ensure_agy_grants merges idempotently, keeps existing keys, and leaves symlinks untouched.
+        agy_file = Path(home) / ".gemini" / "antigravity-cli" / "settings.json"
+        agy_file.parent.mkdir(parents=True)
+        agy_file.write_text(json.dumps({"agentMode": "auto", "permissions": {"allow": ["command(git)"]}}) + "\n", encoding="utf-8")
+        if not installer.ensure_agy_grants(Path(home), {}) or installer.ensure_agy_grants(Path(home), {}):
+            raise ValueError("ensure_agy_grants must update once then be idempotent")
+        merged_agy = json.loads(agy_file.read_text(encoding="utf-8"))
+        if merged_agy["agentMode"] != "auto" or merged_agy["permissions"]["allow"] != ["command(git)", *agy_default]:
+            raise ValueError(f"ensure_agy_grants mangled settings: {merged_agy}")
         loader = importlib.machinery.SourceFileLoader("scratch_grants", str(root / "bin" / "scratch"))
         scratch = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(scratch)
@@ -2350,8 +2438,11 @@ def test_agy_hook(root: Path) -> None:
     hook = root / "hooks" / "agy-hook.sh"
     guards = {name: ("bash", str(root / "hooks" / name)) for name in ("git-stash-guard.sh", "bd-guard.sh", "session-activity.sh")}
 
-    def tool_call(name: str, **args: object) -> dict[str, object]:
-        return {"hookEventName": "PreToolUse", "conversationId": SESSION, "cwd": "/tmp", "toolCall": {"id": "t", "name": name, "args": args}}
+    def tool_call(name: str, root_id: str | None = None, conv_id: str = SESSION, **args: object) -> dict[str, object]:
+        payload: dict[str, object] = {"hookEventName": "PreToolUse", "conversationId": conv_id, "cwd": "/tmp", "toolCall": {"id": "t", "name": name, "args": args}}
+        if root_id is not None:
+            payload["rootConversationId"] = root_id
+        return payload
 
     with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as bin_dir:
         env = {**session_env(state_dir), "ANTIGRAVITY_CONVERSATION_ID": SESSION, "AGENT_SESSION_COMMAND": str(root / "bin" / "session")}
@@ -2370,6 +2461,28 @@ def test_agy_hook(root: Path) -> None:
             raise ValueError("the fixture started with an activity mark")
         if run_hook(hook, tool_call("read_file", Path="x"), env, guards["session-activity.sh"]) != {"decision": "allow"} or not activity.exists():
             raise ValueError("agy-hook did not run session-activity on the conversation's id")
+        # Subagent payloads (agy 1.5.22: rootConversationId != conversationId) carry agent_id + agent_type so
+        # session-activity.sh marks <root>.workers/<worker8> on PreToolUse and removes it on Stop -> SubagentStop.
+        sub_id = "subagent-0000-4000-8000-00000000cafe"
+        worker_mark = Path(state_dir, f"{SESSION}.workers", sub_id[-8:])
+        if run_hook(hook, tool_call("read_file", root_id=SESSION, conv_id=sub_id, Path="x"),
+                    env, guards["session-activity.sh"]) != {"decision": "allow"} or not worker_mark.exists():
+            raise ValueError("agy-hook did not record worker activity under the root conversation")
+        if run_hook(hook, {"hookEventName": "Stop", "conversationId": SESSION, "rootConversationId": SESSION, "cwd": "/tmp"},
+                    env, guards["session-activity.sh"]) != {} or not worker_mark.exists():
+            raise ValueError("agy-hook Stop on root conversation must not remove worker markers")
+        if run_hook(hook, {"hookEventName": "Stop", "conversationId": sub_id, "rootConversationId": SESSION, "cwd": "/tmp"},
+                    env, guards["session-activity.sh"]) != {} or worker_mark.exists():
+            raise ValueError("agy-hook Stop on subagent did not remove the worker marker")
+        # PreInvocation runs for root conversations (e.g. session alive on resume) and skips subagents.
+        ran_flag = Path(bin_dir, "preinv-ran")
+        mark_ran = ("bash", "-c", f"touch {ran_flag}")
+        if run_hook(hook, {"hookEventName": "PreInvocation", "conversationId": sub_id, "rootConversationId": SESSION, "cwd": "/tmp"}, env, mark_ran) != {} \
+                or ran_flag.exists():
+            raise ValueError("agy-hook PreInvocation must skip subagents")
+        if run_hook(hook, {"hookEventName": "PreInvocation", "conversationId": SESSION, "rootConversationId": SESSION, "cwd": "/tmp"}, env, mark_ran) != {} \
+                or not ran_flag.exists():
+            raise ValueError("agy-hook PreInvocation did not run for the root conversation")
 
         fake = Path(bin_dir, "bd")
         fake.write_text("#!/bin/sh\n[ \"$1\" = prime ] && [ \"$(pwd -P)\" = \"$WANT_PWD\" ] && printf '%s' '{\"hookSpecificOutput\":{\"additionalContext\":\"remembered\"}}'\n", encoding="utf-8")
@@ -2417,6 +2530,10 @@ def test_agy_hook(root: Path) -> None:
         raise ValueError(f"agy hooks.json PreToolUse: {listed.get('PreToolUse')}")
     if listed.get("SessionStart") != [(None, None)] or "bd prime --memories-only --hook-json" not in events["SessionStart"][0]["command"]:
         raise ValueError("agy hooks.json SessionStart must run the beads prime command Claude runs")
+    if listed.get("PreInvocation") != [(None, None)] or '"$HOME/.agents/bin/session" alive' not in events["PreInvocation"][0]["command"]:
+        raise ValueError(f"agy hooks.json PreInvocation must run session alive: {events.get('PreInvocation')}")
+    if listed.get("Stop") != [(None, "session-activity.sh")]:
+        raise ValueError(f"agy hooks.json Stop must run session-activity.sh: {listed.get('Stop')}")
 
 
 @pytest.mark.board
@@ -7352,7 +7469,7 @@ def test_board(root: Path, board_env, part: str) -> None:
                             subprocess.run(["git", "rebase", "-q", "main"], cwd=wt, capture_output=True)
                             Path(wt, f"{name}.txt").write_text(merged_text, encoding="utf-8")
                             git("add", f"{name}.txt", cwd=wt)
-                            subprocess.run(["git", "-c", "core.editor=true", "rebase", "--continue"], cwd=wt, capture_output=True, check=True)
+                            subprocess.run(["git", "rebase", "--continue"], cwd=wt, capture_output=True, check=True, env={**os.environ, "GIT_EDITOR": "true"})
                             issues[0]["metadata"].update(base_sha=at_main(), **({"rebase_onto": at_main(), "rebase_from": tip} if marker else {}))
 
                         words = ["--no-agent-review", "fine as is"]
@@ -12593,7 +12710,7 @@ def test_protocol(root: Path, part: str) -> None:
             answers = {"marker": "round:r1:1", "answers": {"Which cache?": "Keep (recommended, lean)"}}
             for origin in ("composer", "bridge", "press", "plugin", "model"):
                 refused("answer", "--origin", origin, stdin=answers, needle=f"origin '{origin}' is not accepted")
-            refused("answer", "--origin", "model-reported", stdin=answers, needle="Codex path only")
+            refused("answer", "--origin", "model-reported", stdin=answers, needle="without a console")
             refused("decline", "--origin", "chat", stdin={"marker": "round:r1:1"}, needle="not accepted")
             refused("answer", "--origin", "dialog", stdin={**answers, "marker": "round:r1:9"}, needle="not the issued batch")
             refused("answer", "--origin", "dialog", stdin={"marker": "round:r1:1", "answers": {"Other?": "x"}}, needle="not a question")
@@ -15173,7 +15290,7 @@ def test_protocol(root: Path, part: str) -> None:
             # Codex: the model reports the user's quoted /release-round (origin model-reported); without the quote the go refuses,
             # and Claude's console path stays the only other way (model-reported is Codex-only).
             refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "args": ""}, needle="needs `quote`", **codex_repo)
-            refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "quote": "/release-round"}, needle="Codex path only", cwd=repo)
+            refused("pass", "--origin", "model-reported", stdin={"command": "release-round", "quote": "/release-round"}, needle="without a console", cwd=repo)
             if shown(**codex_repo)["step"] != "go":
                 raise ValueError("a go without the user's quote must leave the release at Go")
             # A go quoting another record set (args omitted, or the same other set) leaves this release at Go.
@@ -15211,6 +15328,25 @@ def test_protocol(root: Path, part: str) -> None:
             if result["step"] != "owners":
                 raise ValueError(f"protocol Codex release goes on after the typed go: {result}")
             proto("abandon", **codex_repo)
+            # agy: consoleless path like Codex, but skill prefix is `/` (/release-round, not $release-round), and unregistered works for --no-board.
+            agy_unreg = {"ANTIGRAVITY_CONVERSATION_ID": "0000-agy00001"}
+            proto("start", "round", "--no-board", stdin={"points": ["Agy?"]}, session=None, env=agy_unreg)
+            proto("step", stdin={"classes": {"pt1": "user"}}, session=None, env=agy_unreg)
+            proto("step", stdin={"select": ["pt1"]}, session=None, env=agy_unreg)
+            agy_out = proto("step", stdin={**ROUND_INFO, "questions": [question("Agy?", **{"for": "pt1"})]}, session=None, env=agy_unreg).stdout
+            if "Run the step-back skill now" not in agy_out or "console" in agy_out:
+                raise ValueError(f"protocol agy check output:\n{agy_out}")
+            proto("abandon", session=None, env=agy_unreg)
+            agy_repo = {"session": None, "env": {"ANTIGRAVITY_CONVERSATION_ID": "0000-agy00001"}, "cwd": repo}
+            configure(items={"fx-a1": {"status": "decided", "issue_type": "decision", "title": "A1"}})
+            proto("start", "release", "fx-a1", **agy_repo)
+            proto("step", stdin={"records": {"fx-a1": "unchanged"}}, **agy_repo)
+            proto("step", stdin={"checks": {"fx-a1": nones}}, **agy_repo)
+            agy_go = proto("step", stdin={"rulings": [{"record": "fx-a1", "ruling": "r", "why": "w", "alternative": "a", "fails": "f",
+                                                       "evidence": "e", "sure": True}]}, **agy_repo).stdout
+            if "to type /release-round" not in agy_go or "$release-round" in agy_go:
+                raise ValueError(f"protocol agy release Go must prompt /release-round, not $release-round:\n{agy_go}")
+            proto("abandon", **agy_repo)
             # Pruning at start: other sessions' folders without an open round go after 30 days without changes.
             old = time.time() - 31 * 86400
             for name, step in (("0000-stale001", "closed"), ("0000-stale002", "check")):

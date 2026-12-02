@@ -31,7 +31,9 @@ class BoardRead(NamedTuple):
 class Context:
     def __init__(self, store: Store, state: dict, entry: dict, board: Board | None):
         self.store, self.state, self.entry, self.board = store, state, entry, board
-        self.codex = entry.get('tool') == 'codex'
+        tool = entry.get('tool')
+        self.console = tool in ('claude', None)  # only Claude Code ships the console mod; None is an unregistered --session call
+        self.skill_prefix = '$' if tool == 'codex' else '/'
         self.away = entry.get('role') == 'autopilot'  # the registered role says whether the person can answer (r28-q126)
         self.complete = False  # a read the model asked for (`show`): says everything, records nothing as told
         self.formats: dict[str, str] = {}  # report formats the step text offered, by kind (a refused report reprints them)
@@ -67,11 +69,11 @@ def fail(message: str):
 
 
 def observed_origin(ctx: Context, command: str, pending: dict | None, ran_without: str | None = None) -> str:
-    """The origin of the console's observed run of a pass (`model` in Codex, which has no console to observe its runs). A report
+    """The origin of the console's observed run of a pass (`model` without a console to observe its runs). A report
     with no run since the last one is refused; with `ran_without` (what the pending pass's arguments named), so is a run
     that did not carry the pending pass's id."""
     run = ctx.round['observed'].get(command)
-    if not ctx.codex:
+    if ctx.console:
         if run is None:
             fail(words.no_run(command, pending))
         if ran_without and run.get('pending') != (pending or {}).get('id'):

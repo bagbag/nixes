@@ -62,6 +62,10 @@ GRANT_ROOTS = (
 # raw writes. The export rule matches the actor prefix hooks/bd-guard.sh puts on a subagent's board commands (Claude
 # checks rules part by part). This machine's ../claude/settings.json holds them too; the suite checks it (nixes-2t48b).
 CLAUDE_RULES = ("Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)")
+# agy's command allow rule: lets `agents` (board, session, protocol, scratch) run without prompting inside or outside
+# the sandbox; write_file rules for the model's folders are rendered from GRANT_ROOTS with resolved absolute paths
+# because agy does not expand ~ in permissions.allow (probed on agy 1.5.22).
+AGY_RULES = ("command(agents)",)
 CODEX_MARK = "# claude-codex-setup: agent scratch and records (./install.py --uninstall removes this block)"
 CODEX_BLOCK = re.compile(r"^# claude-codex-setup: [^\r\n]*\r?\n\[sandbox_workspace_write\]\r?\nwritable_roots = (\[[^\r\n]*\])(?:\r?\n|\Z)", re.M)
 # Guarded by membership, not by a once-per-session marker: a process whose environment predates the block still gets
@@ -122,6 +126,28 @@ def sessions_move(home: Path, env: dict, dry: bool) -> bool:
 def edit_rule(root: str) -> str:
     """Claude reads a leading / as project-relative; // is the filesystem root."""
     return "Edit(%s/**)" % ("/" + root if root.startswith("/") else root)
+
+
+def agy_rules(home: str, env: dict) -> list:
+    """agy's permissions.allow rules: absolute paths for the model's write roots (nixes-9o9uu; agy does not expand ~
+    and write_file is recursive + mounts RW in the terminal sandbox) plus AGY_RULES."""
+    _, edits = grant_roots(home, env)
+    abs_edits = [home + r[1:] if r.startswith("~/") else r for r in edits]
+    return ["write_file(%s)" % r for r in abs_edits] + list(AGY_RULES)
+
+
+def ensure_agy_grants(home: Path, env: dict) -> bool:
+    """Merges the setup's agy permissions.allow rules into ~/.gemini/antigravity-cli/settings.json without touching
+    symlinks or other keys. Returns True when the file was updated; raises Fail on unreadable/unmergeable JSON."""
+    path = home / ".gemini" / "antigravity-cli" / "settings.json"
+    if path.is_symlink():
+        return False
+    rules = agy_rules(str(home), env)
+    text = plan_settings(path, ".gemini/antigravity-cli/settings.json", None, [], lambda s: merge_grants(s, rules, []))
+    if text is None:
+        return False
+    replace_file(path, text.encode("utf-8"))
+    return True
 
 
 def group_hooks(group: dict) -> list:
@@ -196,12 +222,13 @@ def merge_grants(settings: dict, rules: list, earlier: list) -> list:
     return [r for r in rules if r in earlier or r not in allow]
 
 
-def plan_settings(path: Path, rel: str, template: dict, earlier: list, tweak=None, key: str = "hooks"):
-    """The new settings text, or None when the file stays as it is."""
+def plan_settings(path: Path, rel: str, template: dict | None, earlier: list, tweak=None, key: str = "hooks"):
+    """The new settings text, or None when the file stays as it is. template=None merges grants/tweaks without touching hooks."""
     settings = load_object(path, rel)
     before = json.loads(json.dumps(settings))
     try:
-        merge_hooks(settings, template, earlier, key)
+        if template is not None:
+            merge_hooks(settings, template, earlier, key)
         if tweak:
             tweak(settings)
     except ValueError as problem:
@@ -426,9 +453,11 @@ def list_shipped(files: Path, no_mod: bool) -> list:
 def read_state(path: Path, rel: str) -> dict:
     state = load_object(path, rel)
     files, hooks, grants = state.get("files", []), state.get("hooks", {}), state.get("grants", [])
+    agy_grants = state.get("agy_grants", [])
     path_created = state.get("path_created", [])
     ok = (isinstance(files, list) and all(isinstance(f, str) for f in files) and isinstance(hooks, dict)
           and all(isinstance(v, list) for v in hooks.values()) and isinstance(grants, list)
+          and isinstance(agy_grants, list) and all(isinstance(g, str) for g in agy_grants)
           and isinstance(path_created, list) and all(f in STARTUP_FILES for f in path_created))
     if not ok:
         raise Fail("%s is damaged; fix or delete it first" % rel)
@@ -487,11 +516,12 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
         roots, edit_roots = grant_roots(str(home), os.environ)
 
     settings_path, hooks_path, config_path = home / ".claude" / "settings.json", home / ".codex" / "hooks.json", home / ".codex" / "config.toml"
-    agy_path = home / ".gemini" / "config" / "hooks.json"
+    agy_path, agy_settings_path = home / ".gemini" / "config" / "hooks.json", home / ".gemini" / "antigravity-cli" / "settings.json"
     state = read_state(state_path, state_rel)
     shipped = [] if uninstall else list_shipped(here / "files", no_mod)
     old = sorted(state.get("files", []))
-    refuse_symlinks(home, [".claude/settings.json", ".codex/hooks.json", ".gemini/config/hooks.json", state_rel] + shipped + old)
+    refuse_symlinks(home, [".claude/settings.json", ".codex/hooks.json", ".gemini/config/hooks.json",
+                           ".gemini/antigravity-cli/settings.json", state_rel] + shipped + old)
     for rel in shipped + old:
         if (home / rel).exists() and not (home / rel).is_file():
             raise Fail("~/%s is not a regular file; move it away first" % rel)
@@ -503,10 +533,16 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
     rules = [edit_rule(r) for r in edit_roots] + ([] if uninstall else list(CLAUDE_RULES))
     earlier_rules = state.get("grants", [])
     owned = []
+    agy_grant_rules = [] if uninstall else agy_rules(str(home), os.environ)
+    earlier_agy_rules = state.get("agy_grants", [])
+    owned_agy = []
 
     def claude_tweaks(settings: dict) -> None:
         merge_mod(settings, any(r.startswith(".claude/mods/") for r in shipped))
         owned.extend(merge_grants(settings, rules, earlier_rules))
+
+    def agy_tweaks(settings: dict) -> None:
+        owned_agy.extend(merge_grants(settings, agy_grant_rules, earlier_agy_rules))
 
     planned = []  # (target, text)
     for path, rel, tool, tweak, key in ((settings_path, ".claude/settings.json", "claude", claude_tweaks, "hooks"),
@@ -515,6 +551,10 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
         text = None if uninstall and not path.exists() else plan_settings(path, rel, templates[tool], state.get("hooks", {}).get(tool, []), tweak, key)
         if text is not None:
             planned.append((path, text))
+    agy_settings_text = (None if uninstall and not agy_settings_path.exists()
+                         else plan_settings(agy_settings_path, ".gemini/antigravity-cli/settings.json", None, [], agy_tweaks))
+    if agy_settings_text is not None:
+        planned.append((agy_settings_path, agy_settings_text))
     config = plan_codex_config(config_path, roots, str(home))
     created = state.get("config_created") is True or (config is not None and not config_path.exists())
     if config is not None:
@@ -548,7 +588,7 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
     path_created = sorted(set(state.get("path_created", [])) | {rel for rel, _, made in path_plan if made})
 
     new_state = {"version": version, "files": shipped, "hooks": {tool: hook_commands(t) for tool, t in templates.items()}, "grants": owned,
-                 "config_created": created, "path_created": path_created}
+                 "agy_grants": owned_agy, "config_created": created, "path_created": path_created}
 
     def content(rel: str) -> bytes:
         data = (here / "files" / rel).read_bytes()

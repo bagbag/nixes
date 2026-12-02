@@ -42,38 +42,42 @@ folder, `~/.gemini/config/agents/` (the workspace form `.agents/agents/` takes t
   (docs: rules); a test holds `AGENTS.md` under it (19,088 bytes when written).
 - **Skills.** agy reads `~/.agents/skills`, which the setup already installs (probed: its model-invocable skills list
   matches).
-- **Install.** `agents.nix` links `~/.gemini/AGENTS.md`, `~/.gemini/config/agents` and, whole like Codex's, `~/.gemini/config/hooks.json`; `agents-package.nix` builds
-  `agy/` beside `claude/` and `codex/` and ships both in the setup bundle under `.gemini/`. Not the folders above them:
-  `~/.gemini/config` holds agy's own files. `setup/install.py` merges the hooks file's `agents` key for bundle users and records and removes `.gemini` paths as it does the others;
-  `read_state` accepts them.
+- **Install.** `agents.nix` links `~/.gemini/AGENTS.md`, `~/.gemini/config/agents` and, whole like Codex's, `~/.gemini/config/hooks.json`, and merges the setup's `agy` `permissions.allow` rules into `~/.gemini/antigravity-cli/settings.json` at activation via `setup/install.py` (using `config.home.homeDirectory`, never hardcoded paths, preserving `agy`'s own settings). `agents-package.nix` builds `agy/` beside `claude/` and `codex/` and ships both in the setup bundle under `.gemini/`. Not the folders above them: `~/.gemini/config` holds agy's own files. `setup/install.py` merges the hooks file's `agents` key and the `agy` `permissions.allow` grants (`write_file(<abs>/agents/scratch)`, `write_file(<abs>/agents/decisions)`, `command(agents)`, resolved from `GRANT_ROOTS` because `agy` does not expand `~` — probed on agy 1.5.22) for bundle users and tracks them in `~/.agents/setup-state.json`; `read_state` accepts `.gemini` paths and `agy_grants`.
 - **Headless permissions.** `agy -p` soft-denies every action that would ask: the run continues, exits 0, and names the
-  tool on stderr. What a peer needs allowed ahead of time goes under `permissions.allow` in
-  `~/.gemini/antigravity-cli/settings.json` (documented in `setup/README.md`, with the `command(agents)` and
-  `write_file(<agents state folder>)` grants; the installer leaves that file alone). The rule set a peer needs belongs to
-  the peers CR.
+  tool on stderr. The setup's baseline rules (`write_file` on `agents/scratch` and `agents/decisions` per `nixes-9o9uu`, plus `command(agents)`) are merged into `~/.gemini/antigravity-cli/settings.json` by `install.py` and `agents.nix`; any extra peer-specific rules belong to the peers CR.
 - **Sessions.** `session_registry.py` registers `ANTIGRAVITY_CONVERSATION_ID` as tool `agy`, after Codex's and Claude
-  Code's variables (an agy started from either inherits theirs, as a Claude started from Codex does). `agents scratch dir`
+  Code's variables (an agy started from either inherits theirs, as a Claude started from Codex does). For subagents, it reads
+  `ANTIGRAVITY_SOURCE_METADATA.rootConversationId` (probed on agy 1.5.22) so `actor` is `<root8>/<worker8>`. `_process_identity`
+  matches `('claude', 'agy', 'antigravity')` (Homebrew's `/opt/homebrew/bin/agy` execs `.../antigravity`), so `agy` records PID
+  liveness like Claude Code; `agents session find` also searches `${ANTIGRAVITY_APP_DATA_DIR:-~/.gemini/antigravity-cli}/brain/*<id>*/.system_generated/logs/transcript.jsonl`. `agents scratch dir`
   inside agy names its folder after the conversation id's last 8 characters.
+- **Protocol engine.** `protocol_engine` models host capabilities via `ctx.console` (`tool in ('claude', None)`) and
+  `ctx.skill_prefix` (`'$'` for `codex`, `'/'` otherwise), so `agy` runs the consoleless model-driven protocol path with
+  `/release-round` prompts and resolves unregistered sessions via `session_registry.environment_session` for `--no-board` rounds.
 - **Hooks adapter.** `agy/hooks.json` lists the hooks Claude and Codex run, each through the translator
   `hooks/agy-hook.sh <command...>` (the scripts sit beside it in `~/.gemini/hooks/`). The translator turns agy's camelCase
   payload into Claude's, runs the command in the payload's folder (agy does not run hooks there), and turns the
   answer into agy's: `PreToolUse` `permissionDecision` deny/ask into `decision` deny/`force_ask` with the reason, no answer
-  into `allow` (agy requires a decision); `SessionStart` `additionalContext` into `injectSteps`. Listed: `session-activity.sh`
-  on every tool, `git-stash-guard.sh` and `bd-guard.sh` on `run_command` (matcher `run_command`; rules added to the guards
-  reach agy), and `SessionStart` runs Claude's beads-prime command. The translator holds no guard list and no combiner: agy
-  merges several hooks' decisions itself (a deny wins, in either order; probed on agy 1.5.21, nixes-fh2vf). `SessionStart`
-  entries are flat handlers, not groups (a group there never fires). The installer merges the file's `agents` key into
-  `~/.gemini/config/hooks.json` as it does Codex's hooks, keeping the user's own entries. No counterpart:
-  `compact-reorient.sh` (agy has no compaction event, `SessionStart` does not fire on resume, and `PreInvocation`
-  invocation 0 repeats every turn), `session-register.sh` (agy payloads carry no worker id) and `session alive` (the
-  registry records a process only for Claude Code). A guard's ask goes to agy as `force_ask`, which always prompts, whatever
-  `permissions.allow` covers (headless runs refuse it; the interactive prompt itself is not verified). agy's plain `ask`
-  defers to its permission rules, so it would run a covered command unprompted. `deny` is honored whatever the rules.
-- **Subagent payloads.** Probe nixes-2grvx found that agy 1.5.21 `PreToolUse` payloads carry no `parentConversationId`,
-  `rootConversationId` or `agentName`, for subagents or at top level. The keys present are `artifactDirectoryPath`,
-  `conversationId`, `cwd`, `hookEventName`, `lastUserInput`, `modelName`, `stepIdx`, `toolCall`, `transcriptPath` and
-  `workspacePaths`. Subagent worker ids stay unsupported until agy fills them in. Evidence: the probe comment on nixes-2grvx.
-- **Board tests inside agy.** agy sets `GIT_EDITOR=false`, which overrides `core.editor`; the two tests that continue a rebase
+  into `allow` (agy requires a decision); `SessionStart` `additionalContext` into `injectSteps`; `PreInvocation` runs for root
+  conversations only (skipping subagents) and returns `{}`; `Stop` runs for subagents only (translated to `SubagentStop`) and
+  returns `{}`. Listed: `session-activity.sh` on `PreToolUse` (every tool) and `Stop` (worker marker cleanup), `git-stash-guard.sh`
+  and `bd-guard.sh` on `run_command` (matcher `run_command`; rules added to the guards reach agy), `SessionStart` runs Claude's
+  beads-prime command, and `PreInvocation` runs `session alive` so resuming an `agy` conversation in a new process refreshes its
+  PID (with a lock-free fast path in `alive()` when PID matches; probed on agy 1.5.22). `session-register.sh` is not needed for
+  agy (or Codex): `session_registry.activate()` refuses directly when `worker_id != session`. The translator holds no guard list
+  and no combiner: agy merges several hooks' decisions itself (a deny wins, in either order; probed on agy 1.5.21, nixes-fh2vf).
+  `SessionStart`, `PreInvocation` and `Stop` entries are flat handlers, not groups. The installer merges the file's `agents` key
+  into `~/.gemini/config/hooks.json` as it does Codex's hooks, keeping the user's own entries. No counterpart:
+  `compact-reorient.sh` (agy has no compaction event). A guard's ask goes to agy as `force_ask`, which always prompts, whatever
+  `permissions.allow` covers (headless runs refuse it; the interactive prompt itself is not verified). agy's plain `ask` defers
+  to its permission rules, so it would run a covered command unprompted. `deny` is honored whatever the rules.
+- **Subagent payloads.** Probed on agy 1.5.22 (live `scout` subagent via `invoke_subagent`): `SessionStart`, `PreInvocation`,
+  `PreToolUse` and `Stop` hook payloads now carry `rootConversationId` (equal to `conversationId` at top level, parent's id in a
+  subagent), and subagent `run_command` env carries `ANTIGRAVITY_SOURCE_METADATA.rootConversationId`. When `rootConversationId`
+  differs from `conversationId`, `agy-hook.sh` sets `session_id` to `rootConversationId` and passes `agent_id: conversationId`,
+  `agent_type: "subagent"` (and translates `Stop` to `SubagentStop`), enabling `session-activity.sh` worker marks and cleanup
+  without agy-specific code (earlier agy 1.5.21 lacked `rootConversationId` in hook payloads, nixes-2grvx).
+- **Board tests inside agy.** agy sets `GIT_EDITOR=false`, which overrides `core.editor`; the tests that continue a rebase
   set `GIT_EDITOR=true` in the command's environment.
 
 ## Validation

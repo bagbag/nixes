@@ -174,15 +174,15 @@ def ask_text(ctx: Context) -> str:
     tool_input = {'questions': batch['questions'], 'metadata': {'source': batch['marker']}}
     notice = batch.get('notice') or ''
     numbered = len(batch['questions']) > 1
-    lead = words.ask_lead(ctx.round['id'], batch['marker'], batch['cap'], ctx.codex, numbered)
+    lead = words.ask_lead(ctx.round['id'], batch['marker'], batch['cap'], ctx.console, numbered)
     once = first_time(ctx, 'ask')  # the dialog itself always prints; the instructions around it once
-    if ctx.codex:
+    if not ctx.console:
         return lines(lead, *([words.text_to_show(notice)] if notice else []),
                      words.ask_exactly(batch['questions']),
-                     words.codex_answer_how(batch['marker'], batch['questions'][0]['question']) if once
-                     else words.codex_answer_again(batch['marker']))
+                     words.model_answer_how(batch['marker'], batch['questions'][0]['question']) if once
+                     else words.model_answer_again(batch['marker']))
     return lines(lead, words.dialog_input(words.ask_order(numbered), tool_input) if ctx.complete else '',
-                 words.claude_answer_how(batch['ids'][0] if batch['ids'] else None) if once else '')
+                 words.console_answer_how(batch['ids'][0] if batch['ids'] else None) if once else '')
 
 
 def ask_accept(ctx: Context, report: dict) -> str:

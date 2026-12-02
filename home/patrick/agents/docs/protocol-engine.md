@@ -301,10 +301,10 @@ A round:
   Claude ask text tells the lead to write one short line that questions are coming and end its turn while the
   console prints them and sends the message that opens the dialog (the headline says
   `next: the console to print, then your answers`, or `the console to open the dialog` for an empty
-  notice), the Codex ask text carries the text ("Text to show first") for the model to show, then asks. Answers
+  notice), the consoleless (Codex, agy) ask text carries the text ("Text to show first") for the model to show, then asks. Answers
   count only from the person: `dialog` (relayed by the console), `chat` (the
   model's mapping, accepted when its quote appears in a message the console
-  relayed with `say`) and, in Codex sessions only, `model-reported`. A
+  relayed with `say`) and, in sessions without a console (`ctx.console` false: Codex, agy), `model-reported`. A
   dialog answer counts only as an option pick: typed text returns its
   question to the model with the words stored for the quote check (an
   option, a criterion or a request such as explain, which it runs before
@@ -316,8 +316,8 @@ A round:
   `plugin`; stdin what it did: `{"pass": <id>}`, `{"batch": <marker>}`, both, `{"step": <step>}`, or `{}`
   when it queued, reopened and woke none of these), with no change to the round.
 - Away rounds: the registered role says whether the person can
-  answer, in Claude and Codex alike (the engine reads it from the registry entry as
-  it reads the tool): `autopilot` means away, `solo` means back. At Ask while away
+  answer, in Claude, Codex and agy alike (the engine reads it from the registry entry as
+  it reads the tool, deriving `ctx.console` and `ctx.skill_prefix` from the tool): `autopilot` means away, `solo` means back. At Ask while away
   there is no batch, dialog or print; the text asks for `settle` (stdin
   `{"settle": {"q1": "act", "q2": "park"}}`, an entry for every question waiting to be
   settled) by the classes of unattended.md, and names `agents session activate
