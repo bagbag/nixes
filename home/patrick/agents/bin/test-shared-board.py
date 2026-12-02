@@ -274,6 +274,7 @@ def mark(side: str) -> dict:
 
 CLOSED: list[str] = []  # the closed top-level records on clone a before it is shared (unshared's, and cr's landed change request when cr ran first)
 CHOICES: list[str] = []  # the choice records cr leaves in force on clone a: top-level too, so the share labels them (cr ran first)
+ASKED: list[str] = []  # the questions cr's ratify no opens on clone a: parentless, so top-level too (cr ran first)
 
 
 def t_unshared() -> None:
@@ -321,11 +322,11 @@ def t_share_join() -> None:
     held = next(i for i, issue in items('a').items() if issue.get('title') == 'unshared parent')
     run('a', 'claim', held, role='solo')
     rc, out, err, _ = run('a', 'share', '--yes', role='lead')  # another live session holds a top-level record: share's first label passes the hold rule (nixes-3se1p)
-    check(rc == 0 and 'queue:anna' in items('a')[held].get('labels', []) and f'{2 + len(CLOSED) + len(CHOICES)} top-level' in out, "share: another session's held top-level record is labelled", err + out)
+    check(rc == 0 and 'queue:anna' in items('a')[held].get('labels', []) and f'{2 + len(CLOSED) + len(CHOICES) + len(ASKED)} top-level' in out, "share: another session's held top-level record is labelled", err + out)
     run('a', 'unclaim', held, '--resume', 'held across the share', role='solo')
     rc, out, err, _ = run('a', 'share', '--yes', role=None)
     check(rc == 0 and mark('a').get('remote') == 'origin', 'share --yes: default remote is the project repository, marked shared after the push', err + out)
-    check('queue:anna' in items('a')[held].get('labels', []) and '0 top-level' in out, 'share: existing top-level unlabelled items go to the sharer (the parent, the closed item and the decision record, which has no parent: 3, and, when cr ran first, its change request and its choice record, in the lead\'s share above)', out)
+    check('queue:anna' in items('a')[held].get('labels', []) and '0 top-level' in out, 'share: existing top-level unlabelled items go to the sharer (the parent, the closed item and the decision record, which has no parent: 3, and, when cr ran first, its change request, its choice record and the question its ratify no opened, in the lead\'s share above)', out)
     check(all('queue:anna' in items('a')[closed].get('labels', []) for closed in CLOSED), 'share: closed top-level items are labelled too')
     rc, out, err, _ = run('a', 'share', role=None)
     check(rc == 0 and '0 top-level' in out and 'git emails' not in out, 'share again: quiet, nothing relabelled', err + out)
@@ -1291,6 +1292,7 @@ def t_cr() -> None:
           'cr: land on a look-before change request refuses while a choice has no verdict, naming ratify', err + out)
     rc, out, err, _ = run('a', 'ratify', chosen, 'no', role='solo')
     asked = [i for i in items('a').values() if i.get('external_ref') == f'rejects:{chosen}']
+    ASKED.extend(i['id'] for i in asked)
     check(rc == 0 and items('a')[chosen]['status'] == 'closed' and (items('a')[chosen].get('metadata') or {}).get('outcome') == 'rejected'
           and len(asked) == 1 and asked[0]['status'] == 'open' and asked[0]['issue_type'] == 'decision'
           and all(text in asked[0]['description'] for text in ('- Reverse it: undo it', '- b', '- Something else'))

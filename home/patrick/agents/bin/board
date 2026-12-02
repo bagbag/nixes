@@ -8690,7 +8690,7 @@ def rejected_tag(choice: str) -> str:
     return f'rejects:{choice}'
 
 
-def options_of(text: str) -> list[str]:
+def record_options(text: str) -> list[str]:
     """The options a record's text lists: its bullet lines, or the whole text as one."""
     bullets = [line.strip()[2:].strip() for line in text.splitlines() if line.strip().startswith('- ')]
     return bullets or ([text] if text else [])
@@ -8703,7 +8703,7 @@ def rejection_question(board: Board, choice: dict) -> str:
     if found := tagged(tag):
         return found
     labels = [label for label in choice.get('labels') or [] if label.startswith('topic:')]
-    options = [f'Reverse it: {reversal_body(choice)}', *options_of(record_section(choice, 'Alternatives Considered')), 'Something else: you say what replaces it']
+    options = [f'Reverse it: {reversal_body(choice)}', *record_options(record_section(choice, 'Alternatives Considered')), 'Something else: you say what replaces it']
     text = '\n'.join(('## Question', f"The user rejected the choice {choice['id']} ({choice.get('title', '')}): what replaces it?", '', '## Alternatives Considered',
                       *(f'- {option}' for option in options), ''))
     return create_item(board, f"What replaces the rejected choice: {choice.get('title', '')}", 'decision', labels=labels, verb='ratify', external_ref=tag,

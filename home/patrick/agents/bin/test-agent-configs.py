@@ -18086,6 +18086,15 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         if code or not noted or "rejected already; its replacement is asked in r-rev" not in out or "r-choice: rejected" not in out or len(fake.graphs) != 1:
             raise ValueError(f"a ratify no list stopped midway must be finished by the same call (a missing reason recorded, the rest filed): {code} {out} {err} {fake.calls}")
 
+    def ratify_no_options_in_order():
+        """The question's options are the Reversal, each bullet of the alternatives whole (one holding `--`), then Something else."""
+        multi = choice_text.replace("## Alternatives Considered\na\n", "## Alternatives Considered\n- keep the old path\n- use a flag -- with a dash\n")
+        code, out, err, fake = run(["ratify", "r-multi", "no"], [*world(), record("r-multi", "decision", status="in_force", metadata={"choice": "unratified"}, description=multi)], actor=solo)
+        node = next(iter(fake.graphs.values()))["nodes"][0] if fake.graphs else {}
+        listed = [line for line in node.get("description", "").split("## Alternatives Considered\n")[-1].splitlines() if line]
+        if code or listed != ["- Reverse it: undo it", "- keep the old path", "- use a flag -- with a dash", "- Something else: you say what replaces it"]:
+            raise ValueError(f"ratify no must list the Reversal, each alternative whole, then Something else: {code} {err} {listed}")
+
     def ratify_no_list():
         code, out, err, fake = run(["ratify", "r-choice", "r-choice2", "no"], actor=solo)
         plans = [node for plan in fake.graphs.values() for node in plan["nodes"]]
@@ -19106,6 +19115,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                     "r-rej", "decision", status="closed", metadata={"choice": "unratified", "outcome": "rejected"}, description=choice_text)]),
                 "a bare Reversal is refused at record time": refused(["ruling", "record", "r-dec", "--body-file", str(bare_body), "--unratified"], "Reversal has no steps", cell=None, actor=lead),
                 "ratify yes writes every choice of the list": wrote(["ratify", "r-choice", "r-choice2", "yes"], lambda w, f: all(update_has(one, "choice=ratified")(w, f) for one in ("r-choice", "r-choice2")), actor=solo),
+                "ratify no lists multi-character alternatives whole, between the Reversal and Something else": lambda case_cell=None: ratify_no_options_in_order(),
                 "ratify no opens one question per choice of the list and closes each rejected": lambda case_cell=None: ratify_no_list(),
                 "ratify no on a closed planned choice sets outcome rejected and opens its question; a rerun changes nothing": lambda case_cell=None: ratify_no_planned(),
                 "ratify no rejects a choice waiting on an in-force premise (its inputs hold no rejection)": wrote(
