@@ -199,7 +199,7 @@ Read `$HOME/.agents/skills/role/protocols/accept.md` at entry and follow it.
 
 **Entry:** `ratify` rows in `agents board next`, or the user asks to look at what landed.
 
-Read `$HOME/.agents/skills/role/protocols/accept.md` After the fact and follow it; a no's
-CR is planned like any other.
+Read `$HOME/.agents/skills/role/protocols/accept.md` After the fact and follow it; a no opens
+one question for its choice, which the user answers like any other.
 
-**Exit:** every listed choice has a verdict, and each no has its CR.
+**Exit:** every listed choice has a verdict, and each no has its question.

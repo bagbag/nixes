@@ -2976,6 +2976,8 @@ def loaded_board(root: Path, tmp_path: Path):
             expected = fake.reads()  # reads only what it needs (none, the items it closes, a parent)
         elif argv[0] == "health":
             expected = fake.reads() if "export" in fake.reads() else ["list", "show"] if held_elsewhere else ["list"]
+        elif argv[:2] == ["cr", "land"] and fake.reads()[:1] == ["list"] and set(fake.reads()[1:]) == {"show"}:
+            expected = fake.reads()  # a look-before land reads its change request's links, then the linked choices (nixes-ir6as): closed planned ones are in no snapshot
         elif argv[:2] == ["cr", "diff"] or argv[:2] in (["review", "open"], ["cr", "edits"]) and any(i["id"] == argv[2] and i["status"] == "closed" for i in fake.issues):
             expected = fake.reads()  # a landed change request is no snapshot record: the status list, then its one show
         elif argv[0] in ("related", "check", "wait", "update", "link", "unlink", "reopen", "move", "ratify", "landed") or argv[:2] in (["cr", "prune"], ["ruling", "check-replaces"], ["ruling", "revise"]):
@@ -18090,7 +18092,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         closed = [w[1] for w in fake.writes() if w[0] == "close" and any(x[:2] == ["update", w[1]] and "outcome=rejected" in x for x in fake.writes())]
         if code or sorted(n.get("external_ref") for n in plans) != ["rejects:r-choice", "rejects:r-choice2"] or sorted(closed) != ["r-choice", "r-choice2"] \
                 or "undo the second" not in next(n for n in plans if n["external_ref"].endswith("2"))["description"]:
-            raise ValueError(f"ratify no on a list must file each recorded reversal as its own change request and close every choice rejected: {code} {out} {err} {fake.writes()}")
+            raise ValueError(f"ratify no on a list must open one question per choice and close every choice rejected: {code} {out} {err} {fake.writes()}")
 
     def ratify_no_files_once():
         code, out, err, fake = run(["ratify", "r-choice", "no"], actor=solo)
@@ -18102,17 +18104,17 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         made = record("r-rev", "decision", external_ref="rejects:r-choice")
         code, out, err, fake = run(["ratify", "r-choice", "no"], [*world(), made], actor=solo)
         if code or fake.graphs or "asked in r-rev" not in out:
-            raise ValueError(f"a rerun of ratify no must find the change request by its tag, not file a second: {code} {out} {err} {fake.graphs}")
+            raise ValueError(f"a rerun of ratify no must find the question by its tag, not open a second: {code} {out} {err} {fake.graphs}")
 
     def ratify_no_planned():
-        """nixes-u9hem: a no on a choice closed planned files its reversal and writes outcome rejected in place of planned, keeping the close; the reason is a comment."""
+        """nixes-u9hem: a no on a choice closed planned opens its question and writes outcome rejected in place of planned, keeping the close; the reason is a comment."""
         planned = record("r-chp", "decision", status="closed", metadata={"choice": "unratified", "outcome": "planned"}, description=choice_text, close_reason="Planned in r-cr")
         code, out, err, fake = run(["ratify", "r-chp", "no"], [*world(), planned], actor=solo)
         node = next(iter(fake.graphs.values()))["nodes"][0] if fake.graphs else None
         written = [w for w in fake.writes() if w[:2] == ["update", "r-chp"]]
         if code or not node or node.get("external_ref") != "rejects:r-chp" or len(written) != 1 or "outcome=rejected" not in written[0] or "--status" in written[0] \
                 or any(w[:2] == ["close", "r-chp"] for w in fake.writes()) or not with_comment(None, "r-chp")(fake.writes(), fake):
-            raise ValueError(f"ratify no on a closed planned choice must file its reversal, set outcome rejected without closing again, and comment the reason: {code} {out} {err} {fake.writes()}")
+            raise ValueError(f"ratify no on a closed planned choice must open its question, set outcome rejected without closing again, and comment the reason: {code} {out} {err} {fake.writes()}")
         made = record("r-rev", "decision", external_ref="rejects:r-chp")
         noted = [{"text": "rejected by the user; its replacement is asked in r-rev"}]
         code, out, err, fake = run(["ratify", "r-chp", "no"], [*world(), {**planned, "metadata": {"choice": "unratified", "outcome": "rejected"}, "comments": noted}, made], actor=solo,
@@ -18131,7 +18133,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
             raise ValueError(f"next must offer ratify for a choice in force or closed planned, and none judged: {code} {shown} {err}")
 
     def no_begun():
-        """A `no` files the reversal before its outcome write: a stop there (in force or closed planned) or the outcome put back leaves the filed CR
+        """A `no` opens the question before its outcome write: a stop there (in force or closed planned) or the outcome put back leaves the opened question
         as the only trace, so `ratify yes` refuses while it exists, and `ratify no` finishes from it."""
         made = record("r-rev", "decision", external_ref="rejects:r-pend")
         for status, outcome in (("in_force", None), ("closed", "planned"), ("in_force", "rejected")):
@@ -18140,7 +18142,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
         pending = record("r-pend", "decision", status="in_force", metadata={"choice": "unratified"}, description=choice_text)
         code, out, err, fake = run(["ratify", "r-pend", "no"], [*world(), pending, made], actor=solo)
         if code or fake.graphs or not any(w[:2] == ["close", "r-pend"] and "--force" in w for w in fake.writes()) or "asked in r-rev" not in out:
-            raise ValueError(f"ratify no must finish a begun no with the filed reversal, closing it forced and filing no second CR: {code} {out} {err} {fake.writes()}")
+            raise ValueError(f"ratify no must finish a begun no with its opened question, closing it forced and opening no second question: {code} {out} {err} {fake.writes()}")
 
     def plain_record_clears_choice(case_cell=None):
         """nixes-rafx7: a ratified choice reopened and claimed, then recorded plainly, is an ordinary decided ruling: its choice key goes in the same write."""
@@ -18791,9 +18793,21 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                                                   # nixes-pbqtt: a look-before CR lands only once each choice it shaped has a verdict; the refusal lists it and names ratify
                                                   refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "agents board ratify r-choice yes|no", writes=seen_only, patches=land_git, actor=lead,
                                                           issues=W(("r-choice", "r-cr", "relates-to"), r_cr={"status": "passed", "metadata": {"look": "before"}}, r_cr_item=passed["r_cr_item"])),
+                                                  # nixes-ir6as: a choice closed planned before the Accept is in no status snapshot, yet still needs its verdict
+                                                  refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "agents board ratify r-choice yes|no", writes=seen_only, patches=land_git, actor=lead,
+                                                          issues=W(("r-choice", "r-cr", "relates-to"), r_choice={"status": "closed", "metadata": {"choice": "unratified", "outcome": "planned"}},
+                                                                   r_cr={"status": "passed", "metadata": {"look": "before"}}, r_cr_item=passed["r_cr_item"])),
+                                                  # nixes-xcm9j: a heading validation accepts (`## Alternatives considered`) reads the same in the refusal
+                                                  refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "alternative not taken: zz-alt", writes=seen_only, patches=land_git, actor=lead,
+                                                          issues=W(("r-choice", "r-cr", "relates-to"), r_choice={"description": choice_text.replace("## Alternatives Considered\na", "## Alternatives considered\nzz-alt")},
+                                                                   r_cr={"status": "passed", "metadata": {"look": "before"}}, r_cr_item=passed["r_cr_item"])),
                                                   refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "decision: d", patches=land_git, actor=lead,
                                                           issues=W(("r-choice", "r-cr", "relates-to"), r_cr={"status": "passed", "metadata": {"look": "before"}}, r_cr_item=passed["r_cr_item"])))})
-    add("status.landing", {("cr land", "any"): refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "its check is", writes=seen_only, patches=land_git, issues=land_world, actor=lead)})
+    add("status.landing", {("cr land", "any"): every(refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "its check is", writes=seen_only, patches=land_git, issues=land_world, actor=lead),
+                                                    # a look-after CR lands first and is judged after: its unjudged choice, closed planned or not, stops nothing (the next refusal is its check)
+                                                    refused(["cr", "land", "r-cr", "--tip", "t1", "--base", "b1"], "its check is", writes=seen_only, patches=land_git, actor=lead,
+                                                          issues=W(("r-choice", "r-cr", "relates-to"), r_choice={"status": "closed", "metadata": {"choice": "unratified", "outcome": "planned"}},
+                                                                   r_cr={"status": "passed", "metadata": {"look": "after"}}, r_cr_item=passed["r_cr_item"])))})
     add("status.prune", {("cr prune", "any"): refused(["cr", "prune", "r-cr"], "lead or solo", actor=agent)})
     add("status.refresh", {("cr refresh", "any"): refused(["cr", "refresh", "r-cr"], "no worktree in use", actor=solo)})
     add("meta.review-unrecorded", {("return", "any"): refused(["return", "r-cr", "a finding"], "holds edits", issues=land_world, patches=with_edits, actor=lead),
@@ -19080,7 +19094,7 @@ def test_board_rules(root: Path, phase: str, tmp_path: Path) -> None:
                     RELEASE, lambda w, f: [x for x in w if x[0] == "close" and x[1] == "r-q2"] and "--force" in [x for x in w if x[0] == "close" and x[1] == "r-q2"][0],
                     issues=[*answering(("r-dec", "r-q"), ("r-dec", "r-q2")), record("r-q2", "decision", waits=["r-q"])], actor=lead),
                 "N2 a stopped record reruns to the end": lambda case_cell=None: record_rerun_after_stop(),
-                # nixes-cop95: a verdict on a list is checked whole before the first write, and a no files its reversal once
+                # nixes-cop95: a verdict on a list is checked whole before the first write, and a no opens its question once
                 "ratify checks every choice before the first write": refused(["ratify", "r-choice", "r-rule", "yes"], "not a choice record", cell="status.row", actor=solo),
                 "ratify no opens a question for the choice, and a rerun finds it by its tag": lambda case_cell=None: ratify_no_files_once(),
                 "ratify resumes a list: a choice already at the verdict is left, the rest are written": wrote(

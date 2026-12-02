@@ -6792,11 +6792,9 @@ def unjudged_choices(board: Board, cr: dict) -> list[dict]:
     lands first and is judged after (accept.md After the fact)."""
     if cr_look(board, cr) != 'before':
         return []
-    linked = board.related.get(cr['id'], set())
-    found = [board.by_id[one] for one in sorted(linked) if one in board.by_id and choice_awaiting(board.by_id[one])]
-    if linked <= set(board.by_id):  # a closed (planned) choice is no status-snapshot record: one read of them only when the request links one outside it
-        return found
-    return found + [issue for issue in closed_choices(board, None) if issue['id'] in linked]
+    record = (bd_show([cr['id']], '--include-dependents', comments=False) or [{}])[0]  # the CR's own edges: a choice closed planned is in no status snapshot, and `choose` stores the edge on the choice
+    linked = sorted({stub['id'] for stub in [*(record.get('dependents') or []), *(record.get('dependencies') or [])] if stub.get('dependency_type') == 'relates-to'} - {cr['id']})
+    return [issue for issue in bd_show(linked, comments=False) if choice_awaiting(issue)] if linked else []
 
 
 def prepare_land(board: Board, cr: dict, main: Path, tip: str, base: str) -> tuple[str, str]:
@@ -8552,9 +8550,14 @@ def create_item(board: Board, title: str, kind: str, parent: str | None = None, 
     return made.get('item', '')  # dry_run: the checks, no write
 
 
+def record_heading(text: str, name: str) -> str | None:
+    """The record's `## ` heading that is section `name`: the first whose normalized text starts with the name's (the one matcher of missing_sections and record_section)."""
+    return next((heading for heading in (match.group(1) for match in re.finditer(r'^##\s+(.+?)\s*$', text, re.MULTILINE))
+                 if normalized(heading).startswith(normalized(name))), None)
+
+
 def missing_sections(text: str, sections=RECORD_SECTIONS) -> list[str]:
-    headings = [normalized(match.group(1)) for match in re.finditer(r'^##\s+(.+?)\s*$', text, re.MULTILINE)]
-    return [name for name in sections if not any(heading.startswith(normalized(name)) for heading in headings)]
+    return [name for name in sections if record_heading(text, name) is None]
 
 
 def with_parent(node: dict, labels: list[str], parent: str | None, board: Board | None = None) -> list[str]:
@@ -8675,7 +8678,8 @@ PREMISE_FOR = 'the record rests on it: a ruling comes into force only on settled
 
 def record_section(record: dict, title: str) -> str:
     """The text under a record's `## <title>` heading (empty when the section has none)."""
-    return '\n'.join(section_text(record, 'description', title).splitlines()[1:]).strip()
+    heading = record_heading(str(record.get('description') or ''), title)
+    return '\n'.join(section_text(record, 'description', heading).splitlines()[1:]).strip() if heading else ''
 
 
 def reversal_body(record: dict) -> str:

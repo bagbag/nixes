@@ -123,7 +123,7 @@ def record_file(q: dict, fields: dict, topic: str | None = None) -> str:
                + '\n\n' if q.get('rulings') else '')
             + ('## Earlier rulings\n' + '\n'.join(f"- {x['ruling'].strip()}: {x['verdict']}. {x['why'].strip()}" for x in q['priorRulings']) + '\n\n' if q.get('priorRulings') else '')
             + f"## Rule owner\n{fields['ruleOwner'].strip()}\n"
-            + (f"\n## Reversal\n{fields['reversal'].strip()}\n" if q['origin'] == AWAY else ''))  # its steps alone: `ratify no` files them (nixes-u9hem)
+            + (f"\n## Reversal\n{fields['reversal'].strip()}\n" if q['origin'] == AWAY else ''))  # its steps alone: a `ratify no` question offers them (nixes-u9hem)
 
 
 def record_tag(ctx: Context, q: dict) -> str:
