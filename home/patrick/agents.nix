@@ -67,8 +67,8 @@ in
   # skills come from ~/.agents/skills below. Not the directories above them: they hold agy's own settings and state.
   home.file.".gemini/AGENTS.md".source = "${agentArtifacts}/AGENTS.md";
   home.file.".gemini/config/agents".source = "${agentArtifacts}/agy";
-  # agy's hooks.json is ours whole, like Codex's; the hook scripts it calls link into ~/.gemini/hooks (not config/: agy's own files).
-  home.file.".gemini/config/hooks.json".source = "${agentArtifacts}/agy-hooks.json";
+  # agy's hooks.json holds the user's own hooks too: install.py merges ours into it. The hook scripts it calls link into
+  # ~/.gemini/hooks (not config/: agy's own files).
 
   # settings.json is written by Claude Code itself (atomic write: temp file
   # + rename, one readlink deep). home.file's mkOutOfStoreSymlink goes

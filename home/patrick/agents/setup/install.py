@@ -124,30 +124,38 @@ def edit_rule(root: str) -> str:
     return "Edit(%s/**)" % ("/" + root if root.startswith("/") else root)
 
 
+def group_hooks(group: dict) -> list:
+    """A Claude/Codex group lists its hooks; an agy SessionStart entry is the hook itself."""
+    return group["hooks"] if "hooks" in group else [group]
+
+
 def hook_commands(hooks: dict) -> list:
-    return [h["command"] for groups in hooks.values() for g in groups for h in g.get("hooks", []) if "command" in h]
+    return [h["command"] for groups in hooks.values() for g in groups for h in group_hooks(g) if "command" in h]
 
 
-def merge_hooks(settings: dict, template: dict, earlier: list) -> None:
-    """Drops this setup's registrations, last install's and this one's, keeps the rest, then adds the template's."""
+def merge_hooks(settings: dict, template: dict, earlier: list, key: str = "hooks") -> None:
+    """Drops this setup's registrations, last install's and this one's, keeps the rest, then adds the template's. key is the
+    settings object holding them: "hooks", or agy's "agents"."""
     drop = set(earlier) | set(hook_commands(template))
-    old = settings.get("hooks", {})
+    old = settings.get(key, {})
     if not isinstance(old, dict):
-        raise ValueError("hooks is not an object")
+        raise ValueError("%s is not an object" % key)
     merged = {}
     for event in sorted(set(old) | set(template)):
         groups = old.get(event, [])
         if not isinstance(groups, list) or not all(isinstance(g, dict) and isinstance(g.get("hooks", []), list) for g in groups):
-            raise ValueError("hooks.%s is not a list of hook groups" % event)
+            raise ValueError("%s.%s is not a list of hook groups" % (key, event))
         kept = []
         for group in groups:
-            entries = [h for h in group.get("hooks", []) if not (isinstance(h, dict) and h.get("command", "") in drop)]
-            if entries:
+            entries = [h for h in group_hooks(group) if not (isinstance(h, dict) and h.get("command", "") in drop)]
+            if entries and "hooks" in group:
                 kept.append({**group, "hooks": entries})
+            elif entries:
+                kept.append(group)
         if kept + template.get(event, []):
             merged[event] = kept + template.get(event, [])
-    if merged or "hooks" in settings:
-        settings["hooks"] = merged
+    if merged or key in settings:
+        settings[key] = merged
 
 
 def merge_mod(settings: dict, shipped_mod: bool) -> None:
@@ -188,12 +196,12 @@ def merge_grants(settings: dict, rules: list, earlier: list) -> list:
     return [r for r in rules if r in earlier or r not in allow]
 
 
-def plan_settings(path: Path, rel: str, template: dict, earlier: list, tweak=None):
+def plan_settings(path: Path, rel: str, template: dict, earlier: list, tweak=None, key: str = "hooks"):
     """The new settings text, or None when the file stays as it is."""
     settings = load_object(path, rel)
     before = json.loads(json.dumps(settings))
     try:
-        merge_hooks(settings, template, earlier)
+        merge_hooks(settings, template, earlier, key)
         if tweak:
             tweak(settings)
     except ValueError as problem:
@@ -479,15 +487,16 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
         roots, edit_roots = grant_roots(str(home), os.environ)
 
     settings_path, hooks_path, config_path = home / ".claude" / "settings.json", home / ".codex" / "hooks.json", home / ".codex" / "config.toml"
+    agy_path = home / ".gemini" / "config" / "hooks.json"
     state = read_state(state_path, state_rel)
     shipped = [] if uninstall else list_shipped(here / "files", no_mod)
     old = sorted(state.get("files", []))
-    refuse_symlinks(home, [".claude/settings.json", ".codex/hooks.json", state_rel] + shipped + old)
+    refuse_symlinks(home, [".claude/settings.json", ".codex/hooks.json", ".gemini/config/hooks.json", state_rel] + shipped + old)
     for rel in shipped + old:
         if (home / rel).exists() and not (home / rel).is_file():
             raise Fail("~/%s is not a regular file; move it away first" % rel)
 
-    templates = {"claude": {}, "codex": {}}
+    templates = {"claude": {}, "codex": {}, "agy": {}}
     if not uninstall:
         for tool in templates:
             templates[tool] = json.loads((here / "settings" / (tool + "-hooks.json")).read_text(encoding="utf-8"))["hooks"]
@@ -500,8 +509,10 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
         owned.extend(merge_grants(settings, rules, earlier_rules))
 
     planned = []  # (target, text)
-    for path, rel, tool, tweak in ((settings_path, ".claude/settings.json", "claude", claude_tweaks), (hooks_path, ".codex/hooks.json", "codex", None)):
-        text = None if uninstall and not path.exists() else plan_settings(path, rel, templates[tool], state.get("hooks", {}).get(tool, []), tweak)
+    for path, rel, tool, tweak, key in ((settings_path, ".claude/settings.json", "claude", claude_tweaks, "hooks"),
+                                        (hooks_path, ".codex/hooks.json", "codex", None, "hooks"),
+                                        (agy_path, ".gemini/config/hooks.json", "agy", None, "agents")):
+        text = None if uninstall and not path.exists() else plan_settings(path, rel, templates[tool], state.get("hooks", {}).get(tool, []), tweak, key)
         if text is not None:
             planned.append((path, text))
     config = plan_codex_config(config_path, roots, str(home))

@@ -54,19 +54,21 @@ folder, `~/.gemini/config/agents/` (the workspace form `.agents/agents/` takes t
 - **Sessions.** `session_registry.py` registers `ANTIGRAVITY_CONVERSATION_ID` as tool `agy`, after Codex's and Claude
   Code's variables (an agy started from either inherits theirs, as a Claude started from Codex does). `agents scratch dir`
   inside agy names its folder after the conversation id's last 8 characters.
-- **Hooks adapter.** `hooks/agy-hook.sh` is agy's one hook entry (`agy/hooks.json`, installed whole as
-  `~/.gemini/config/hooks.json`; the scripts it calls sit beside it in `~/.gemini/hooks/`). It turns agy's camelCase payload
-  into Claude's and the verdict back into agy's `decision`/`reason`. `PreToolUse` on every tool: `session-activity.sh` touches
-  the conversation's activity mark; on `run_command` it also runs `git-stash-guard.sh` and `bd-guard.sh` (so rules added to
-  `bd-guard.sh` reach agy), every guard runs and the verdicts combine as Claude's hooks do: any deny wins, else any ask, else
-  `allow` (agy requires a decision). `SessionStart`:
-  the beads memories the other two load, as an injected system message. No counterpart: `compact-reorient.sh` (agy has no
-  compaction event, `SessionStart` does not fire on resume, and `PreInvocation` invocation 0 repeats every turn),
-  `session-register.sh` (agy payloads carry no worker id) and `session alive` (the registry records a process only for
-  Claude Code). A guard's ask goes to agy as `force_ask`, which always prompts, whatever
-  `permissions.allow` covers (headless runs refuse it; probed on agy 1.5.21, nixes-fh2vf; the interactive prompt itself is not
-  verified). agy's plain `ask` defers to its permission rules, so it would run a covered command unprompted. `deny` is honored
-  whatever the rules.
+- **Hooks adapter.** `agy/hooks.json` lists the hooks Claude and Codex run, each through the translator
+  `hooks/agy-hook.sh <command...>` (the scripts sit beside it in `~/.gemini/hooks/`). The translator turns agy's camelCase
+  payload into Claude's, runs the command in the payload's folder (agy runs hooks from the hooks folder), and turns the
+  answer into agy's: `PreToolUse` `permissionDecision` deny/ask into `decision` deny/`force_ask` with the reason, no answer
+  into `allow` (agy requires a decision); `SessionStart` `additionalContext` into `injectSteps`. Listed: `session-activity.sh`
+  on every tool, `git-stash-guard.sh` and `bd-guard.sh` on `run_command` (matcher `run_command`; rules added to the guards
+  reach agy), and `SessionStart` runs Claude's beads-prime command. The translator holds no guard list and no combiner: agy
+  merges several hooks' decisions itself (a deny wins, in either order; probed on agy 1.5.21, nixes-fh2vf). `SessionStart`
+  entries are flat handlers, not groups (a group there never fires). The installer merges the file's `agents` key into
+  `~/.gemini/config/hooks.json` as it does Codex's hooks, keeping the user's own entries. No counterpart:
+  `compact-reorient.sh` (agy has no compaction event, `SessionStart` does not fire on resume, and `PreInvocation`
+  invocation 0 repeats every turn), `session-register.sh` (agy payloads carry no worker id) and `session alive` (the
+  registry records a process only for Claude Code). A guard's ask goes to agy as `force_ask`, which always prompts, whatever
+  `permissions.allow` covers (headless runs refuse it; the interactive prompt itself is not verified). agy's plain `ask`
+  defers to its permission rules, so it would run a covered command unprompted. `deny` is honored whatever the rules.
 - **Subagent payloads.** Probe nixes-2grvx found that agy 1.5.21 `PreToolUse` payloads carry no `parentConversationId`,
   `rootConversationId` or `agentName`, for subagents or at top level. The keys present are `artifactDirectoryPath`,
   `conversationId`, `cwd`, `hookEventName`, `lastUserInput`, `modelName`, `stepIdx`, `toolCall`, `transcriptPath` and

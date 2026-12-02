@@ -788,9 +788,10 @@ def run_hook(
     path: Path,
     payload: dict[str, object],
     env: dict[str, str] | None = None,
+    args: tuple[str, ...] = (),
 ) -> dict[str, object] | None:
     result = subprocess.run(
-        ["bash", str(path)],
+        ["bash", str(path), *args],
         input=json.dumps(payload),
         text=True,
         capture_output=True,
@@ -1632,6 +1633,10 @@ def test_setup_installer(root: Path) -> None:
         (folder / "settings").mkdir()
         (folder / "settings" / "claude-hooks.json").write_text(json.dumps(hook(claude)), encoding="utf-8")
         (folder / "settings" / "codex-hooks.json").write_text(json.dumps(hook(codex)), encoding="utf-8")
+        # agy's SessionStart entries are the hook itself, its PreToolUse ones sit in groups.
+        agy_command = codex.replace(".codex", ".gemini")
+        agy = {"SessionStart": [{"type": "command", "command": agy_command + " start"}], "PreToolUse": hook(agy_command)["hooks"]["PreToolUse"]}
+        (folder / "settings" / "agy-hooks.json").write_text(json.dumps({"hooks": agy}), encoding="utf-8")
         (folder / "VERSION").write_text(f"{version}\n", encoding="utf-8")
         installer_text = source
         if grant_entries is not None:
@@ -1674,6 +1679,10 @@ def test_setup_installer(root: Path) -> None:
             config = json.loads((home / rel).read_text(encoding="utf-8"))
             return [entry["command"] for groups in config.get("hooks", {}).values() for group in groups for entry in group["hooks"]]
 
+        def agy_commands() -> list[str]:
+            config = json.loads((home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8"))
+            return [entry["command"] for groups in config.get("agents", {}).values() for group in groups for entry in group.get("hooks", [group])]
+
         scratch_root, records_root, extra_root = "~/.local/state/agents", "~/.local/share/agents/decisions", "~/.config/agents/extra"
         rule = lambda root_: f"Edit({root_}/**)"
         edit_scratch = scratch_root + "/scratch"  # Claude's part of the state root
@@ -1705,6 +1714,11 @@ def test_setup_installer(root: Path) -> None:
         settings.write_text(json.dumps({"model": "mine", "env": {"KEEP": "1"}, "hooks": {"PreToolUse": [own_hook]}, "note": "caf\u00e9",
                                         "permissions": {"allow": ["Bash(ls)", rule(records_root)]}}, ensure_ascii=False), encoding="utf-8")
         settings.chmod(0o640)
+        # agy's file holds the user's own hook, entry and group, and another key beside agents.
+        agy_file = home / ".gemini" / "config" / "hooks.json"
+        agy_file.parent.mkdir(parents=True)
+        agy_file.write_text(json.dumps({"other": 1, "agents": {"SessionStart": [{"type": "command", "command": "mine-start.sh"}],
+                                                               "PreToolUse": [own_hook]}}), encoding="utf-8")
 
         # Stops before any change.
         without_bd = base / "without-bd"
@@ -1794,6 +1808,9 @@ def test_setup_installer(root: Path) -> None:
             raise ValueError(f"install.py merged hooks wrongly: {commands('.claude/settings.json')}")
         if commands(".codex/hooks.json") != ['bash "$HOME/.codex/hooks/one.sh"']:
             raise ValueError("install.py must create the Codex hooks file")
+        if agy_commands() != ["mine.sh", 'bash "$HOME/.gemini/hooks/one.sh"', "mine-start.sh", 'bash "$HOME/.gemini/hooks/one.sh" start'] \
+                or json.loads(agy_file.read_text(encoding="utf-8"))["other"] != 1:
+            raise ValueError(f"install.py must merge agy's hooks into the user's file under agents: {agy_commands()}")
         if settings.stat().st_mode & 0o777 != 0o640:
             raise ValueError("install.py changed the settings file's mode")
 
@@ -1900,7 +1917,7 @@ def test_setup_installer(root: Path) -> None:
             link.unlink()
         if (home / ".claude" / "skills" / "kept" / "dropped.md").exists() or (home / ".claude" / "skills" / "gone").exists():
             raise ValueError("an upgrade must remove what it no longer ships, and the emptied folder")
-        if (home / ".gemini" / "config").exists() or (home / ".gemini" / "AGENTS.md").read_text(encoding="utf-8") != "new rules\n":
+        if (home / ".gemini" / "config" / "agents").exists() or (home / ".gemini" / "AGENTS.md").read_text(encoding="utf-8") != "new rules\n":
             raise ValueError("an upgrade must replace the agy rules and remove the agy agent it no longer ships with its emptied folders")
         if (home / ".claude" / "skills" / "kept" / "note.md").read_text(encoding="utf-8") != "my note\n":
             raise ValueError("an upgrade removed the user's file inside a shipped folder")
@@ -1908,6 +1925,8 @@ def test_setup_installer(root: Path) -> None:
             raise ValueError(f"an upgrade must swap the setup's hooks: {commands('.claude/settings.json')}")
         if commands(".codex/hooks.json") != ['bash "$HOME/.codex/hooks/two.sh"']:
             raise ValueError("an upgrade must swap the Codex hooks")
+        if agy_commands() != ["mine.sh", 'bash "$HOME/.gemini/hooks/two.sh"', "mine-start.sh", 'bash "$HOME/.gemini/hooks/two.sh" start']:
+            raise ValueError(f"an upgrade must swap agy's hooks: {agy_commands()}")
         grown = (sorted(["Bash(ls)", "Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)", *map(rule, (edit_scratch, records_root, extra_root))]), [scratch_root, records_root, extra_root])
         if grants() != grown:
             raise ValueError(f"an upgrade whose list adds a root must apply it: {grants()}")
@@ -2012,6 +2031,8 @@ def test_setup_installer(root: Path) -> None:
             raise ValueError(f"--uninstall must leave only the user's settings: {final}")
         if commands(".codex/hooks.json"):
             raise ValueError("--uninstall left Codex hooks")
+        if agy_commands() != ["mine.sh", "mine-start.sh"]:
+            raise ValueError(f"--uninstall must leave only the user's agy hooks: {agy_commands()}")
         if grants() != (sorted(["Bash(ls)", rule(records_root)]), []) or config.read_text(encoding="utf-8") != user_config:
             raise ValueError(f"--uninstall must remove the grants it added and keep the user's: {grants()} {config.read_text(encoding='utf-8')!r}")
 
@@ -2088,7 +2109,7 @@ def test_setup_path(root: Path) -> None:
         dispatcher.write_text("#!/bin/sh\n", encoding="utf-8")
         dispatcher.chmod(0o755)
         (folder / "settings").mkdir()
-        for tool in ("claude", "codex"):
+        for tool in ("claude", "codex", "agy"):
             (folder / "settings" / f"{tool}-hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
         (folder / "VERSION").write_text("1\n", encoding="utf-8")
         shutil.copy(root / "setup" / "install.py", folder / "install.py")
@@ -2324,54 +2345,67 @@ def test_guard_hooks(root: Path) -> None:
 
 @pytest.mark.hooks
 def test_agy_hook(root: Path) -> None:
-    """agy's adapter: guards on run_command answer agy's decision shape, other tools and SessionStart get theirs, the
-    activity mark follows the conversation id, and the shipped hooks.json calls a script that exists."""
+    """agy's translator: the command it runs gets Claude's payload in the payload's folder, its answer comes back as agy's
+    decision or injectSteps, and the shipped hooks.json lists the same hooks as Claude's, each through the translator."""
     hook = root / "hooks" / "agy-hook.sh"
+    guards = {name: ("bash", str(root / "hooks" / name)) for name in ("git-stash-guard.sh", "bd-guard.sh", "session-activity.sh")}
 
     def tool_call(name: str, **args: object) -> dict[str, object]:
         return {"hookEventName": "PreToolUse", "conversationId": SESSION, "cwd": "/tmp", "toolCall": {"id": "t", "name": name, "args": args}}
 
     with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as bin_dir:
         env = {**session_env(state_dir), "ANTIGRAVITY_CONVERSATION_ID": SESSION, "AGENT_SESSION_COMMAND": str(root / "bin" / "session")}
-        # A guard's ask is agy's force_ask; every guard runs and a deny beats an ask (the stash marker chained with a bd violation).
-        for command, expected in (("git stash push", {"decision": "deny"}), ("AGENT_ALLOW_STASH=1 git stash push", {"decision": "force_ask"}),
-                                  ("AGENT_ALLOW_STASH=1 git stash push && bd list", {"decision": "deny"}),
-                                  ("bd list", {"decision": "deny"}), ("ls", {"decision": "allow"})):
-            answer = run_hook(hook, tool_call("run_command", CommandLine=command), env)
-            if answer is None or answer.get("decision") != expected["decision"] or (expected["decision"] != "allow" and not answer.get("reason")):
-                raise ValueError(f"agy-hook answered {answer} for {command!r}")
-        if run_hook(hook, tool_call("read_file", Path="git stash push"), env) != {"decision": "allow"}:
-            raise ValueError("agy-hook guarded a tool that is not run_command")
+        # A guard's ask is agy's force_ask, a deny stays, no answer is allow.
+        for guard, command, expected in (("git-stash-guard.sh", "git stash push", "deny"), ("git-stash-guard.sh", "AGENT_ALLOW_STASH=1 git stash push", "force_ask"),
+                                         ("bd-guard.sh", "bd list", "deny"), ("git-stash-guard.sh", "ls", "allow"), ("bd-guard.sh", "ls", "allow")):
+            answer = run_hook(hook, tool_call("run_command", CommandLine=command), env, guards[guard])
+            if answer is None or answer.get("decision") != expected or (expected != "allow" and not answer.get("reason")):
+                raise ValueError(f"agy-hook answered {answer} for {guard} on {command!r}")
+        if run_hook(hook, tool_call("read_file", Path="git stash push"), env, guards["git-stash-guard.sh"]) != {"decision": "allow"}:
+            raise ValueError("agy-hook handed a tool that is not run_command a command")
 
         subprocess.run([str(root / "bin" / "session"), "activate", "solo"], check=True, env={**os.environ, **env}, capture_output=True)
         activity = Path(state_dir, f"{SESSION}.active")
         if activity.exists():
             raise ValueError("the fixture started with an activity mark")
-        run_hook(hook, tool_call("read_file", Path="x"), env)
-        if not activity.exists():
-            raise ValueError("agy-hook did not touch the conversation's activity mark")
+        if run_hook(hook, tool_call("read_file", Path="x"), env, guards["session-activity.sh"]) != {"decision": "allow"} or not activity.exists():
+            raise ValueError("agy-hook did not run session-activity on the conversation's id")
 
         fake = Path(bin_dir, "bd")
         fake.write_text("#!/bin/sh\n[ \"$1\" = prime ] && [ \"$PWD\" = \"$WANT_PWD\" ] && printf '%s' '{\"hookSpecificOutput\":{\"additionalContext\":\"remembered\"}}'\n", encoding="utf-8")
         fake.chmod(0o755)
-        # agy runs the hook outside the session's folder: bd must run in the payload's cwd (else workspacePaths[0]).
+        # agy runs the hook outside the session's folder: the command runs in the payload's cwd (else workspacePaths[0]).
         want = os.path.realpath(bin_dir)
         start_env = {**env, "PATH": f"{bin_dir}:{os.environ['PATH']}", "WANT_PWD": want}
+        prime = ("bash", "-c", "bd prime --memories-only --hook-json")
         for folder in ({"cwd": want}, {"workspacePaths": [want]}):
-            steps = run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, **folder}, start_env)
+            steps = run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, **folder}, start_env, prime)
             if steps != {"injectSteps": [{"systemMessage": {"systemMessage": "remembered"}}]}:
                 raise ValueError(f"agy-hook SessionStart injected {steps} for {folder}")
-        if run_hook(hook, {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/nonexistent-dir"}, start_env) != {}:
-            raise ValueError("agy-hook SessionStart ran bd without a session folder")
+        for payload in ({"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/nonexistent-dir"},
+                        {"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": "/tmp"}):
+            if run_hook(hook, payload, start_env, prime) != {}:
+                raise ValueError(f"agy-hook SessionStart injected context without beads context in {payload['cwd']}")
 
     config = root.parent / "agy" / "hooks.json"
-    if config.is_file():
-        for groups in json.loads(config.read_text(encoding="utf-8")).values():
-            for event, handlers in groups.items():
-                for handler in (h for g in handlers for h in g.get("hooks", [g])):
-                    for name in re.findall(r'\$HOME/\.gemini/hooks/([\w.-]+)', handler["command"]):
-                        if not (root / "hooks" / name).is_file():
-                            raise ValueError(f"agy hooks.json {event} runs hooks/{name}, which does not exist")
+    if not config.is_file():
+        return
+    events = json.loads(config.read_text(encoding="utf-8"))["agents"]
+    translator = 'bash "$HOME/.gemini/hooks/agy-hook.sh" '
+    listed = {}  # event -> [(matcher, script or None)]
+    for event, entries in events.items():
+        for entry in entries:
+            for handler in entry.get("hooks", [entry]):
+                if not handler["command"].startswith(translator):
+                    raise ValueError(f"agy hooks.json {event} runs {handler['command']} outside the translator")
+                names = re.findall(r'\$HOME/\.gemini/hooks/([\w.-]+)', handler["command"][len(translator):])
+                if any(not (root / "hooks" / name).is_file() for name in names):
+                    raise ValueError(f"agy hooks.json {event} runs a script that does not exist: {names}")
+                listed.setdefault(event, []).append((entry.get("matcher"), names[0] if names else None))
+    if sorted(listed.get("PreToolUse", [])) != [("", "session-activity.sh"), ("run_command", "bd-guard.sh"), ("run_command", "git-stash-guard.sh")]:
+        raise ValueError(f"agy hooks.json PreToolUse: {listed.get('PreToolUse')}")
+    if listed.get("SessionStart") != [(None, None)] or "bd prime --memories-only --hook-json" not in events["SessionStart"][0]["command"]:
+        raise ValueError("agy hooks.json SessionStart must run the beads prime command Claude runs")
 
 
 @pytest.mark.board

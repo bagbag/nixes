@@ -74,7 +74,7 @@ let
     "session-register.sh"
     "session-activity.sh"
   ];
-  # agy-hook.sh adapts agy's hook payloads and decisions to the guards it runs beside it.
+  # agy-hook.sh translates agy's hook payloads and answers for the hooks agy/hooks.json names, which run beside it.
   agyHooks = [
     "agy-hook.sh"
     "git-stash-guard.sh"
@@ -137,7 +137,6 @@ let
         for f in ${toString agyHooks}; do cp ${buildSrc}/hooks/"$f" "$out/hooks/agy/"; done
         cp ${buildSrc}/AGENTS.md "$out/AGENTS.md"
         cp ${./codex/hooks.json} "$out/codex-hooks.json"
-        cp ${./agy/hooks.json} "$out/agy-hooks.json"
         cp -r ${buildSrc}/claude/mods/console "$out/mods/console"
         # Not part of an installed mod: tests, and the API types Claude lays into the working tree.
         chmod -R u+w "$out/mods" "$out/bin"
@@ -171,6 +170,7 @@ let
     echo ${version} > "$name/VERSION"
     jq '{hooks}' ${./claude/settings.json} > "$name/settings/claude-hooks.json"
     jq '{hooks}' ${./codex/hooks.json} > "$name/settings/codex-hooks.json"
+    jq '{hooks: .agents}' ${./agy/hooks.json} > "$name/settings/agy-hooks.json"
 
     cp ${artifacts}/AGENTS.md "$files/.claude/CLAUDE.md"
     cp ${artifacts}/AGENTS.md "$files/.codex/AGENTS.md"
@@ -180,7 +180,6 @@ let
     cp -r ${artifacts}/claude "$files/.claude/agents"
     cp -r ${artifacts}/codex "$files/.codex/agents"
     cp -r ${artifacts}/agy "$files/.gemini/config/agents"
-    cp ${artifacts}/agy-hooks.json "$files/.gemini/config/hooks.json"
     cp ${artifacts}/hooks/agy/* "$files/.gemini/hooks/"
     cp ${artifacts}/hooks/claude/* "$files/.claude/hooks/"
     cp ${artifacts}/hooks/codex/* "$files/.codex/hooks/"
