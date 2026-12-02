@@ -56,7 +56,7 @@ folder, `~/.gemini/config/agents/` (the workspace form `.agents/agents/` takes t
   inside agy names its folder after the conversation id's last 8 characters.
 - **Hooks adapter.** `agy/hooks.json` lists the hooks Claude and Codex run, each through the translator
   `hooks/agy-hook.sh <command...>` (the scripts sit beside it in `~/.gemini/hooks/`). The translator turns agy's camelCase
-  payload into Claude's, runs the command in the payload's folder (agy runs hooks from the hooks folder), and turns the
+  payload into Claude's, runs the command in the payload's folder (agy does not run hooks there), and turns the
   answer into agy's: `PreToolUse` `permissionDecision` deny/ask into `decision` deny/`force_ask` with the reason, no answer
   into `allow` (agy requires a decision); `SessionStart` `additionalContext` into `injectSteps`. Listed: `session-activity.sh`
   on every tool, `git-stash-guard.sh` and `bd-guard.sh` on `run_command` (matcher `run_command`; rules added to the guards

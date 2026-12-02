@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # agy-hook <command...>: runs one of the hooks Claude Code and Codex run (git-stash-guard.sh, session-activity.sh, ...) for
 # agy, which passes camelCase JSON on stdin and wants a JSON answer back. The payload goes to the command in Claude's shape,
-# the command runs in the payload's folder (agy runs hooks from the hooks.json folder; bd finds its database from $PWD), and
+# the command runs in the payload's folder (agy does not run hooks there; bd finds its database from $PWD), and
 # its answer goes back in agy's:
 # - PreToolUse: permissionDecision deny -> {"decision":"deny"}, ask -> "force_ask" (agy's plain ask defers to its permission
 #   rules, so a covering permissions.allow rule would run the command unprompted; force_ask always prompts, headless refuses),
