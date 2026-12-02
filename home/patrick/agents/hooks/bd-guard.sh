@@ -87,9 +87,11 @@ fi
 position='(^|[;&|(`]|\$\(|-c[[:space:]]+['\''"]|(xargs|then|do|else|if|while|until|time|env|command|exec|nohup|bash|sh|zsh|python3?|!)[[:space:]]|[[:alnum:]_]+=([^[:space:];&|()]|\$\([^)]*\))*[[:space:]])'
 word='([[:space:];&|)'\''"]|$)'
 # A piped board command hides its exit status from a following && or ||. Lines were joined with `;`, fd redirections (2>&1) are not pipes.
-piped_chain="$position[[:space:]]*$board_call([[:space:]][^;\&|]*)?\\|[^|][^;]*(&&|\\|\\|)"
-if ! grep -Eq '^[[:space:]]*set[[:space:]]+-o[[:space:]]+pipefail' <<<"$stripped" &&
-  sed -E 's/[0-9]*>&[0-9-]*|&>//g' <<<"$stripped" | grep -Eq "$piped_chain"; then
+piped_chain="$position[[:space:]]*$board_call([[:space:]][^;&|]*)?\\|[^|][^;]*(&&|\\|\\|)"
+# A newline after | or && is a continuation, not a separator. The exemption may follow this hook's own actor prefix.
+pipefail='^[[:space:]]*(export[[:space:]]+BEADS_ACTOR=[^[:space:];&|]+;[[:space:]]*)?set[[:space:]]+-o[[:space:]]+pipefail([[:space:];&|]|$)'
+if ! grep -Eq "$pipefail" <<<"$stripped" &&
+  sed -E 's/[0-9]*>&[0-9-]*|&>//g; s/(\|&?|&&)[[:space:];]*;/\1 /g' <<<"$stripped" | grep -Eq "$piped_chain"; then
   deny 'a pipe hides the board command'\''s exit status from the && or || after it. Run the follow-up as its own call, or start with `set -o pipefail;`.'
 fi
 

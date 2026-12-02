@@ -1493,10 +1493,14 @@ def test_bd_guard(root: Path) -> None:
 
     # A piped board command followed by && or || hides its exit status from the chain; an unchained pipe shows the refusal.
     chained = ["agents board field apply x | tail -3 && agents board comment x y", "agents board x 2>&1 | tail && Y",
-               "agents board x | grep -q z || Y", "cd r && board x |& tail && Y", "agents board x |\\\n tail && Y", "(agents board x | tail) && Y"]
+               "agents board x | grep -q z || Y", "cd r && board x |& tail && Y", "agents board x |\\\n tail && Y", "(agents board x | tail) && Y",
+               "agents board comment x foo\\ bar | tail -3 && Y", 'agents board comment x "foo \\"bar\\"" | tail -3 && Y',
+               "agents board x | grep foo |\ntail -3 && Y", "agents board x |\n\ntail && Y", "agents board x |&\ntail && Y",
+               "set -o pipefailfoo; agents board x | tail && Y"]
     unchained = ["agents board x | tail -3", "agents board x; Y", "agents board x | tail; Y && Z", "set -o pipefail; agents board x | tail && Y",
                  "agents board x && Y", "agents board x && Y | tail", "agents board x 2>&1 && Y", "agents board x || Y | tail",
                  "out=$(agents board x) && Y", "echo board | tail && Y", "git log | grep bd && Y",
+                 'agents board x | grep "a && b"', "set -o pipefail\nagents board x | tail && Y",
                  "agents board comment x <<EOF\nboard x | tail && Y\nEOF"]
     for command in chained:
         for payload in ({}, {"session_id": SESSION}, {"session_id": SESSION, "turn_id": "t"}):
@@ -1510,6 +1514,12 @@ def test_bd_guard(root: Path) -> None:
     # Only a Claude subagent's board commands are rewritten; board derives every other actor itself.
     worker = {"agent_id": "a43f14ee58a40ea36", "agent_type": "general-purpose"}
     worker_actor = f"{SESSION_ACTOR}/8a40ea36"
+
+    # The rewrite of a pipefail command passes when auto mode's bounce reissues it.
+    piped = "set -o pipefail; agents board x | tail && Y"
+    line = rewritten(guard(piped, session_id=SESSION, **worker), False)
+    if guard(line, session_id=SESSION, **worker) is not None:
+        raise ValueError(f"bd-guard did not pass the reissued rewrite {line!r}")
     worker_prefix = f"export BEADS_ACTOR={worker_actor}; "
     injected = ["board bd close x", "cd repo && board bd close x", "$HOME/.agents/bin/board claim",
                 'bash "$HOME/.agents/bin/board" claim x', "~/.agents/bin/board ruling release a b",
