@@ -7245,26 +7245,48 @@ def test_board(root: Path, board_env, part: str) -> None:
                             raise ValueError(f"a conflict resolution must not carry prior review coverage:\n{fake.writes()}")
                         if "sent to agent review" not in output:
                             raise ValueError(f"a conflict resolution goes to agent review by default: {output}")
-                        # The user's words skip that review from a lead or solo session: the CR stays at Accept with the words recorded; autopilot is refused.
-                        for suffix, flags, session, outcome in (("skip", ["--no-agent-review", "fine as is"], "lead0001", "skipped"),
-                                                                ("auto", ["--no-agent-review", "fine as is"], "auto0001", "refused")):
+                        # The user's words skip that review of one resolution, from a lead or solo session; autopilot, a refresh with no conflicted rebase
+                        # pending and a CR in review are refused before any write.
+                        def resolve(name, issues, wt, tip, main_text, merged_text, marker=True):
+                            """Main moves a shared file, the CR's rebase conflicts and is resolved by hand; the stopped rebase's marker is on the item."""
+                            commit(repo_root, f"{name}.txt", main_text, f"{name}: main inserts at the same place")
+                            subprocess.run(["git", "rebase", "-q", "main"], cwd=wt, capture_output=True)
+                            Path(wt, f"{name}.txt").write_text(merged_text, encoding="utf-8")
+                            git("add", f"{name}.txt", cwd=wt)
+                            subprocess.run(["git", "-c", "core.editor=true", "rebase", "--continue"], cwd=wt, capture_output=True, check=True)
+                            issues[0]["metadata"].update(base_sha=at_main(), **({"rebase_onto": at_main(), "rebase_from": tip} if marker else {}))
+
+                        words = ["--no-agent-review", "fine as is"]
+                        for suffix, flags, session, outcome, marker in (("skip", words, "lead0001", "skipped", True),
+                                                                       ("auto", words, "auto0001", "refused", True),
+                                                                       ("flat", words, "lead0001", "refused", False)):
                             name = f"cfs{suffix}"
                             commit(repo_root, f"{name}.txt", ten, f"{name}: shared file")
                             issues, tip, wt = make_cr(name, f"{name}.txt", ten.replace("5\n", "5\nNEW\n"))
-                            commit(repo_root, f"{name}.txt", ten.replace("5\n", "5\nOTHER\n"), f"{name}: main inserts at the same place")
-                            subprocess.run(["git", "rebase", "-q", "main"], cwd=wt, capture_output=True)
-                            Path(wt, f"{name}.txt").write_text(ten.replace("5\n", "5\nOTHER\nNEW\n"), encoding="utf-8")
-                            git("add", f"{name}.txt", cwd=wt)
-                            subprocess.run(["git", "-c", "core.editor=true", "rebase", "--continue"], cwd=wt, capture_output=True, check=True)
-                            issues[0]["metadata"].update(base_sha=at_main())
+                            resolve(name, issues, wt, tip, ten.replace("5\n", "5\nOTHER\n"), ten.replace("5\n", "5\nOTHER\nNEW\n"), marker)
                             fake = Fake(issues)
                             code, output, errors = invoke(["cr", "refresh", name, *flags], fake, session)
                             flat = " ".join(" ".join(w) for w in fake.writes())
                             sent = "sent to agent review" in output
-                            if outcome == "skipped" and (code or sent or "no_agent_review_reason=fine as is" not in flat or "--status in_review" in flat):
+                            if outcome == "skipped" and (code or sent or "review_skip_reason=fine as is" not in flat or "no_agent_review_reason" in flat or "--status in_review" in flat):
                                 raise ValueError(f"the user's words must keep a resolution at Accept with the words recorded: {code} {output} {errors} {fake.writes()}")
                             if outcome == "refused" and (not code or fake.writes() or sent):
                                 raise ValueError(f"{session} with {flags} must be refused before any write: {code} {output} {errors} {fake.writes()}")
+                            if outcome == "skipped":
+                                # The skip covers that series only: a second conflict resolved and refreshed without the flag goes to agent review again.
+                                apply_writes(issues, fake)
+                                again = git("rev-parse", "HEAD", cwd=wt)
+                                resolve(name, issues, wt, again, ten.replace("5\n", "5\nOTHER\nMAIN2\n"), ten.replace("5\n", "5\nOTHER\nMAIN2\nNEW\n"))
+                                fake = Fake(issues)
+                                code, output, errors = invoke(["cr", "refresh", name], fake, "lead0001")
+                                if code or "sent to agent review" not in output:
+                                    raise ValueError(f"a second conflict resolution after a skip must go to agent review: {code} {output} {errors} {fake.writes()}")
+                        issues, tip, wt = make_cr("cfsrev", "cfsrev.txt", "r\n")
+                        issues[0]["status"] = "in_review"
+                        fake = Fake(issues)
+                        code, output, errors = invoke(["cr", "refresh", "cfsrev", *words], fake, "lead0001")
+                        if not code or fake.writes():
+                            raise ValueError(f"--no-agent-review on a CR in review must be refused before any write: {code} {output} {errors} {fake.writes()}")
                         issues, tip, wt = make_cr("upd", "upd.txt", "u\n")
                         commit(repo_root, "upd.txt", "u\n", "upd: main lands the same change")
                         code, output, _ = invoke(["cr", "refresh", "upd"], Fake(issues), "lead0001")

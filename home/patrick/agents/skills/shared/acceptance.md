@@ -41,8 +41,8 @@ open), sized to stakes; a role protocol may tighten it.
 - A conflict resolution is new authored code: it goes to agent review of its
   delta by default. Only on the user's explicit word may a lead or solo session
   skip it, with `agents board cr refresh <cr> --no-agent-review "<the user's words>"`
-  (also `cr land`, `cr edits --commit`); autopilot always takes the review. The
-  user's look at Accept is judgment, not an agent review.
+  (a person's terminal too); it covers that one resolution, and autopilot always
+  takes the review. The user's look at Accept is judgment, not an agent review.
 
 ### Evidence and gates
 
