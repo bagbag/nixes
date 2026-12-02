@@ -56,6 +56,10 @@ GRANT_ROOTS = (
     ("XDG_STATE_HOME", ".local/state", "agents"),
     ("XDG_DATA_HOME", ".local/share", "agents/decisions"),
 )
+# Claude rules beyond the write roots: board writes skip the auto-mode classifier; the board's own who-may and holder
+# rules gate them (nixes-i8xxm). The export rule matches the actor prefix hooks/bd-guard.sh puts on a subagent's board
+# commands: Claude checks rules against the rewritten command, part by part.
+CLAUDE_RULES = ("Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)")
 CODEX_MARK = "# claude-codex-setup: agent scratch and records (./install.py --uninstall removes this block)"
 CODEX_BLOCK = re.compile(r"^# claude-codex-setup: [^\r\n]*\r?\n\[sandbox_workspace_write\]\r?\nwritable_roots = (\[[^\r\n]*\])(?:\r?\n|\Z)", re.M)
 # Guarded by membership, not by a once-per-session marker: a process whose environment predates the block still gets
@@ -165,7 +169,7 @@ def merge_mod(settings: dict, shipped_mod: bool) -> None:
 
 
 def merge_grants(settings: dict, rules: list, earlier: list) -> list:
-    """Adds the Edit rules that are missing, drops the earlier install's that are no longer shipped. Returns the rules this
+    """Adds the shipped rules that are missing, drops the earlier install's that are no longer shipped. Returns the rules this
     install answers for: one the user already held before the first install is theirs and stays on upgrade and uninstall."""
     perms = settings.get("permissions", {})
     allow = perms.get("allow", []) if isinstance(perms, dict) else None
@@ -485,7 +489,7 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
     if not uninstall:
         for tool in templates:
             templates[tool] = json.loads((here / "settings" / (tool + "-hooks.json")).read_text(encoding="utf-8"))["hooks"]
-    rules = [edit_rule(r) for r in roots]
+    rules = [edit_rule(r) for r in roots] + ([] if uninstall else list(CLAUDE_RULES))
     earlier_rules = state.get("grants", [])
     owned = []
 

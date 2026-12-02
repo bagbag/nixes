@@ -237,19 +237,13 @@ if (( lines_added > 0 || lines_removed > 0 )); then
  add_part "${DIM}+${lines_added}/-${lines_removed}${RESET}"
 fi
 
-# Context window. Mark the auto-compaction cliff (autoCompactWindow minus the
-# CONTEXT_WATCH_RESERVE_PCT margin — same math as context-watch.sh) inside the
-# full-window bar, and colour by nearness to that cliff, not to 100%.
+# Context window. Mark the auto-compaction cliff (autoCompactWindow minus a 10%
+# margin, an estimate of the output headroom Claude Code keeps below it) inside the full-window bar,
+# and colour by nearness to that cliff, not to 100%.
 if [ -n "$used" ]; then
  printf -v used_int '%.0f' "$used"
- acw=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}
- reserve_pct=${CONTEXT_WATCH_RESERVE_PCT:-}
- if [ -z "$acw" ] || [ -z "$reserve_pct" ]; then
-   mapfile -t _s < <(jq -r '(.autoCompactWindow // ""), (.env.CONTEXT_WATCH_RESERVE_PCT // "")' "$HOME/.claude/settings.json" 2>/dev/null)
-   [ -z "$acw" ] && acw=${_s[0]:-}
-   [ -z "$reserve_pct" ] && reserve_pct=${_s[1]:-}
- fi
- { [[ "$reserve_pct" =~ ^[0-9]+$ ]] && (( reserve_pct < 100 )); } || reserve_pct=10
+ acw=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-$(jq -r '.autoCompactWindow // ""' "$HOME/.claude/settings.json" 2>/dev/null)}
+ reserve_pct=10
  win=${ctx_size:-0}; (( win < 1 )) && win=1000000
  cliff_pct=0
  if [[ "$acw" =~ ^[0-9]+$ ]] && (( acw > 0 )); then

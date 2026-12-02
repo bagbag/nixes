@@ -63,7 +63,6 @@ let
     "session-activity.sh"
   ];
   claudeOwnHooks = [
-    "context-watch.sh"
     "fable-guard.sh"
   ];
   codexHooks = [

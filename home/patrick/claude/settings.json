@@ -4,7 +4,6 @@
     "DISABLE_ERROR_REPORTING": "1",
     "DISABLE_AUTOUPDATER": "1",
     "DISABLE_BUG_COMMAND": "1",
-    "CONTEXT_WATCH_RESERVE_PCT": "10",
     "CLAUDE_CODE_DISABLE_POLICY_SKILLS": "1",
     "CLAUDE_CODE_SHELL": "/run/current-system/sw/bin/bash",
     "CLAUDE_CODE_PLUGIN_DIRS": "~/.claude/mods/console"
@@ -17,6 +16,8 @@
   "includeGitInstructions": false,
   "permissions": {
     "allow": [
+      "Bash(agents board:*)",
+      "Bash(export BEADS_ACTOR=*)",
       "Edit(~/.local/state/agents/scratch/**)",
       "Edit(~/.local/share/agents/decisions/**)"
     ]
@@ -101,17 +102,6 @@
         ]
       }
     ],
-    "PostToolBatch": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash \"$HOME/.claude/hooks/context-watch.sh\"",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
     "SubagentStart": [
       {
         "hooks": [
@@ -129,17 +119,6 @@
           {
             "type": "command",
             "command": "bash \"$HOME/.claude/hooks/session-activity.sh\"",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash \"$HOME/.claude/hooks/context-watch.sh\"",
             "timeout": 10
           }
         ]

@@ -1773,7 +1773,7 @@ def test_setup_installer(root: Path) -> None:
             toml = tomllib.loads(config.read_text(encoding="utf-8"))
             return sorted(allow), toml.get("sandbox_workspace_write", {}).get("writable_roots", [])
 
-        both = (sorted(["Bash(ls)", rule(scratch_root), rule(records_root)]), [scratch_root, records_root])
+        both = (sorted(["Bash(ls)", "Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)", rule(scratch_root), rule(records_root)]), [scratch_root, records_root])
         if grants() != both or \
                 tomllib.loads(config.read_text(encoding="utf-8"))["model"] != "mine" or "claude-codex-setup" not in config.read_text(encoding="utf-8"):
             raise ValueError(f"install.py must add the write grants and keep the user's settings: {grants()} {config.read_text(encoding='utf-8')}")
@@ -1879,14 +1879,14 @@ def test_setup_installer(root: Path) -> None:
             raise ValueError(f"an upgrade must swap the setup's hooks: {commands('.claude/settings.json')}")
         if commands(".codex/hooks.json") != ['bash "$HOME/.codex/hooks/two.sh"']:
             raise ValueError("an upgrade must swap the Codex hooks")
-        grown = (sorted(["Bash(ls)", *map(rule, (scratch_root, records_root, extra_root))]), [scratch_root, records_root, extra_root])
+        grown = (sorted(["Bash(ls)", "Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)", *map(rule, (scratch_root, records_root, extra_root))]), [scratch_root, records_root, extra_root])
         if grants() != grown:
             raise ValueError(f"an upgrade whose list adds a root must apply it: {grants()}")
         # A list that drops a root removes its grant and keeps the user's own rule; the next list adds it back.
         v3 = bundle(base, "v3", "three", v2_files, 'bash "$HOME/.claude/hooks/two.sh"', 'bash "$HOME/.codex/hooks/two.sh"',
                     grant_entries=entries["scratch"] + entries["extra"])
         ok(v3)
-        if grants() != (sorted(["Bash(ls)", rule(scratch_root), rule(extra_root)]), [scratch_root, extra_root]):
+        if grants() != (sorted(["Bash(ls)", "Bash(agents board:*)", "Bash(export BEADS_ACTOR=*)", rule(scratch_root), rule(extra_root)]), [scratch_root, extra_root]):
             raise ValueError(f"an upgrade whose list drops a root must remove its grant: {grants()}")
         ok(v2)
         if grants() != grown:

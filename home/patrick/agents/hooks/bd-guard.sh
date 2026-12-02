@@ -10,6 +10,10 @@
 #   its id reaches only this payload; board derives every other actor from the
 #   environment. A bare `VAR=x` prefix would reach only the first command of
 #   `cd x && board ...`. Format: board-core.md#actors-and-holds.
+#   The Claude allow rule `Bash(export BEADS_ACTOR=*)` (setup/install.py CLAUDE_RULES, ../claude/settings.json)
+#   matches this prefix: change them together. When auto mode reviews such a command, the harness bounces the
+#   rewrite ("a hook changed this call's input") and quotes the prefixed input; the agent reissues exactly that
+#   once, and the prefix check below lets it run unchanged (nixes-cmd3n).
 # - Denies an explicit --actor, BEADS_ACTOR or BD_ACTOR that differs from the
 #   derived actor; it would hold items outside the session's `board mine`.
 set -euo pipefail
