@@ -4463,6 +4463,65 @@ def console_counts(board: Board, views: dict, position: dict) -> dict:
     return ordered
 
 
+def console_full_json(board: Board, args) -> dict:
+    """Authoritative full-board payload for `board console --full` (the web console's Kanban, Decisions and sync header):
+    derived lifecycle kinds, blockers, milestones, target branch and shared sync metadata from one `bd export` snapshot."""
+    target = board.settings.get('target') or 'main'
+    if shared is not None:
+        pulled, wrote = shared.mtime('pulled'), shared.mtime('wrote')
+        sync_info = {
+            'shared': True,
+            'remote': shared.remote,
+            'lastPullAt': iso(datetime.fromtimestamp(pulled, timezone.utc)) if pulled is not None else None,
+            'lastWriteAt': iso(datetime.fromtimestamp(wrote, timezone.utc)) if wrote is not None else None,
+            'storeBytes': shared.state().get('store_bytes'),
+        }
+    else:
+        sync_info = {'shared': False, 'remote': None, 'lastPullAt': None, 'lastWriteAt': None, 'storeBytes': None}
+    items = []
+    for issue in board.issues:
+        iid = issue['id']
+        itype = issue.get('issue_type') or 'task'
+        is_cr = itype == CR_TYPE
+        is_open = issue['status'] not in ('closed', 'deferred')
+        if is_open:
+            blockers = sorted(board.unsettled_blockers(iid) if issue['status'] == 'decided' else board.waits_of(issue))
+        else:
+            blockers = []
+        parents = board.parents.get(iid) or []
+        ms = milestones_of(board, issue) if is_open or is_cr else []
+        milestone_id = ms[0] if ms else next(
+            (anc for anc in board.ancestors(iid)
+             if board.by_id[anc].get('issue_type') == 'milestone' and board.by_id[anc]['status'] != 'closed'),
+            None,
+        )
+        items.append({
+            'id': iid,
+            'title': issue.get('title', ''),
+            'status': issue['status'],
+            'priority': issue.get('priority', 2),
+            'issue_type': itype,
+            'description': issue.get('description') or '',
+            'design': issue.get('design') or '',
+            'assignee': issue.get('assignee') or None,
+            'parent': parents[0] if parents else None,
+            'labels': list(issue.get('labels') or []),
+            'dependencies': list(issue.get('dependencies') or []),
+            'metadata': meta(issue),
+            'created_at': issue.get('created_at'),
+            'updated_at': issue.get('updated_at'),
+            'comment_count': len(issue.get('comments') or []) if 'comments' in issue else int(issue.get('comment_count') or 0),
+            'kind': board.kind(issue) if is_open else None,
+            'stage': cr_stage(issue) if is_cr else None,
+            'after': after_base(board, issue) if is_cr else None,
+            'landingPending': landing_pending(board, iid) if is_cr else False,
+            'choiceAwaiting': choice_awaiting(issue) if itype == 'decision' else False,
+            'milestoneId': milestone_id,
+            'openBlockers': blockers,
+        })
+    return {'target': target, 'person': person(), 'syncInfo': sync_info, 'items': items}
+
+
 def console_json(board: Board, args) -> dict:
     """What the console pane draws, from one snapshot: health counts, the user's ready items, this session's holds, the
     sessions and every hold with its idle or gone mark. `crs` lists the requests waiting for the user and those in work;
@@ -4471,21 +4530,25 @@ def console_json(board: Board, args) -> dict:
     views = health_views(board, args.root)  # counts and forYou only: health's deviations, claimable kinds and milestones are not read
     queue = accept_queue(board)
     listed, answering, queued = console_crs(board, queue)
-    return {**({'sync': (shared.problem() or shared.store_warning()), 'queueLine': queue_line(board, args.root)} if shared else {}),
-            'noBoard': False, 'prefix': board_prefix(),
-            'counts': {**console_counts(board, views, position),
-                       'deferred': sum(1 for issue in board.scoped(args.root) if issue['status'] == 'deferred')},  # the backlog, any type
-            'forYou': [item_json(board, issue) for issue in sorted(views['user'][1], key=by_priority)
-                       if not step_blocked(board, 'user', issue) and not held_by_a_session(issue)],  # the ready part of forUser
-            'items': [item for item in mine_json(board, args)['items'] if item['type'] != CR_TYPE],  # held CRs show in crs
-            'crs': crs_json(board, listed, queue), 'waitingOnYou': answering, 'queued': queued,
-            'sessions': position['sessions'],
-            'held': [{'id': h['id'], 'holder': h['holder'], 'mark': h['mark'], 'status': h['status']} for h in position['held']]}
+    result = {**({'sync': (shared.problem() or shared.store_warning()), 'queueLine': queue_line(board, args.root)} if shared else {}),
+              'noBoard': False, 'prefix': board_prefix(),
+              'counts': {**console_counts(board, views, position),
+                         'deferred': sum(1 for issue in board.scoped(args.root) if issue['status'] == 'deferred')},  # the backlog, any type
+              'forYou': [item_json(board, issue) for issue in sorted(views['user'][1], key=by_priority)
+                         if not step_blocked(board, 'user', issue) and not held_by_a_session(issue)],  # the ready part of forUser
+              'items': [item for item in mine_json(board, args)['items'] if item['type'] != CR_TYPE] if acting() is not None else [],  # held CRs show in crs; a person's terminal holds none
+              'crs': crs_json(board, listed, queue), 'waitingOnYou': answering, 'queued': queued,
+              'sessions': position['sessions'],
+              'held': [{'id': h['id'], 'holder': h['holder'], 'mark': h['mark'], 'status': h['status']} for h in position['held']]}
+    if getattr(args, 'full', False):
+        result['full'] = console_full_json(board, args)
+    return result
 
 
-def no_board_json() -> dict:
+def no_board_json(full: bool = False) -> dict:
     """`board console` outside a board: the same shape, empty. Not an error; a bd failure on a board still is one."""
-    return {'noBoard': True, 'counts': None, 'forYou': [], 'items': [], 'crs': [], 'waitingOnYou': 0, 'queued': 0, 'prefix': None, 'sessions': [], 'held': []}
+    base = {'noBoard': True, 'counts': None, 'forYou': [], 'items': [], 'crs': [], 'waitingOnYou': 0, 'queued': 0, 'prefix': None, 'sessions': [], 'held': []}
+    return {**base, 'full': None} if full else base
 
 
 def has_board() -> bool:
@@ -10793,6 +10856,7 @@ def build_parser():
     add('mine', 'items held by this session and its workers', mine, [scope, listing])
     sub = add('console', 'JSON for the console pane from one snapshot: {noBoard, prefix, counts, forYou, items (mine), crs, waitingOnYou, queued, sessions, held (position, with status)}, and sync, queueLine on a shared board',
               console, [scope])
+    sub.add_argument('--full', action='store_true', help='include full board items (with derived lifecycle/blockers), target branch and shared sync metadata for the web console')
     sub.set_defaults(items=set(), limit=0)
     sub = add('slot', 'run a command (a test run) niced under one unit of the machine-wide test pool of 5 (a full check takes 2): it waits until the unit is free and its exit '
               'status is the verb\'s; workers run targeted tests through it, after --', slot_command)
@@ -11112,12 +11176,12 @@ def run_command(argv: list[str]) -> int:
         try:
             # Status views read non-closed items. These read closed items too (check: closed decisions named in text;
             # wait, revise, release, supersede: a closed blocker or old record; move: a closed parent or record, refused by its rule) or comments (related, check).
-            scope = 'ids' if args.run in (show, route, send, field_export, field_apply) else 'all' if args.run in (related, check, check_replaces, wait_command, revise, record, release, supersede, ratify, landed, update_command, link_command, unlink_command, reopen_command, move_command, prune) \
+            scope = 'ids' if args.run in (show, route, send, field_export, field_apply) else 'all' if (args.run in (related, check, check_replaces, wait_command, revise, record, release, supersede, ratify, landed, update_command, link_command, unlink_command, reopen_command, move_command, prune) or (args.run is console and getattr(args, 'full', False))) \
                 else 'status'
             if args.run in (route, send):
                 attended_issues(None, args, args.command)  # refuse before reading
             if args.run is console and not has_board():
-                print(json.dumps(no_board_json(), indent=2, ensure_ascii=False))
+                print(json.dumps(no_board_json(getattr(args, 'full', False)), indent=2, ensure_ascii=False))
                 return 0
             board = Board.load(scope, args.ids if scope == 'ids' else None)
             if verb.git_reader:  # one read of the repository serves every change request

@@ -571,6 +571,11 @@ def run(uninstall: bool, no_mod: bool, dry: bool) -> int:
             note("the installed tools are pinned to the versioned %s; rerun the installer after removing or upgrading it." % pin)
         elif why == "none":
             note("no python3 on PATH is this interpreter; the installed tools are pinned to %s." % pin)
+    if not uninstall and not shutil.which("bun") and any(
+        re.fullmatch(r"\.agents/bin/[^/]+", r) and (here / "files" / r).read_bytes().split(b"\n", 1)[0] == b"#!/usr/bin/env bun"
+        for r in shipped
+    ):
+        note("bun not found on PATH; install bun (https://bun.sh) to run agents console and agents send.")
 
     # The PATH block goes in only with the user's yes at a terminal; otherwise the check after the install names the line.
     shell = user_shell()

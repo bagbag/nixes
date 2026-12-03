@@ -1,0 +1,4486 @@
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, unlinkSync, watch, writeFileSync } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import {
+  acceptText,
+  assignBoardItem,
+  canAcceptCr,
+  canUpdateCr,
+  copyToClipboard,
+  COUNT_GROUPS,
+  countText,
+  crCheckText,
+  crDetailsText,
+  crKind,
+  crMarks,
+  crPriorityText,
+  crRows,
+  crStageText,
+  crSummaryText,
+  crUnblocksText,
+  displayId,
+  fetchItemDetails,
+  fetchSnapshot,
+  discoverPtys,
+  getWatchPaths,
+  isCrAccepting,
+  isRoundOpen,
+  openCrReview,
+  pullsText,
+  recommendationMark,
+  refreshCr,
+  RELEASE_COMMAND,
+  requestReviewText,
+  resolveRepoRoot,
+  returnText,
+  reviewEditsRef,
+  roleText,
+  roundWords,
+  runNoun,
+  sendToPty,
+  skillPrefixForTool,
+  staleHolds,
+  staleSessions,
+  START_COMMAND,
+  suggestionText,
+  triggerBoardSync,
+  updateText,
+} from './data.ts'
+import type { ConsoleSnapshot } from './data.ts'
+import {
+  approveConsolidationRun,
+  consolidationRootDir,
+  exportBoardJsonl,
+  listConsolidationRuns,
+  previewConsolidation,
+  readConsolidationRun,
+  stageConsolidationForLead,
+  switchToSharedBoard,
+  updateConsolidationDecisions,
+} from './consolidate.ts'
+import type { ConsolidatePreviewResult, ConsolidationAction } from './consolidate.ts'
+import { fetchDecisionsSnapshot, readSourceSnippet } from './decisions.ts'
+import { fetchCrFileDiff, fetchCrReviewOverview } from './cr-review.ts'
+import { fetchKanbanSnapshot } from './kanban.ts'
+
+export function enrichSnapshot(snap: ConsoleSnapshot) {
+  const prefix = snap.board?.prefix ?? null
+  const shown = (id: string) => displayId(id, prefix)
+  const skillPrefix = skillPrefixForTool(snap.role?.tool)
+  const board = snap.board
+  const stale = board ? staleSessions(board) : new Set<string>()
+  const counts = board?.counts
+    ? COUNT_GROUPS.map(g => ({
+      group: g.key,
+      items: g.counts.map(([key, label]) => ({
+        key,
+        label,
+        ready: board.counts?.[key]?.ready ?? 0,
+        held: board.counts?.[key]?.held ?? 0,
+        waiting: board.counts?.[key]?.waiting ?? 0,
+        text: countText(board.counts?.[key]),
+      })),
+    }))
+    : []
+
+  const sessions = (board?.sessions ?? [])
+    .filter(s => !stale.has(s.actor))
+    .map(s => ({
+      ...s,
+      roleShort: roleText(s.role),
+      pullsShort: pullsText(s.pulls) || '· · ·',
+      pty: snap.ptyBySession[s.session] ?? null,
+      selected: s.session === snap.selectedSessionId,
+    }))
+
+  const crs = board
+    ? crRows(board.crs).map(({ cr, depth, branch }) => ({
+      ...cr,
+      displayId: shown(cr.id),
+      depth,
+      branch,
+      kind: crKind(cr),
+      stageText: crStageText(cr),
+      priorityText: crPriorityText(cr),
+      unblocksText: crUnblocksText(cr),
+      checkText: crCheckText(cr),
+      detailsText: crDetailsText(cr, prefix),
+      marks: crMarks(cr, prefix),
+      accepting: isCrAccepting(cr),
+      canAccept: canAcceptCr(cr),
+      canUpdate: canUpdateCr(cr, snap.isRoundRole, sessions.find(s => s.selected)?.pulls ?? []),
+      commands: {
+        accept: acceptText(cr, cr.tip, cr.baseTip, reviewEditsRef(cr)),
+        return: returnText(cr, reviewEditsRef(cr)),
+        review: requestReviewText(cr),
+        update: updateText(cr),
+      },
+    }))
+    : []
+
+  const forYou = (board?.forYou ?? []).map(item => ({
+    ...item,
+    displayId: shown(item.id),
+  }))
+
+  const heldItems = (board?.items ?? []).map(item => ({
+    ...item,
+    displayId: shown(item.id),
+  }))
+
+  const staleHoldList = board ? staleHolds(board, stale).map(h => ({ ...h, displayId: shown(h.id) })) : []
+
+  const round = snap.round
+  const roundView = round && isRoundOpen(round)
+    ? {
+      open: true as const,
+      noun: runNoun(round),
+      round: round.round,
+      title: round.title,
+      summary: round.summary,
+      words: roundWords(round),
+      waitingOnAnswer: round.batch !== null,
+      batchMarker: round.batch?.marker ?? null,
+      records: round.records.map(r => ({ ...r, displayId: shown(r.id) })),
+      questions: round.questions.map(q => ({
+        ...q,
+        displayBoard: q.board ? shown(q.board) : null,
+        mark: recommendationMark(q),
+      })),
+      log: round.log.slice(-12),
+    }
+    : {
+      open: false as const,
+      stopped: round?.stopped ?? null,
+      suggestions: snap.suggestions.map(s => (
+        s.kind === 'round'
+          ? {
+            ...s,
+            headline: suggestionText(s),
+            command: `${skillPrefix}${START_COMMAND} ${s.number}`,
+            leads: s.ids.map(id => ({ id, displayId: shown(id), title: s.idTitles[id] ?? '' })),
+          }
+          : s.kind === 'release'
+            ? { ...s, command: `${skillPrefix}${RELEASE_COMMAND}` }
+            : { ...s, command: '/compact' }
+      )),
+    }
+
+  return {
+    cwd: snap.cwd,
+    repoRoot: snap.repoRoot,
+    updatedAt: snap.updatedAt,
+    selectedSessionId: snap.selectedSessionId,
+    role: snap.role,
+    skillPrefix,
+    isRoundRole: snap.isRoundRole,
+    targetPty: snap.targetPty,
+    allPtys: snap.allPtys,
+    syncStatus: snap.syncStatus,
+    errors: snap.errors,
+    roundError: snap.roundError,
+    board: board
+      ? {
+        isMissing: board.isMissing,
+        prefix: board.prefix,
+        sync: board.sync,
+        queues: board.queues,
+        scratch: board.scratch,
+        crSummary: crSummaryText(board),
+        counts,
+        sessions,
+        staleHolds: staleHoldList,
+        heldItems,
+        crs,
+        forYou,
+      }
+      : null,
+    round: roundView,
+  }
+}
+
+const HTML = `<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agents Console</title>
+<style>
+  :root {
+    --bg: #0c0e12;
+    --panel: #141820;
+    --panel-alt: #191e28;
+    --border: #262d3b;
+    --text: #e6ebf5;
+    --muted: #8a95ab;
+    --lime: #d4ff3a;
+    --cyan: #38bdf8;
+    --blue: #60a5fa;
+    --green: #4ade80;
+    --yellow: #fbbf24;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 10px 16px;
+    background: rgba(12, 14, 18, 0.92);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { font-weight: 700; letter-spacing: 0.02em; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 999px; display: inline-block; }
+  .dot.ok { background: var(--lime); box-shadow: 0 0 8px rgba(212,255,58,0.6); }
+  .dot.off { background: var(--muted); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 9px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--panel);
+    font-size: 12px; color: var(--muted);
+  }
+  .pill.linked { border-color: rgba(212,255,58,0.45); color: var(--lime); }
+  .spacer { flex: 1; }
+  select, input[type=text] {
+    background: var(--panel); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 5px 8px; font-size: 12px; font-family: var(--sans);
+  }
+  button {
+    cursor: pointer; border-radius: 6px; font-size: 12px; font-weight: 600;
+    padding: 5px 10px; border: 1px solid var(--border);
+    background: var(--panel-alt); color: var(--text);
+    transition: border-color 0.15s, background 0.15s, transform 0.05s;
+  }
+  button:hover { border-color: #46536b; background: #222938; }
+  button:active { transform: translateY(1px); }
+  button.primary {
+    background: var(--lime); color: #0c0e12; border-color: var(--lime);
+  }
+  button.primary:hover { background: #e2ff72; border-color: #e2ff72; }
+  button.warn { border-color: rgba(251,191,36,0.45); color: var(--yellow); }
+  button.sm { padding: 3px 8px; font-size: 11px; }
+  button:disabled { opacity: 0.5; cursor: wait; }
+
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 14px 16px 40px; display: grid; gap: 14px; }
+  .grid-2 { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 14px; }
+  @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border);
+  }
+  .card-title { font-weight: 700; font-size: 13px; letter-spacing: 0.02em; text-transform: uppercase; color: #cbd5e1; }
+  .card-meta { color: var(--muted); font-size: 12px; }
+
+  .count-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .count-group-label {
+    width: 64px; font-size: 11px; text-transform: uppercase; color: var(--muted);
+    display: flex; align-items: center; font-weight: 600;
+  }
+  .stat {
+    background: var(--panel-alt); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 10px; min-width: 92px;
+  }
+  .stat .k { font-size: 11px; color: var(--muted); }
+  .stat .v { font-family: var(--mono); font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat.hi { border-color: rgba(212,255,58,0.4); }
+  .stat.hi .v { color: var(--lime); }
+
+  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+  th { text-align: left; color: var(--muted); font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--border); font-size: 11px; }
+  td { padding: 5px 6px; border-bottom: 1px solid rgba(38,45,59,0.5); }
+  tr.selected td { background: rgba(212,255,58,0.06); }
+  .st-active { color: var(--green); }
+  .st-idle { color: var(--yellow); }
+  .st-stopped { color: var(--red); }
+  .st-gone { color: var(--muted); }
+
+  .cr-row {
+    display: flex; flex-direction: column; gap: 4px;
+    padding: 8px 10px; border-radius: 8px; margin-bottom: 6px;
+    background: var(--panel-alt); border: 1px solid var(--border);
+    border-left-width: 4px;
+  }
+  .cr-row.kind-code { border-left-color: var(--cyan); }
+  .cr-row.kind-result { border-left-color: var(--blue); }
+  .cr-row.kind-in-work { border-left-color: var(--green); }
+  .cr-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cr-title { font-weight: 600; flex: 1; min-width: 180px; cursor: pointer; }
+  .cr-title:hover { color: var(--lime); }
+  .cr-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+  .badge { padding: 1px 6px; border-radius: 4px; background: rgba(255,255,255,0.05); font-family: var(--mono); font-size: 11px; }
+  .badge.ok { color: var(--green); background: rgba(74,222,128,0.1); }
+  .badge.warn { color: var(--yellow); background: rgba(251,191,36,0.12); }
+  .badge.err { color: var(--red); background: rgba(248,113,113,0.12); }
+  .badge.lime { color: var(--lime); background: rgba(212,255,58,0.12); }
+  .badge.cyan { color: var(--cyan); background: rgba(56,189,248,0.12); }
+
+  .proposal {
+    padding: 10px 12px; border-radius: 8px; margin-bottom: 8px;
+    background: var(--panel-alt); border: 1px solid var(--border);
+  }
+  .proposal.rec { border-color: rgba(212,255,58,0.45); }
+  .proposal-top { display: flex; align-items: flex-start; gap: 10px; }
+  .proposal-title { font-weight: 600; flex: 1; }
+  .proposal-summary { color: var(--muted); margin-top: 4px; font-size: 12px; }
+  .proposal-why { color: #9ec5fe; margin-top: 4px; font-size: 11.5px; }
+  .leads { margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--border); font-size: 12px; color: var(--muted); }
+
+  .item-row {
+    display: flex; align-items: center; gap: 8px; padding: 5px 6px;
+    border-bottom: 1px solid rgba(38,45,59,0.5); cursor: pointer;
+  }
+  .item-row:hover { background: rgba(255,255,255,0.03); }
+  .id-tag { font-family: var(--mono); color: var(--cyan); font-size: 11.5px; white-space: nowrap; }
+
+  .detail-box {
+    margin-top: 6px; padding: 8px 10px; border-radius: 6px;
+    background: #0d1016; border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; color: #cbd5e1;
+  }
+
+  .actions-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .quick-send { display: flex; gap: 6px; flex: 1; min-width: 240px; }
+  .quick-send input { flex: 1; font-family: var(--mono); }
+
+  .toast {
+    position: fixed; bottom: 68px; right: 18px; z-index: 95;
+    max-width: 520px; padding: 10px 14px; border-radius: 8px;
+    background: #1b2230; border: 1px solid var(--lime); color: var(--text);
+    box-shadow: 0 10px 32px rgba(0,0,0,0.55); font-size: 12.5px;
+    display: none;
+  }
+  .toast.show { display: block; }
+  .muted { color: var(--muted); }
+  .err-banner { background: rgba(248,113,113,0.12); border: 1px solid rgba(248,113,113,0.4); color: var(--red); padding: 8px 12px; border-radius: 8px; }
+
+  /* Topbar navigation tabs */
+  .nav-tabs {
+    display: inline-flex; gap: 2px; padding: 2px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  }
+  .nav-tab {
+    border: none; background: transparent; color: var(--muted);
+    padding: 5px 12px; border-radius: 6px; font-size: 12.5px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .nav-tab:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .nav-tab.active { background: var(--lime); color: #0c0e12; }
+  .nav-tab .tab-pill {
+    font-family: var(--mono); font-size: 10.5px; padding: 0 5px; border-radius: 999px;
+    background: rgba(255,255,255,0.12);
+  }
+  .nav-tab.active .tab-pill { background: rgba(12,14,18,0.18); color: #0c0e12; }
+
+  /* Board view (Kanban) */
+  .board-wrap { max-width: 100%; padding: 14px 16px 40px; display: grid; gap: 12px; }
+  .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .board-top-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .ms-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ms-chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 10px; border-radius: 8px; cursor: pointer;
+    background: var(--panel-alt); border: 1px solid var(--border); color: var(--text);
+    font-size: 12px; font-weight: 600;
+  }
+  .ms-chip:hover { border-color: #46536b; }
+  .ms-chip.active { border-color: var(--lime); background: rgba(212,255,58,0.09); color: var(--lime); }
+  .ms-prog { width: 54px; height: 5px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .ms-prog > i { display: block; height: 100%; background: var(--lime); }
+
+  .kanban {
+    display: grid; grid-auto-flow: column; grid-auto-columns: minmax(280px, 1fr);
+    gap: 12px; overflow-x: auto; align-items: start; padding-bottom: 8px;
+  }
+  .k-col {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    display: flex; flex-direction: column; max-height: calc(100vh - 210px); min-height: 220px;
+  }
+  .k-col-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; background: var(--panel); border-radius: 10px 10px 0 0; z-index: 2;
+  }
+  .k-col-title { font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; display: flex; align-items: center; gap: 7px; }
+  .k-dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; }
+  .k-col-body { padding: 8px; display: grid; gap: 8px; overflow-y: auto; align-content: start; }
+
+  .k-card {
+    background: var(--panel-alt); border: 1px solid var(--border); border-radius: 8px;
+    padding: 9px 10px; display: grid; gap: 6px; cursor: pointer;
+    transition: border-color 0.14s, opacity 0.14s, box-shadow 0.14s;
+  }
+  .k-card:hover { border-color: #46536b; }
+  .k-card.hl-dim { opacity: 0.35; }
+  .k-card.hl-selected { border-color: var(--lime); box-shadow: 0 0 0 1px rgba(212,255,58,0.45); opacity: 1; }
+  .k-card.hl-blocker { border-color: var(--red); box-shadow: 0 0 0 1px rgba(248,113,113,0.45); opacity: 1; }
+  .k-card.hl-unblocks { border-color: var(--cyan); box-shadow: 0 0 0 1px rgba(56,189,248,0.45); opacity: 1; }
+  .k-card.hl-conflict { border-color: var(--yellow); box-shadow: 0 0 0 1px rgba(251,191,36,0.65); opacity: 1; }
+  .pill.warn { border-color: rgba(251,191,36,0.5); color: var(--yellow); }
+  .pill.err { border-color: rgba(248,113,113,0.5); color: var(--red); }
+  .team-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-left: auto; justify-content: flex-end; }
+  .person-tag {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 700; font-family: var(--mono);
+    background: rgba(56,189,248,0.12); color: var(--cyan);
+  }
+  .person-tag.patrick { background: rgba(167,139,250,0.16); color: #c4b5fd; }
+  .person-tag.inbox { background: rgba(251,191,36,0.16); color: var(--yellow); }
+
+  .k-card-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .k-card-title { font-weight: 600; font-size: 12.5px; line-height: 1.35; color: var(--text); }
+  .k-card-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+
+  .k-agent-box {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+    padding: 5px 7px; border-radius: 6px; font-family: var(--mono); font-size: 11px;
+    background: rgba(74,222,128,0.08); border: 1px solid rgba(74,222,128,0.3);
+  }
+  .k-agent-box.kind-review { background: rgba(251,191,36,0.09); border-color: rgba(251,191,36,0.35); }
+  .k-agent-box.kind-plan { background: rgba(167,139,250,0.1); border-color: rgba(167,139,250,0.35); }
+  .k-agent-box.kind-refresh { background: rgba(56,189,248,0.09); border-color: rgba(56,189,248,0.35); }
+  .k-agent-box.stale { background: rgba(248,113,113,0.1); border-color: rgba(248,113,113,0.4); }
+
+  .badge.purple { color: #c4b5fd; background: rgba(167,139,250,0.14); }
+  .k-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px; }
+
+  /* Right-hand detail drawer */
+  .drawer-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 40; display: none;
+  }
+  .drawer-backdrop.open { display: block; }
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(500px, 94vw); z-index: 45;
+    background: var(--panel); border-left: 1px solid var(--border);
+    display: none; flex-direction: column; box-shadow: -12px 0 36px rgba(0,0,0,0.55);
+  }
+  .drawer.open { display: flex; }
+  .drawer-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: flex-start; gap: 10px;
+  }
+  .drawer-body { padding: 14px 16px 28px; overflow-y: auto; display: grid; gap: 12px; align-content: start; }
+  .drawer-sec-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 700; margin-bottom: 5px; }
+  .dep-chip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 6px;
+    background: var(--panel-alt); border: 1px solid var(--border); font-size: 11.5px; cursor: pointer;
+    margin: 0 5px 5px 0;
+  }
+  .dep-chip:hover { border-color: var(--lime); }
+  /* Subtle dark scrollbars for Board columns, horizontal Kanban, Decisions & Drawer */
+  .kanban, .k-col-body, .drawer-body, .dec-list, .dec-detail {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(138, 149, 171, 0.28) transparent;
+  }
+  .kanban::-webkit-scrollbar,
+  .k-col-body::-webkit-scrollbar,
+  .drawer-body::-webkit-scrollbar,
+  .dec-list::-webkit-scrollbar,
+  .dec-detail::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .kanban::-webkit-scrollbar-track,
+  .k-col-body::-webkit-scrollbar-track,
+  .drawer-body::-webkit-scrollbar-track,
+  .dec-list::-webkit-scrollbar-track,
+  .dec-detail::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .kanban::-webkit-scrollbar-thumb,
+  .k-col-body::-webkit-scrollbar-thumb,
+  .drawer-body::-webkit-scrollbar-thumb,
+  .dec-list::-webkit-scrollbar-thumb,
+  .dec-detail::-webkit-scrollbar-thumb {
+    background: rgba(138, 149, 171, 0.22);
+    border-radius: 999px;
+  }
+  .kanban:hover::-webkit-scrollbar-thumb,
+  .k-col-body:hover::-webkit-scrollbar-thumb,
+  .drawer-body:hover::-webkit-scrollbar-thumb,
+  .dec-list:hover::-webkit-scrollbar-thumb,
+  .dec-detail:hover::-webkit-scrollbar-thumb {
+    background: rgba(138, 149, 171, 0.42);
+  }
+  .kanban::-webkit-scrollbar-thumb:hover,
+  .k-col-body::-webkit-scrollbar-thumb:hover,
+  .drawer-body::-webkit-scrollbar-thumb:hover,
+  .dec-list::-webkit-scrollbar-thumb:hover,
+  .dec-detail::-webkit-scrollbar-thumb:hover {
+    background: rgba(212, 255, 58, 0.55);
+  }
+  .kanban::-webkit-scrollbar-corner,
+  .k-col-body::-webkit-scrollbar-corner,
+  .drawer-body::-webkit-scrollbar-corner,
+  .dec-list::-webkit-scrollbar-corner,
+  .dec-detail::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* Entscheidungen (Decisions) Split View */
+  .dec-wrap {
+    max-width: 1480px; margin: 0 auto; padding: 14px 16px 32px;
+    display: grid; grid-template-columns: 360px 1fr; gap: 14px; align-items: start;
+  }
+  @media (max-width: 980px) { .dec-wrap { grid-template-columns: 1fr; } }
+  .dec-sidebar {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    display: flex; flex-direction: column; max-height: calc(100vh - 90px);
+  }
+  .dec-sidebar-head {
+    padding: 10px 12px; border-bottom: 1px solid var(--border); display: grid; gap: 8px;
+  }
+  .dec-list { padding: 8px; display: grid; gap: 6px; overflow-y: auto; align-content: start; }
+  .dec-row {
+    padding: 9px 10px; border-radius: 8px; cursor: pointer;
+    background: var(--panel-alt); border: 1px solid var(--border);
+    display: grid; gap: 4px; transition: border-color 0.14s, background 0.14s;
+  }
+  .dec-row:hover { border-color: #46536b; }
+  .dec-row.active { border-color: var(--lime); background: rgba(212,255,58,0.06); }
+  .dec-detail {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px 18px; display: grid; gap: 14px; align-content: start;
+    max-height: calc(100vh - 90px); overflow-y: auto;
+  }
+  .dec-question-box {
+    padding: 12px 14px; border-radius: 8px;
+    background: rgba(56,189,248,0.07); border: 1px solid rgba(56,189,248,0.3);
+    font-size: 13.5px; line-height: 1.55;
+  }
+  .dec-section {
+    padding: 10px 12px; border-radius: 8px;
+    background: var(--panel-alt); border: 1px solid var(--border);
+    font-size: 12.5px; line-height: 1.55;
+  }
+  .dec-section.rec-box {
+    background: rgba(212,255,58,0.06); border-color: rgba(212,255,58,0.35);
+  }
+  .dec-options-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px;
+  }
+  .dec-opt-card {
+    padding: 11px 12px; border-radius: 8px; cursor: pointer;
+    background: var(--panel-alt); border: 1px solid var(--border);
+    display: grid; gap: 6px; align-content: start;
+    transition: border-color 0.15s, background 0.15s, transform 0.06s;
+  }
+  .dec-opt-card:hover { border-color: #46536b; background: #1e2533; }
+  .dec-opt-card.rec { border-color: rgba(212,255,58,0.4); }
+  .dec-opt-card.picked {
+    border-color: var(--lime); background: rgba(212,255,58,0.1);
+    box-shadow: 0 0 0 1px rgba(212,255,58,0.4);
+  }
+  .src-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 8px; border-radius: 6px; cursor: pointer;
+    background: #10151f; border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11.5px; color: var(--cyan);
+    margin: 0 6px 6px 0;
+  }
+  .src-chip:hover, .src-chip.open { border-color: var(--lime); color: var(--lime); }
+  .code-viewer {
+    margin-top: 6px; border-radius: 8px; overflow: hidden;
+    background: #0b0e14; border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11.5px; line-height: 1.48;
+  }
+  .code-viewer-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 5px 10px; background: #121722; border-bottom: 1px solid var(--border);
+    color: var(--muted); font-size: 11px;
+  }
+  .code-lines { overflow-x: auto; padding: 6px 0; }
+  .code-line { display: flex; padding: 0 10px; white-space: pre; }
+  .code-line.hl { background: rgba(212,255,58,0.12); }
+  .code-ln {
+    width: 44px; flex-shrink: 0; text-align: right; padding-right: 12px;
+    color: #55627a; user-select: none;
+  }
+  .code-line.hl .code-ln { color: var(--lime); font-weight: 700; }
+  .dec-reply-bar {
+    position: sticky; bottom: 0; padding: 10px 12px; border-radius: 8px;
+    background: rgba(20, 24, 32, 0.96); backdrop-filter: blur(8px);
+    border: 1px solid rgba(212,255,58,0.35);
+    display: grid; gap: 8px;
+  }
+  .live-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-family: var(--mono); font-size: 11px; color: var(--green);
+  }
+  .live-pill.off { color: var(--muted); }
+  .batch-banner {
+    padding: 8px 10px; border-radius: 8px;
+    background: rgba(212,255,58,0.1); border: 1px solid rgba(212,255,58,0.45);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px;
+  }
+
+  /* Team & Import Modal */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 60;
+    display: none; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: min(880px, 96vw); max-height: 90vh;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    display: flex; flex-direction: column; box-shadow: 0 20px 56px rgba(0,0,0,0.65);
+  }
+  .modal-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .modal-body {
+    padding: 14px 16px; overflow-y: auto; display: grid; gap: 14px; align-content: start;
+    scrollbar-width: thin; scrollbar-color: rgba(138, 149, 171, 0.28) transparent;
+  }
+  .dropzone {
+    border: 2px dashed var(--border); border-radius: 10px; padding: 18px 14px;
+    text-align: center; cursor: pointer; background: #10141d;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .dropzone:hover, .dropzone.drag { border-color: var(--lime); background: rgba(212,255,58,0.06); }
+  .imp-row {
+    display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 8px;
+    background: var(--panel-alt); border: 1px solid var(--border); margin-bottom: 6px;
+  }
+  .imp-row.cat-overlap { border-color: rgba(251,191,36,0.45); }
+  .imp-row.cat-duplicate { opacity: 0.65; }
+  .imp-row.cat-ignored { opacity: 0.5; }
+  .imp-progress {
+    display: grid; gap: 5px; padding: 8px 10px; border-radius: 8px;
+    background: #10151f; border: 1px solid var(--border); font-size: 12px;
+  }
+  .imp-progress-track {
+    width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden;
+  }
+  .imp-progress-fill {
+    height: 100%; background: var(--lime); border-radius: 999px;
+    transition: width 0.25s ease, background 0.2s ease;
+  }
+  .imp-progress-fill.err { background: var(--red); }
+  .imp-progress-fill.pulse { animation: impPulse 1.2s ease-in-out infinite; }
+  @keyframes impPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+  .con-wrap { max-width: 1560px; margin: 0 auto; padding: 14px 18px 92px; display: grid; gap: 12px; }
+  .con-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 1120px) { .con-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .con-step {
+    background: #10151f; border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px;
+    display: grid; gap: 4px;
+  }
+  .con-step.running { border-color: var(--lime); background: rgba(212,255,58,0.06); }
+  .con-step.done { border-color: rgba(52,211,153,0.45); }
+  .con-step.error { border-color: rgba(248,113,113,0.55); background: rgba(248,113,113,0.06); }
+  .con-step-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; font-weight: 600; }
+  .con-step-detail { font-size: 11px; color: var(--muted); line-height: 1.35; }
+  .con-kpi-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .con-kpi {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--panel-alt); color: var(--text);
+    cursor: pointer; font-size: 12px; font-weight: 600;
+  }
+  .con-kpi:hover { border-color: #3a465d; }
+  .con-kpi.active { border-color: var(--lime); background: rgba(212,255,58,0.12); color: var(--lime); }
+  .con-kpi.adopt.active { border-color: var(--green); background: rgba(52,211,153,0.14); color: var(--green); }
+  .con-kpi.merge.active { border-color: var(--amber); background: rgba(251,191,36,0.14); color: var(--amber); }
+  .con-kpi.reject.active { border-color: var(--red); background: rgba(248,113,113,0.14); color: var(--red); }
+  .con-log {
+    max-height: 150px; overflow-y: auto; background: #0d1118; border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-family: var(--mono); font-size: 11px; display: grid; gap: 3px;
+  }
+  .con-cluster { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); overflow: hidden; }
+  .con-cluster-head {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px;
+    background: #141a26; border-bottom: 1px solid var(--border); cursor: pointer;
+  }
+  .con-cluster-body { padding: 8px 10px; display: grid; gap: 6px; }
+  .con-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: start;
+    padding: 9px 10px; border-radius: 8px; background: var(--panel-alt); border: 1px solid var(--border);
+  }
+  @media (max-width: 980px) { .con-row { grid-template-columns: 1fr; } }
+  .con-row.act-adopt { border-left: 3px solid var(--green); }
+  .con-row.act-merge { border-left: 3px solid var(--amber); }
+  .con-row.act-reject { border-left: 3px solid var(--red); opacity: 0.72; }
+  .seg-group { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+  .seg-btn {
+    border: none; border-radius: 0; background: #10151f; color: var(--muted); padding: 4px 8px;
+    font-size: 11.5px; cursor: pointer; font-weight: 600;
+  }
+  .seg-btn + .seg-btn { border-left: 1px solid var(--border); }
+  .seg-btn:hover { background: #1d2433; color: var(--text); }
+  .seg-btn.active-adopt { background: rgba(52,211,153,0.22); color: var(--green); }
+  .seg-btn.active-merge { background: rgba(251,191,36,0.22); color: var(--amber); }
+  .seg-btn.active-reject { background: rgba(248,113,113,0.22); color: var(--red); }
+  .codex-finding {
+    padding: 8px 10px; border-radius: 8px; background: #10151f; border: 1px solid var(--border);
+    display: grid; gap: 4px; font-size: 12px;
+  }
+  .con-footer {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 35;
+    background: rgba(15,19,28,0.96); backdrop-filter: blur(8px);
+    border-top: 1px solid var(--border); padding: 10px 18px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between;
+  }
+
+  /* Full-Viewport CR Review Overlay (VS-Code-style Explorer + A|B Diff) */
+  .cr-modal {
+    width: min(1720px, 96vw); height: 93vh; max-height: 93vh;
+    background: #0d1118; border: 1px solid #2b3548; border-radius: 12px;
+    display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 24px 70px rgba(0,0,0,0.75);
+  }
+  .cr-head {
+    padding: 10px 14px; background: #141923; border-bottom: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;
+  }
+  .cr-body {
+    flex: 1; min-height: 0; display: grid; grid-template-columns: 310px minmax(0, 1fr);
+    overflow: hidden;
+  }
+  @media (max-width: 960px) {
+    .cr-body { grid-template-columns: 1fr; grid-template-rows: 220px minmax(0, 1fr); }
+  }
+  .cr-side {
+    background: #10151f; border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+  }
+  .cr-side-sec {
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .cr-side-sec.files { flex: 3; border-bottom: 1px solid var(--border); }
+  .cr-side-sec.commits { flex: 2; }
+  .cr-side-head {
+    padding: 8px 10px; font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--muted); background: #131824;
+    border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    flex-shrink: 0;
+  }
+  .cr-side-list {
+    flex: 1; overflow-y: auto; padding: 6px; display: grid; gap: 2px; align-content: start;
+    scrollbar-width: thin; scrollbar-color: rgba(138, 149, 171, 0.28) transparent;
+  }
+  .cr-folder {
+    padding: 4px 6px; font-size: 11px; color: var(--muted); font-family: var(--mono);
+    cursor: pointer; border-radius: 5px; display: flex; align-items: center; gap: 5px; user-select: none;
+  }
+  .cr-folder:hover { background: rgba(255,255,255,0.04); color: var(--text); }
+  .cr-file {
+    display: grid; grid-template-columns: 16px 16px minmax(0, 1fr) auto; align-items: center; gap: 5px;
+    padding: 5px 6px 5px 14px; border-radius: 6px; cursor: pointer; font-size: 12px;
+    border: 1px solid transparent;
+  }
+  .cr-file:hover { background: rgba(255,255,255,0.05); }
+  .cr-file.active { background: rgba(212,255,58,0.1); border-color: rgba(212,255,58,0.4); }
+  .cr-file.reviewed { opacity: 0.72; }
+  .cr-fstat { font-family: var(--mono); font-size: 10.5px; font-weight: 700; text-align: center; }
+  .cr-fstat.M { color: var(--amber); }
+  .cr-fstat.A { color: var(--green); }
+  .cr-fstat.D { color: var(--red); }
+  .cr-fstat.R, .cr-fstat.C { color: var(--blue); }
+  .cr-commit {
+    padding: 6px 8px; border-radius: 6px; cursor: pointer; display: grid; gap: 2px;
+    border: 1px solid transparent; font-size: 11.5px;
+  }
+  .cr-commit:hover { background: rgba(255,255,255,0.05); }
+  .cr-commit.active { background: rgba(212,255,58,0.1); border-color: rgba(212,255,58,0.4); }
+  .cr-main {
+    display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
+  }
+  .cr-summary {
+    background: #121722; border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .cr-summary-bar {
+    padding: 7px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    cursor: pointer; font-size: 12px; font-weight: 600; background: #151b28;
+  }
+  .cr-summary-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+    padding: 10px 12px; max-height: 220px; overflow-y: auto; font-size: 12px; line-height: 1.45;
+    scrollbar-width: thin; scrollbar-color: rgba(138, 149, 171, 0.28) transparent;
+  }
+  @media (max-width: 1100px) { .cr-summary-grid { grid-template-columns: 1fr; } }
+  .cr-diff-bar {
+    padding: 7px 12px; background: #141a26; border-bottom: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; font-size: 12px;
+  }
+  .cr-diff-scroll {
+    flex: 1; min-height: 0; overflow: auto; background: #0b0f17;
+    scrollbar-width: thin; scrollbar-color: rgba(138, 149, 171, 0.35) transparent;
+  }
+  .diff-tbl {
+    width: 100%; border-collapse: collapse; table-layout: fixed;
+    font-family: var(--mono); font-size: 12px; line-height: 1.5;
+  }
+  .diff-tbl td { padding: 0 8px; vertical-align: top; border-bottom: 1px solid rgba(255,255,255,0.025); }
+  .diff-ln {
+    width: 48px; text-align: right; color: #5c6a82; user-select: none; cursor: pointer;
+    padding: 0 6px !important; border-right: 1px solid #1e2636; position: relative; font-variant-numeric: tabular-nums;
+  }
+  .diff-ln:hover { background: rgba(212,255,58,0.14); color: var(--lime); }
+  .diff-ln:hover::before { content: '+'; position: absolute; left: 4px; color: var(--lime); font-weight: 700; }
+  .diff-code {
+    white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; tab-size: 2;
+  }
+  .diff-sep { border-right: 1px solid #263146; }
+  .diff-hunk td {
+    background: #131c2e; color: #7aa2f7; padding: 4px 10px; font-size: 11px;
+    border-top: 1px solid #24324d; border-bottom: 1px solid #24324d;
+  }
+  .diff-del { background: rgba(248,113,113,0.11); }
+  .diff-add { background: rgba(52,211,153,0.11); }
+  .diff-empty { background: rgba(255,255,255,0.018); }
+  .diff-ln.diff-del { background: rgba(248,113,113,0.18); color: #fca5a5; }
+  .diff-ln.diff-add { background: rgba(52,211,153,0.18); color: #86efac; }
+  mark.wd-del { background: rgba(248,113,113,0.34); color: inherit; border-radius: 2px; padding: 0 1px; }
+  mark.wd-add { background: rgba(52,211,153,0.32); color: inherit; border-radius: 2px; padding: 0 1px; }
+  .diff-note-row td { background: #191810; padding: 6px 12px !important; border-top: 1px solid rgba(251,191,36,0.35); border-bottom: 1px solid rgba(251,191,36,0.35); }
+  .diff-note-card {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-family: var(--sans); font-size: 12px; color: #fde68a;
+  }
+  /* Offline VS-Code Dark+ inspired syntax colors */
+  .tok-cm { color: #6b7a90; font-style: italic; }
+  .tok-str { color: #ce9178; }
+  .tok-kw { color: #c586c0; }
+  .tok-type { color: #4ec9b0; }
+  .tok-fn { color: #dcdcaa; }
+  .tok-num { color: #b5cea8; }
+  .tok-tag { color: #569cd6; }
+  .tok-attr { color: #9cdcfe; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <span id="ptyDot" class="dot off"></span>
+      <span>Agents Console</span>
+    </div>
+    <nav class="nav-tabs" aria-label="Ansichten">
+      <button id="tab-dashboard" class="nav-tab active" onclick="setTab('dashboard')">Dashboard</button>
+      <button id="tab-board" class="nav-tab" onclick="setTab('board')">Board <span id="boardTabBadge" class="tab-pill">·</span></button>
+      <button id="tab-decisions" class="nav-tab" onclick="setTab('decisions')">Entscheidungen <span id="decTabBadge" class="tab-pill">·</span></button>
+      <button id="tab-consolidate" class="nav-tab" onclick="setTab('consolidate')">Konsolidierung <span id="conTabBadge" class="tab-pill">·</span></button>
+    </nav>
+    <span id="ptyBadge" class="pill">Checking…</span>
+    <span id="syncBadge" class="pill" title="GitHub Board-Sync Status" style="display:none;"></span>
+    <span id="gitDriftBadge" class="pill" title="Abgleich Zielbranch gegen Remote" style="display:none;"></span>
+    <button id="syncNowBtn" class="sm" onclick="doBoardSync()" title="Sofort-Sync mit geteiltem Board + git fetch" style="display:none;">⇅ Sync</button>
+    <select id="sessionSelect" title="Active session"></select>
+    <span class="spacer"></span>
+    <span id="liveBadge" class="live-pill off" title="Automatische Live-Updates">● Connecting</span>
+    <span id="updatedAt" class="muted" style="font-family:var(--mono);font-size:11.5px;"></span>
+    <button id="refreshBtn" onclick="refreshActive()">↻ Refresh</button>
+  </div>
+
+  <div id="view-dashboard" class="wrap">
+    <div id="errorsBox"></div>
+
+    <!-- Actions bar -->
+    <div class="card">
+      <div class="actions-bar">
+        <button class="primary" onclick="sendSkill('release-round', true)">Release Round</button>
+        <button onclick="sendSkill('step-back')">Step Back</button>
+        <button onclick="sendSkill('ground')">Ground</button>
+        <button onclick="sendCmd('/compact')">Compact</button>
+        <button onclick="sendSkill('retro')">Retro</button>
+        <form class="quick-send" onsubmit="sendCustom(event)">
+          <input id="customCmd" type="text" placeholder="Befehl an Lead-Session senden (z. B. /role lead oder /start-round 1)…" />
+          <button type="submit">Send ↵</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <!-- Left column: Board + Sessions + For You -->
+      <div style="display:grid;gap:14px;align-content:start;">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Board</span>
+            <span id="boardMeta" class="card-meta"></span>
+          </div>
+          <div id="countsBox"></div>
+          <div id="noticesBox" style="margin-top:6px;display:grid;gap:4px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Sessions &amp; Workers</span>
+            <span id="sessionsMeta" class="card-meta"></span>
+          </div>
+          <div id="sessionsBox"></div>
+          <div id="agentPushPanel" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:grid;gap:8px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+              <span class="muted" style="font-size:11.5px;font-weight:600;text-transform:uppercase;">Agent-Push:</span>
+              <select id="pushTargetSelect" style="min-width:220px;"></select>
+              <button class="sm" type="button" onclick="pushQuick('watch')">Watch-Loop starten</button>
+              <button class="sm" type="button" onclick="pushQuick('next')">Next prüfen</button>
+            </div>
+            <form class="quick-send" onsubmit="sendToAgent(event)">
+              <input id="agentPushInput" type="text" placeholder="Auftrag / Start- oder Review-Befehl gezielt an den gewählten Agent senden…" />
+              <button class="primary" type="submit">Push ↵</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Change Requests</span>
+            <span id="crMeta" class="card-meta"></span>
+          </div>
+          <div id="crsBox"></div>
+        </div>
+      </div>
+
+      <!-- Right column: Round / Proposals + For You -->
+      <div style="display:grid;gap:14px;align-content:start;">
+        <div class="card">
+          <div class="card-head">
+            <span id="roundTitle" class="card-title">Round</span>
+            <span id="roundMeta" class="card-meta"></span>
+          </div>
+          <div id="roundBox"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">For You (Gates &amp; Checks)</span>
+            <button id="toggleForYou" class="sm" onclick="toggleForYou()">Show all</button>
+          </div>
+          <div id="forYouBox"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Board (Kanban) View -->
+  <div id="view-board" class="board-wrap" style="display:none;">
+    <div class="card">
+      <div class="board-top-row">
+        <div id="msFilterBar" class="ms-bar"></div>
+        <div id="teamFilterBar" class="team-bar"></div>
+      </div>
+      <div class="filter-bar">
+        <select id="boardTypeFilter" onchange="boardFilter.type=this.value;renderBoard()">
+          <option value="top_cr_dec">CRs + Entscheidungen (Standard)</option>
+          <option value="cr">Nur Change Requests</option>
+          <option value="decision">Nur Entscheidungen</option>
+          <option value="tasks">Tasks &amp; Gates</option>
+          <option value="all">Alle Einzel-Items</option>
+        </select>
+        <select id="boardQueueFilter" onchange="boardFilter.queue=this.value;renderBoard()">
+          <option value="">Alle Queues</option>
+        </select>
+        <select id="boardTopicFilter" onchange="boardFilter.topic=this.value;renderBoard()">
+          <option value="">Alle Topics</option>
+        </select>
+        <input id="boardSearch" type="text" placeholder="Suche nach ID, Titel, Agent, Worker, Topic…" style="min-width:240px;flex:1;" oninput="boardFilter.q=this.value;renderBoard()" />
+        <label class="pill" style="cursor:pointer;"><input id="toggleDeferredCol" type="checkbox" onchange="boardFilter.showDeferred=this.checked;renderBoard()" /> Zurückgestellt</label>
+        <label class="pill" style="cursor:pointer;"><input id="toggleDoneCol" type="checkbox" onchange="boardFilter.showDone=this.checked;renderBoard()" /> Erledigt</label>
+        <button id="clearHlBtn" class="sm warn" style="display:none;" onclick="clearHighlight()">Highlight lösen</button>
+        <span id="boardCountMeta" class="muted" style="font-family:var(--mono);font-size:11.5px;"></span>
+      </div>
+    </div>
+    <div id="boardErrorBox"></div>
+    <div id="kanbanGrid" class="kanban"></div>
+  </div>
+
+  <!-- Entscheidungen (Decisions Context) View -->
+  <div id="view-decisions" class="dec-wrap" style="display:none;">
+    <section class="dec-sidebar">
+      <div class="dec-sidebar-head">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span class="card-title">Offene Entscheidungen</span>
+          <span id="decCountMeta" class="muted" style="font-family:var(--mono);font-size:11px;"></span>
+        </div>
+        <div id="decFilterBar" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
+        <input id="decSearch" type="text" placeholder="Suche Frage, ID, CR, Datei…" oninput="decFilter.q=this.value;renderDecisions()" />
+        <div id="decBatchBanner"></div>
+      </div>
+      <div id="decList" class="dec-list"></div>
+    </section>
+    <section id="decDetailPane" class="dec-detail">
+      <div class="muted">Wähle links eine Entscheidung, um den vollständigen Kontext, Code-Belege und Optionen zu sehen.</div>
+    </section>
+  </div>
+
+  <!-- Konsolidierung (Live 4-Stufen-Prüfung & Freigabe) View -->
+  <div id="view-consolidate" class="con-wrap" style="display:none;">
+    <div id="conMainBox">
+      <div class="card muted">Lade Konsolidierungs-Läufe…</div>
+    </div>
+  </div>
+  <div id="conStickyFooter" class="con-footer" style="display:none;"></div>
+
+  <!-- Slide-over Detail Drawer for Board Cards -->
+  <div id="drawerBackdrop" class="drawer-backdrop" onclick="closeDrawer()"></div>
+  <aside id="detailDrawer" class="drawer" aria-label="Item-Details">
+    <div class="drawer-head">
+      <div style="flex:1;min-width:0;">
+        <div id="drawerTopMeta" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:5px;"></div>
+        <div id="drawerTitle" style="font-weight:700;font-size:14px;"></div>
+      </div>
+      <button class="sm" onclick="closeDrawer()" title="Schließen (Esc)">✕</button>
+    </div>
+    <div id="drawerBody" class="drawer-body"></div>
+  </aside>
+
+  <!-- Team & Board Consolidation Modal -->
+  <div id="importModalBackdrop" class="modal-backdrop" onclick="if(event.target===this) closeImportModal()">
+    <div class="modal" role="dialog" aria-label="Team-Onboarding und Board-Konsolidierung">
+      <div class="modal-head">
+        <span style="font-weight:700;font-size:14px;">⇪ Team-Onboarding, Export &amp; Board-Konsolidierung</span>
+        <button class="sm" onclick="closeImportModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="dec-section" style="display:grid;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <strong>1. Eigenes Board exportieren (1-Klick-Download vor Konsolidierung)</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="sm primary" onclick="downloadBoardExport('open')">⤓ Offene Items (.jsonl)</button>
+              <button class="sm" onclick="downloadBoardExport('open_deferred')">⤓ Offen + Zurückgestellt (.jsonl)</button>
+            </div>
+          </div>
+          <div class="muted" style="font-size:12px;">
+            Lädt alle offenen Items dieses Boards als saubere <code>.jsonl</code>-Datei herunter — direkt zum Weitergeben für den geprüften Konsolidierungs-Abgleich.
+          </div>
+        </div>
+
+        <div class="dec-section" style="display:grid;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <strong>2. Auf gemeinsames GitHub-Board wechseln (nach Konsolidierung / neues Teammitglied)</strong>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <input id="joinPersonInput" type="text" value="" placeholder="Dein Name" style="width:120px;" oninput="renderJoinSnippet()" />
+              <button id="switchSharedBtn" class="sm warn" onclick="doSwitchToShared()">⇅ Altes Board sichern &amp; beitreten</button>
+              <button class="sm" onclick="copyJoinSnippet()">CLI kopieren</button>
+            </div>
+          </div>
+          <div id="switchSharedStatus" class="muted" style="font-size:12px;"></div>
+          <div id="joinSnippetBox" class="detail-box" style="margin-top:0;"></div>
+        </div>
+
+        <div class="dec-section" style="display:grid;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <strong>3. Getrenntes Board konsolidieren (Dry-Run + Code/Daten/Codex-Prüfung)</strong>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <span class="muted" style="font-size:11.5px;">Quelle / Queue:</span>
+              <input id="importPersonInput" type="text" value="" placeholder="Name / Queue" style="width:130px;" />
+            </div>
+          </div>
+          <div class="muted" style="font-size:12px;">
+            Ziehe die exportierte <code>.jsonl</code>-Datei des anderen Entwicklers hier rein (rein lesender Trockenlauf; es wird nichts ungeprüft ins Board geschrieben).
+          </div>
+          <div id="importDropzone" class="dropzone" onclick="document.getElementById('importFileInput').click()"
+            ondragover="event.preventDefault();this.classList.add('drag')"
+            ondragleave="this.classList.remove('drag')"
+            ondrop="handleImportDrop(event)">
+            <div style="font-weight:600;margin-bottom:4px;">📄 JSONL-Exportdatei hier ablegen oder klicken zum Auswählen</div>
+            <div id="importFileMeta" class="muted" style="font-size:11.5px;">Unterstützt Board-Export JSONL (max. 50 MB)</div>
+            <input id="importFileInput" type="file" accept=".jsonl,.json,.txt" style="display:none;" onchange="handleImportFileInput(event)" />
+          </div>
+          <div id="importPreviewBox"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-Viewport CR Review Overlay Modal -->
+  <div id="crReviewModalBackdrop" class="modal-backdrop" style="z-index:70;padding:10px;" onclick="if(event.target===this) closeCrReviewModal()">
+    <div class="cr-modal" role="dialog" aria-modal="true" aria-label="Change Request Review">
+      <div id="crModalHead" class="cr-head"></div>
+      <div class="cr-body">
+        <aside class="cr-side">
+          <div class="cr-side-sec files">
+            <div class="cr-side-head">
+              <span>Dateien</span>
+              <span id="crReviewedCounter" style="font-family:var(--mono);color:var(--lime);">0/0</span>
+            </div>
+            <div style="padding:6px 6px 2px;">
+              <input id="crFileSearch" type="text" placeholder="Datei filtern…" style="width:100%;font-size:11.5px;padding:4px 7px;" oninput="crRev.fileFilter=this.value;renderCrSidebar()" />
+            </div>
+            <div id="crFileTree" class="cr-side-list"></div>
+          </div>
+          <div class="cr-side-sec commits">
+            <div class="cr-side-head">
+              <span>Git-Verlauf</span>
+              <span id="crCommitCounter" style="font-family:var(--mono);">0</span>
+            </div>
+            <div id="crCommitList" class="cr-side-list"></div>
+          </div>
+        </aside>
+        <section class="cr-main">
+          <div id="crSummaryBox" class="cr-summary"></div>
+          <div id="crDiffBar" class="cr-diff-bar"></div>
+          <div id="crDiffScroll" class="cr-diff-scroll"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-App Confirm Dialog (no native browser alert/confirm popups) -->
+  <div id="confirmModalBackdrop" class="modal-backdrop" style="z-index:80;" onclick="if(event.target===this) resolveConfirmDialog(false)">
+    <div class="modal" style="width:min(520px,94vw);" role="alertdialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+      <div class="modal-head">
+        <span id="confirmModalTitle" style="font-weight:700;font-size:14px;">Bestätigung</span>
+        <button class="sm" onclick="resolveConfirmDialog(false)" title="Abbrechen (Esc)">✕</button>
+      </div>
+      <div id="confirmModalBody" class="modal-body" style="font-size:12.5px;line-height:1.5;gap:10px;"></div>
+      <div style="padding:10px 16px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px;background:#10151f;border-radius:0 0 12px 12px;">
+        <button id="confirmModalCancelBtn" onclick="resolveConfirmDialog(false)">Abbrechen</button>
+        <button id="confirmModalOkBtn" class="primary" onclick="resolveConfirmDialog(true)">Bestätigen</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+<script>
+let state = null;
+let boardState = null;
+let decisionsState = null;
+let conState = null; // { runs: [...], activeRun: ConsolidationRunState | null }
+let selectedConRunId = null;
+const conFilter = { action: 'all', topic: '', type: '', status: '', q: '' };
+const collapsedConClusters = new Set();
+let showConLog = true;
+let showCodexPanel = true;
+let conPollTimer = null;
+let activeTab = (location.hash === '#board') ? 'board'
+  : (location.hash === '#decisions') ? 'decisions'
+  : (location.hash === '#consolidate') ? 'consolidate'
+  : 'dashboard';
+let selectedSession = null;
+let selectedPushTarget = null;
+let showAllForYou = false;
+const boardFilter = {
+  milestone: 'all',
+  team: 'all',
+  type: 'top_cr_dec',
+  queue: '',
+  topic: '',
+  q: '',
+  showDeferred: false,
+  showDone: false,
+  onlyConflicts: false,
+};
+const decFilter = { scope: 'all', q: '' };
+let selectedDecisionId = null;
+const pickedOptionByDec = new Map(); // decId -> { key, label }
+const noteByDec = new Map(); // decId -> string
+const stagedAnswers = new Map(); // decId -> { id, displayId, title, optionKey, optionLabel, note }
+const openSourceSnippets = new Set(); // key: containerId::path:start-end
+const sourceCache = new Map(); // key: path:start-end -> SourceSnippetResult
+let highlightedCardId = null;
+let drawerCardId = null;
+const detailCache = new Map();
+const openDetails = new Set();
+let toastTimer = null;
+let refreshInFlight = false;
+let refreshQueued = false;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 4500);
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  return res.json();
+}
+
+async function loadState(silent = false) {
+  const btn = document.getElementById('refreshBtn');
+  if (!silent) { btn.disabled = true; btn.textContent = '↻ Loading…'; }
+  try {
+    const q = selectedSession ? '?session=' + encodeURIComponent(selectedSession) : '';
+    state = await api('/api/state' + q);
+    render();
+  } catch (err) {
+    if (!silent) showToast('Refresh error: ' + err.message);
+  } finally {
+    if (!silent) { btn.disabled = false; btn.textContent = '↻ Refresh'; }
+  }
+}
+
+async function loadBoard(silent = false) {
+  const btn = document.getElementById('refreshBtn');
+  if (!silent) { btn.disabled = true; btn.textContent = '↻ Board…'; }
+  try {
+    boardState = await api('/api/board');
+    renderBoard();
+    updateBoardBadge();
+    if (drawerCardId) renderDrawer();
+  } catch (err) {
+    if (!silent) showToast('Board-Fehler: ' + err.message);
+  } finally {
+    if (!silent) { btn.disabled = false; btn.textContent = '↻ Refresh'; }
+  }
+}
+
+async function loadDecisions(silent = false) {
+  const btn = document.getElementById('refreshBtn');
+  if (!silent) { btn.disabled = true; btn.textContent = '↻ Fragen…'; }
+  try {
+    decisionsState = await api('/api/decisions');
+    updateDecisionsBadge();
+    if (activeTab === 'decisions') renderDecisions();
+    if (drawerCardId) renderDrawer();
+  } catch (err) {
+    if (!silent) showToast('Entscheidungen-Fehler: ' + err.message);
+  } finally {
+    if (!silent) { btn.disabled = false; btn.textContent = '↻ Refresh'; }
+  }
+}
+
+async function loadConsolidation(silent = false) {
+  const btn = document.getElementById('refreshBtn');
+  if (!silent && btn) { btn.disabled = true; btn.textContent = '↻ Konsolidierung…'; }
+  try {
+    const q = selectedConRunId ? '?runId=' + encodeURIComponent(selectedConRunId) : '';
+    conState = await api('/api/consolidate/runs' + q);
+    if (conState?.activeRun?.runId && !selectedConRunId) {
+      selectedConRunId = conState.activeRun.runId;
+    }
+    updateConBadge();
+    if (activeTab === 'consolidate') renderConsolidation();
+    const ph = conState?.activeRun?.phase;
+    if (ph === 'analyzing' || ph === 'codex_review') {
+      if (!conPollTimer) conPollTimer = setInterval(() => void loadConsolidation(true), 2500);
+    } else if (conPollTimer) {
+      clearInterval(conPollTimer);
+      conPollTimer = null;
+    }
+  } catch (err) {
+    if (!silent) showToast('Konsolidierung-Fehler: ' + err.message);
+  } finally {
+    if (!silent && btn) { btn.disabled = false; btn.textContent = '↻ Refresh'; }
+  }
+}
+
+async function refreshActive(silent = false) {
+  if (refreshInFlight) {
+    refreshQueued = true;
+    return;
+  }
+  refreshInFlight = true;
+  try {
+    await loadState(silent);
+    if (activeTab === 'board') await loadBoard(silent);
+    else if (activeTab === 'decisions') await loadDecisions(silent);
+    else if (activeTab === 'consolidate') await loadConsolidation(silent);
+    else {
+      if (decisionsState) await loadDecisions(true);
+      await loadConsolidation(true);
+    }
+  } finally {
+    refreshInFlight = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      void refreshActive(true);
+    }
+  }
+}
+
+function setTab(tab) {
+  activeTab = (tab === 'board' || tab === 'decisions' || tab === 'consolidate') ? tab : 'dashboard';
+  if (location.hash !== '#' + activeTab) history.replaceState(null, '', '#' + activeTab);
+  document.getElementById('view-dashboard').style.display = activeTab === 'dashboard' ? 'grid' : 'none';
+  document.getElementById('view-board').style.display = activeTab === 'board' ? 'grid' : 'none';
+  document.getElementById('view-decisions').style.display = activeTab === 'decisions' ? 'grid' : 'none';
+  document.getElementById('view-consolidate').style.display = activeTab === 'consolidate' ? 'grid' : 'none';
+  document.getElementById('conStickyFooter').style.display = (activeTab === 'consolidate' && conState?.activeRun) ? 'flex' : 'none';
+  document.getElementById('tab-dashboard').classList.toggle('active', activeTab === 'dashboard');
+  document.getElementById('tab-board').classList.toggle('active', activeTab === 'board');
+  document.getElementById('tab-decisions').classList.toggle('active', activeTab === 'decisions');
+  document.getElementById('tab-consolidate').classList.toggle('active', activeTab === 'consolidate');
+  if (activeTab === 'board') {
+    if (!boardState) void loadBoard();
+    else renderBoard();
+  } else if (activeTab === 'decisions') {
+    if (!decisionsState) void loadDecisions();
+    else renderDecisions();
+  } else if (activeTab === 'consolidate') {
+    void loadConsolidation();
+  }
+}
+
+function openDecisionInTab(id) {
+  selectedDecisionId = id;
+  closeDrawer();
+  setTab('decisions');
+  if (decisionsState) renderDecisions();
+}
+
+function openCardInBoard(id) {
+  setTab('board');
+  if (boardState) {
+    void openDrawer(id);
+  } else {
+    void loadBoard().then(() => openDrawer(id));
+  }
+}
+
+function updateBoardBadge() {
+  const el = document.getElementById('boardTabBadge');
+  if (!el) return;
+  if (boardState?.counts) {
+    const active = (boardState.counts.in_progress || 0) + (boardState.counts.review || 0) + (boardState.counts.accept || 0);
+    el.textContent = String(active);
+  } else if (state?.board?.crs) {
+    el.textContent = String(state.board.crs.length);
+  }
+}
+
+function updateDecisionsBadge() {
+  const el = document.getElementById('decTabBadge');
+  if (!el) return;
+  if (decisionsState?.counts) {
+    el.textContent = String(decisionsState.counts.total);
+    el.title = decisionsState.counts.blocking + ' blockieren Arbeit';
+  } else {
+    const qGroup = (state?.board?.counts || []).flatMap(g => g.items || []).find(i => i.key === 'questions');
+    if (qGroup) el.textContent = String(qGroup.ready || 0);
+  }
+}
+
+let confirmDialogResolve = null;
+function openConfirmDialog({ title, bodyHtml, confirmLabel = 'Bestätigen', cancelLabel = 'Abbrechen', tone = 'primary' }) {
+  if (confirmDialogResolve) confirmDialogResolve(false);
+  document.getElementById('confirmModalTitle').textContent = title || 'Bestätigung';
+  document.getElementById('confirmModalBody').innerHTML = bodyHtml || '';
+  const cancelBtn = document.getElementById('confirmModalCancelBtn');
+  const okBtn = document.getElementById('confirmModalOkBtn');
+  cancelBtn.textContent = cancelLabel;
+  okBtn.textContent = confirmLabel;
+  okBtn.className = tone === 'warn' ? 'warn' : 'primary';
+  document.getElementById('confirmModalBackdrop').classList.add('open');
+  setTimeout(() => okBtn.focus(), 10);
+  return new Promise(resolve => {
+    confirmDialogResolve = resolve;
+  });
+}
+
+function resolveConfirmDialog(accepted) {
+  document.getElementById('confirmModalBackdrop')?.classList.remove('open');
+  const fn = confirmDialogResolve;
+  confirmDialogResolve = null;
+  if (fn) fn(Boolean(accepted));
+}
+
+function knownPeople() {
+  const set = new Set();
+  if (state?.syncStatus?.person) set.add(state.syncStatus.person);
+  for (const q of boardState?.queues || []) set.add(q);
+  for (const q of decisionsState?.queues || []) set.add(q);
+  return [...set].sort();
+}
+
+function sendSkill(name, confirmFirst = false) {
+  const pfx = state?.skillPrefix || '/';
+  return sendCmd(pfx + name, confirmFirst);
+}
+
+async function sendCmd(text, confirmFirst = false, targetOpts = null, extraOpts = null) {
+  const isCustomTarget = targetOpts !== null;
+  const targetPty = isCustomTarget ? targetOpts.pty : state?.targetPty;
+  if (confirmFirst && targetPty) {
+    const label = isCustomTarget ? targetOpts.label : 'Lead-Session';
+    const ok = await openConfirmDialog({
+      title: 'Befehl an laufende Session senden?',
+      bodyHtml:
+        '<div>Ziel-Session: <strong>' + esc(label) + '</strong></div>' +
+        '<pre style="margin:0;padding:8px 10px;border-radius:8px;background:#0d1118;border:1px solid var(--border);white-space:pre-wrap;font-size:11.5px;">' + esc(text) + '</pre>',
+      confirmLabel: 'Jetzt senden',
+    });
+    if (!ok) return;
+  }
+  const payload = { text };
+  if (extraOpts?.paste) payload.paste = true;
+  if (extraOpts?.submit === false) payload.submit = false;
+  if (isCustomTarget) {
+    if (targetOpts.ptyPid) payload.ptyPid = targetOpts.ptyPid;
+    if (targetOpts.session) payload.session = targetOpts.session;
+  } else {
+    payload.session = state?.selectedSessionId ?? null;
+  }
+  const res = await api('/api/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.mode === 'pty') {
+    const label = res.name || res.tool || 'PTY';
+    showToast('✓ An ' + label + ' (PID ' + res.pid + ') gesendet: ' + text);
+  } else if (res.mode === 'clipboard') {
+    showToast('📋 In Zwischenablage kopiert (Ziel nicht via agents wrap gestartet): ' + text);
+  } else {
+    showToast('Fehler: ' + (res.error || 'unbekannt'));
+  }
+}
+
+function getPushTargets() {
+  const sessions = state?.board?.sessions ?? [];
+  const allPtys = state?.allPtys ?? [];
+  const usedSockets = new Set();
+  const list = [];
+  for (const s of sessions) {
+    if (s.pty?.socket) usedSockets.add(s.pty.socket);
+    const ptyTag = s.pty ? (' ●PTY' + (s.pty.name ? ':' + s.pty.name : '')) : ' (kein PTY)';
+    list.push({
+      key: 'session:' + s.session,
+      label: s.actor + ' · ' + s.roleShort + ' · ' + (s.tool || '?') + ' [' + s.pullsShort + ']' + ptyTag,
+      session: s.session,
+      ptyPid: s.pty?.pid ?? null,
+      pty: s.pty ?? null,
+      role: s.role,
+      pulls: s.pulls ?? [],
+      hasPty: Boolean(s.pty),
+    });
+  }
+  for (const p of allPtys) {
+    if (usedSockets.has(p.socket)) continue;
+    list.push({
+      key: 'pty:' + p.pid,
+      label: (p.name || p.tool || 'pty') + ' · PID ' + p.pid + ' ●PTY (unregistriert)',
+      session: null,
+      ptyPid: p.pid,
+      pty: p,
+      role: null,
+      pulls: [],
+      hasPty: true,
+    });
+  }
+  return list;
+}
+
+function selectPushTarget(key, focusInput = true) {
+  selectedPushTarget = key;
+  const sel = document.getElementById('pushTargetSelect');
+  if (sel) sel.value = key;
+  if (focusInput) {
+    const inp = document.getElementById('agentPushInput');
+    if (inp) inp.focus();
+  }
+}
+
+function prefillPushForCr(crId, kind) {
+  const targets = getPushTargets();
+  const wantPull = kind === 'review' ? 'review' : 'implement';
+  const match = targets.find(t => t.hasPty && t.pulls.includes(wantPull))
+    || targets.find(t => t.pulls.includes(wantPull))
+    || targets.find(t => t.hasPty)
+    || targets[0];
+  if (match) selectPushTarget(match.key, false);
+  const inp = document.getElementById('agentPushInput');
+  const prompt = kind === 'review'
+    ? 'Prüfe ' + crId + ' nach dem Review-Protokoll (Diff gegen Plan, Gate, Befunde).'
+    : 'Claim und implementiere ' + crId + ' exakt nach dem aktuellen Design-Feld auf dem Board.';
+  if (inp) {
+    inp.value = prompt;
+    inp.focus();
+  }
+  showToast('Auftrag für ' + crId + ' vorbereitet — prüfe das Ziel und drücke Push ↵');
+}
+
+function pushQuick(kind) {
+  const targets = getPushTargets();
+  const target = targets.find(t => t.key === selectedPushTarget) || targets[0];
+  if (!target) { showToast('Kein Ziel-Agent gefunden.'); return; }
+  const text = kind === 'watch'
+    ? 'Bleibe nach dem aktuellen Stand per agents board watch im Hintergrund im Loop und übernimm frei werdende Aufgaben deiner Rolle automatisch.'
+    : 'Prüfe agents board next und starte den nächsten freien Schritt deiner Rolle.';
+  void sendCmd(text, false, target);
+}
+
+function sendToAgent(ev) {
+  ev.preventDefault();
+  const inp = document.getElementById('agentPushInput');
+  const text = inp.value.trim();
+  if (!text) return;
+  const targets = getPushTargets();
+  const target = targets.find(t => t.key === selectedPushTarget) || targets[0];
+  if (!target) { showToast('Kein Ziel-Agent gefunden.'); return; }
+  inp.value = '';
+  void sendCmd(text, false, target);
+}
+
+function sendCustom(ev) {
+  ev.preventDefault();
+  const input = document.getElementById('customCmd');
+  const val = input.value.trim();
+  if (!val) return;
+  input.value = '';
+  void sendCmd(val, false);
+}
+
+async function openCr(id) {
+  await openCrReviewModal(id);
+}
+
+async function openCrWorktree(id) {
+  showToast('Öffne Review-Worktree für ' + id + '…');
+  const res = await api('/api/cr/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, session: state?.selectedSessionId ?? null }),
+  });
+  if (res.ok) showToast('✓ Worktree geöffnet (Pfad kopiert): ' + res.path);
+  else showToast('Open fehlgeschlagen: ' + res.error);
+}
+
+async function doRefreshCr(id) {
+  showToast('Refresh läuft für ' + id + '…');
+  const res = await api('/api/cr/refresh', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, session: state?.selectedSessionId ?? null }),
+  });
+  if (res.ok) {
+    showToast('✓ CR aktualisiert: ' + id);
+    void loadState();
+  } else {
+    showToast('Refresh fehlgeschlagen: ' + res.error);
+  }
+}
+
+async function doBoardSync() {
+  const btn = document.getElementById('syncNowBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '⇅ Sync…'; }
+  const remoteName = state?.syncStatus?.remote || 'origin';
+  const targetBranch = state?.syncStatus?.targetBranch || 'main';
+  showToast('Synchronisiere Board + prüfe ' + remoteName + '/' + targetBranch + '…');
+  try {
+    const res = await api('/api/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: state?.selectedSessionId ?? null }),
+    });
+    if (res.ok) {
+      const s = res.syncStatus;
+      const drift = s ? (' · ' + (s.targetBranch || targetBranch) + ' ↑' + s.gitAhead + ' ↓' + s.gitBehind) : '';
+      showToast('✓ Board-Sync abgeschlossen' + drift);
+      await refreshActive(true);
+    } else {
+      showToast('Sync-Fehler: ' + (res.error || 'unbekannt'));
+    }
+  } catch (err) {
+    showToast('Sync-Fehler: ' + err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '⇅ Sync'; }
+  }
+}
+
+async function assignItem(id, mode, person) {
+  const verb = mode === 'send' ? ('in Inbox von ' + person + ' senden') : ('in Queue ' + person + ' verschieben');
+  showToast(id + ' ' + verb + '…');
+  const res = await api('/api/assign', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, mode, person, session: state?.selectedSessionId ?? null }),
+  });
+  if (res.ok) {
+    showToast('✓ ' + id + ' → ' + (mode === 'send' ? 'Inbox ' : 'Queue ') + person);
+    detailCache.delete(id);
+    await refreshActive(true);
+  } else {
+    showToast('Zuweisung fehlgeschlagen: ' + (res.error || 'unbekannt'));
+  }
+}
+
+async function toggleDetail(id) {
+  if (openDetails.has(id)) {
+    openDetails.delete(id);
+    render();
+    return;
+  }
+  openDetails.add(id);
+  if (!detailCache.has(id)) {
+    detailCache.set(id, { loading: true });
+    render();
+    const res = await api('/api/item/' + encodeURIComponent(id) + (selectedSession ? '?session=' + encodeURIComponent(selectedSession) : ''));
+    detailCache.set(id, res);
+  }
+  render();
+}
+
+function toggleForYou() {
+  showAllForYou = !showAllForYou;
+  render();
+}
+
+function detailHtml(id) {
+  if (!openDetails.has(id)) return '';
+  const d = detailCache.get(id);
+  if (!d || d.loading) return '<div class="detail-box">Lade Details…</div>';
+  if (d.error && !d.slot) return '<div class="detail-box" style="color:var(--red)">' + esc(d.error) + '</div>';
+  const lines = d.slot ? [...d.slot.lines, '', d.slot.facts, d.slot.linked].filter(Boolean).join('\\n') : (d.plain || '');
+  return '<div class="detail-box">' + esc(lines) + '</div>';
+}
+
+function render() {
+  if (!state) return;
+
+  // Topbar
+  const dot = document.getElementById('ptyDot');
+  const badge = document.getElementById('ptyBadge');
+  if (state.targetPty) {
+    dot.className = 'dot ok';
+    badge.className = 'pill linked';
+    badge.textContent = 'PTY verbunden · ' + (state.targetPty.name || state.targetPty.tool || 'pty') + ' · PID ' + state.targetPty.pid;
+  } else {
+    const ptyCount = (state.allPtys || []).length;
+    dot.className = ptyCount > 0 ? 'dot ok' : 'dot off';
+    badge.className = ptyCount > 0 ? 'pill linked' : 'pill';
+    badge.textContent = ptyCount > 0
+      ? (ptyCount + ' Agent-PTY(s) verbunden · Lead ohne Wrapper')
+      : 'Copy-Fallback · starte Sessions mit agents wrap <tool> für Direkt-Push';
+  }
+  document.getElementById('updatedAt').textContent = 'Stand ' + new Date(state.updatedAt).toLocaleTimeString('de-DE');
+
+  // Sync & Git target-branch drift badges
+  const ss = state.syncStatus;
+  const syncEl = document.getElementById('syncBadge');
+  const syncBtn = document.getElementById('syncNowBtn');
+  const driftEl = document.getElementById('gitDriftBadge');
+  const targetBranch = ss?.targetBranch || 'main';
+  const remoteName = ss?.remote || 'origin';
+  if (syncBtn) {
+    syncBtn.style.display = ss?.shared ? 'inline-block' : 'none';
+  }
+  if (ss && syncEl) {
+    syncEl.style.display = 'inline-flex';
+    if (ss.shared) {
+      const pullTxt = ss.lastPullAt ? relTime(ss.lastPullAt) : 'unbekannt';
+      const mbWarn = ss.storeMb && ss.storeMb >= 800 ? (' · ' + ss.storeMb + ' MB') : '';
+      syncEl.className = 'pill ' + (ss.storeMb && ss.storeMb >= 950 ? 'warn' : 'linked');
+      syncEl.textContent = '⇅ Shared (' + remoteName + ') · ' + pullTxt + mbWarn;
+      syncEl.title = 'Person: ' + (ss.person || '?') + ' · Store: ' + (ss.storeMb ?? '?') + ' MB · Letzter Pull: ' + (ss.lastPullAt || '-');
+    } else {
+      syncEl.className = 'pill';
+      syncEl.textContent = 'Lokal (nicht geteilt)';
+    }
+  }
+  if (ss && driftEl) {
+    driftEl.style.display = 'inline-flex';
+    if (ss.gitAhead === 0 && ss.gitBehind === 0) {
+      driftEl.className = 'pill';
+      driftEl.textContent = targetBranch + ' = ' + remoteName;
+    } else {
+      const parts = [];
+      if (ss.gitAhead > 0) parts.push('↑' + ss.gitAhead + ' lokal');
+      if (ss.gitBehind > 0) parts.push('↓' + ss.gitBehind + ' auf ' + remoteName);
+      driftEl.className = 'pill ' + (ss.gitBehind > 0 ? 'err' : 'warn');
+      driftEl.textContent = targetBranch + ' ' + parts.join(' · ');
+      driftEl.title = ss.gitBehind > 0
+        ? remoteName + '/' + targetBranch + ' hat neue Commits — vor neuen Claims git pull --ff-only ' + remoteName + ' ' + targetBranch + ' ausführen'
+        : 'Lokale Commits auf ' + targetBranch + ' noch nicht gepusht — git push ' + remoteName + ' ' + targetBranch + ' teilen';
+    }
+  }
+
+  const sel = document.getElementById('sessionSelect');
+  const sessions = state.board?.sessions ?? [];
+  sel.innerHTML = sessions.map(s =>
+    '<option value="' + esc(s.session) + '"' + (s.selected ? ' selected' : '') + '>' +
+    esc(s.role + ' · ' + s.tool + ' · ' + s.actor + (s.pty ? ' ●PTY' : '')) + '</option>'
+  ).join('');
+  sel.onchange = () => { selectedSession = sel.value; void loadState(); };
+
+  // Errors
+  const errs = [...(state.errors || []), ...(state.roundError ? [state.roundError] : [])];
+  document.getElementById('errorsBox').innerHTML = errs.map(e => '<div class="err-banner">' + esc(e) + '</div>').join('');
+
+  // Board counts
+  const b = state.board;
+  document.getElementById('boardMeta').textContent = b?.prefix ? (b.prefix + ' · ' + state.repoRoot) : state.cwd;
+  if (!b || b.isMissing) {
+    document.getElementById('countsBox').innerHTML = '<div class="muted">Kein .beads-Board gefunden.</div>';
+  } else {
+    document.getElementById('countsBox').innerHTML = b.counts.map(g =>
+      '<div class="count-row"><div class="count-group-label">' + esc(g.group) + '</div>' +
+      g.items.map(it => {
+        const hi = it.ready > 0 && ['toAccept','toReview','decided'].includes(it.key);
+        return '<div class="stat' + (hi ? ' hi' : '') + '"><div class="k">' + esc(it.label) + '</div><div class="v">' + esc(it.text) + '</div></div>';
+      }).join('') + '</div>'
+    ).join('');
+    const notes = [];
+    if (b.sync) notes.push('<span class="badge warn">sync: ' + esc(b.sync) + '</span>');
+    if (b.queues) notes.push('<span class="badge">' + esc(b.queues) + '</span>');
+    if (b.scratch) notes.push('<span class="badge">' + esc(b.scratch.startsWith('scratch:') ? b.scratch : 'scratch: ' + b.scratch) + '</span>');
+    if (b.staleHolds.length > 0) {
+      notes.push('<span class="badge warn">stale holds: ' + esc(b.staleHolds.map(h => h.displayId + ' (' + h.actor + ')').join(', ')) + '</span>');
+    }
+    document.getElementById('noticesBox').innerHTML = notes.join('');
+  }
+
+  // Sessions
+  const ptyCount = (state.allPtys || []).length;
+  document.getElementById('sessionsMeta').textContent = sessions.length + ' live · ' + ptyCount + ' PTY';
+  document.getElementById('sessionsBox').innerHTML = sessions.length === 0
+    ? '<div class="muted">Keine aktiven Sessions registriert.</div>'
+    : '<table><thead><tr><th>Role</th><th>Tool</th><th>Actor</th><th>Pulls</th><th>Holds</th><th>Workers</th><th>State</th><th>PTY</th><th></th></tr></thead><tbody>' +
+      sessions.map(s =>
+        '<tr class="' + (s.selected ? 'selected' : '') + '" style="cursor:pointer" onclick="selectedSession=\\'' + esc(s.session) + '\\';loadState()">' +
+        '<td>' + esc(s.roleShort) + '</td>' +
+        '<td>' + esc(s.tool || '?') + '</td>' +
+        '<td style="color:var(--cyan)">' + esc(s.actor) + '</td>' +
+        '<td>' + esc(s.pullsShort) + '</td>' +
+        '<td>' + esc(s.holds) + '</td>' +
+        '<td>' + esc(s.workers ? (s.workers.active + '/' + s.workers.cap) : '-') + '</td>' +
+        '<td class="st-' + esc(s.state || 'gone') + '">' + esc(s.state || 'unknown') + '</td>' +
+        '<td>' + (s.pty ? '<span style="color:var(--lime)" title="PID ' + esc(s.pty.pid) + '">●' + (s.pty.name ? ' ' + esc(s.pty.name) : '') + '</span>' : '<span class="muted">·</span>') + '</td>' +
+        '<td><button class="sm" onclick="event.stopPropagation();selectPushTarget(\\'session:' + esc(s.session) + '\\', true)">Push</button></td>' +
+        '</tr>'
+      ).join('') + '</tbody></table>';
+
+  // Agent Push target dropdown
+  const pushTargets = getPushTargets();
+  const pushSel = document.getElementById('pushTargetSelect');
+  if (pushSel) {
+    if (!selectedPushTarget || !pushTargets.some(t => t.key === selectedPushTarget)) {
+      const def = pushTargets.find(t => t.hasPty && t.role !== 'lead')
+        || pushTargets.find(t => t.hasPty)
+        || pushTargets.find(t => t.role !== 'lead')
+        || pushTargets[0];
+      selectedPushTarget = def ? def.key : null;
+    }
+    pushSel.innerHTML = pushTargets.length === 0
+      ? '<option value="">Keine Agents verbunden</option>'
+      : pushTargets.map(t =>
+        '<option value="' + esc(t.key) + '"' + (t.key === selectedPushTarget ? ' selected' : '') + '>' + esc(t.label) + '</option>'
+      ).join('');
+    pushSel.onchange = () => { selectedPushTarget = pushSel.value; };
+  }
+
+  // Change Requests
+  document.getElementById('crMeta').textContent = b?.crSummary || '';
+  const crs = b?.crs ?? [];
+  document.getElementById('crsBox').innerHTML = crs.length === 0
+    ? '<div class="muted">Keine aktiven Change Requests in Arbeit oder Review.</div>'
+    : crs.map(cr => {
+      const kindCls = 'kind-' + String(cr.kind).replace(/\\s+/g, '-');
+      const btns = [];
+      if (cr.open) btns.push('<button class="sm" onclick="openCr(\\'' + esc(cr.id) + '\\')">Open</button>');
+      if (cr.canUpdate) btns.push('<button class="sm" onclick="doRefreshCr(\\'' + esc(cr.id) + '\\')">Refresh</button>');
+      if (cr.stage === 'open') btns.push('<button class="sm" onclick="prefillPushForCr(\\'' + esc(cr.id) + '\\', \\'implement\\')">Push → Impl</button>');
+      if (cr.stage === 'in_review') btns.push('<button class="sm" onclick="prefillPushForCr(\\'' + esc(cr.id) + '\\', \\'review\\')">Push → Review</button>');
+      if (cr.canAccept) btns.push('<button class="sm primary" onclick="sendCmd(' + esc(JSON.stringify(cr.commands.accept)) + ', true)">Accept</button>');
+      if (cr.accepting) btns.push('<button class="sm warn" onclick="sendCmd(' + esc(JSON.stringify(cr.commands.return)) + ')">Return</button>');
+      return '<div class="cr-row ' + kindCls + '" style="margin-left:' + (cr.depth * 14) + 'px">' +
+        '<div class="cr-top">' +
+          '<span class="id-tag" onclick="toggleDetail(\\'' + esc(cr.id) + '\\')" style="cursor:pointer">' + esc(cr.displayId) + '</span>' +
+          '<span class="cr-title" onclick="toggleDetail(\\'' + esc(cr.id) + '\\')">' + esc(cr.title) + '</span>' +
+          '<div style="display:flex;gap:5px;">' + btns.join('') + '</div>' +
+        '</div>' +
+        '<div class="cr-meta">' +
+          '<span class="badge ' + (cr.accepting ? 'lime' : 'warn') + '">' + esc(cr.stageText) + '</span>' +
+          '<span class="badge">' + esc(cr.priorityText) + '</span>' +
+          (cr.unblocksText ? '<span class="badge cyan">' + esc(cr.unblocksText) + '</span>' : '') +
+          (cr.milestone ? '<span class="badge">' + esc(cr.milestone) + '</span>' : '') +
+          (cr.checkText ? '<span class="badge ' + (cr.checkText.includes('fail') || cr.checkText.includes('conflict') ? 'err' : 'ok') + '">' + esc(cr.checkText) + '</span>' : '') +
+          (cr.holder ? '<span class="badge">held:' + esc(cr.holder) + '</span>' : '') +
+          cr.marks.map(m => '<span class="badge ' + (m.isProblem ? 'err' : 'warn') + '">' + esc(m.text) + '</span>').join('') +
+        '</div>' +
+        detailHtml(cr.id) +
+      '</div>';
+    }).join('');
+
+  // Round / Proposals
+  const r = state.round;
+  if (r.open) {
+    document.getElementById('roundTitle').textContent = r.noun + ' ' + (r.round || '');
+    document.getElementById('roundMeta').textContent = r.words || '';
+    const parts = [];
+    if (r.title) parts.push('<div style="font-weight:700;margin-bottom:4px;">' + esc(r.title) + '</div>');
+    if (r.summary) parts.push('<div class="muted" style="margin-bottom:8px;">' + esc(r.summary) + '</div>');
+    if (r.waitingOnAnswer) parts.push('<div class="badge warn" style="margin-bottom:8px;display:inline-block;">● Wartet auf deine Antwort (Batch ' + esc(r.batchMarker) + ')</div>');
+    for (const rec of r.records) {
+      parts.push('<div class="item-row"><span class="badge cyan">' + esc(rec.state) + '</span><span class="id-tag">' + esc(rec.displayId) + '</span><span>' + esc(rec.title) + '</span></div>');
+    }
+    for (const q of r.questions) {
+      const click = q.board ? ' onclick="toggleDetail(\\'' + esc(q.board) + '\\')"' : '';
+      const cls = q.status === 'answered' ? 'ok' : q.status === 'asked' ? 'lime' : q.status === 'ready' ? 'cyan' : 'warn';
+      parts.push('<div class="item-row"' + click + '>' +
+        '<span class="badge ' + cls + '">' + esc(q.status) + '</span>' +
+        '<span class="id-tag">' + esc(q.id) + '</span>' +
+        '<span style="flex:1">' + esc(q.title) + '</span>' +
+        (q.mark ? '<span class="badge">' + esc(q.mark.text) + '</span>' : '') +
+        (q.board ? '<button class="sm" onclick="event.stopPropagation();openDecisionInTab(\\'' + esc(q.board) + '\\')">Kontext →</button>' : '') +
+      '</div>' + (q.board ? detailHtml(q.board) : ''));
+    }
+    if (r.log.length > 0) {
+      parts.push('<div style="margin-top:10px;font-family:var(--mono);font-size:11.5px;color:var(--muted);">' +
+        r.log.map(l => '<div>' + esc(l.at) + ' ' + esc(l.text) + '</div>').join('') + '</div>');
+    }
+    document.getElementById('roundBox').innerHTML = parts.join('');
+  } else {
+    document.getElementById('roundTitle').textContent = 'Vorgeschlagene Runden';
+    document.getElementById('roundMeta').textContent = (r.suggestions?.length || 0) + ' Vorschläge';
+    if (!r.suggestions || r.suggestions.length === 0) {
+      document.getElementById('roundBox').innerHTML = '<div class="muted">Keine offene Runde und kein gespeicherter Vorschlag.</div>';
+    } else {
+      document.getElementById('roundBox').innerHTML = r.suggestions.map(s => {
+        if (s.kind === 'round') {
+          return '<div class="proposal' + (s.isRecommended ? ' rec' : '') + '">' +
+            '<div class="proposal-top">' +
+              '<div class="proposal-title">' + (s.isRecommended ? '<span class="badge lime" style="margin-right:6px;">Empfohlen</span>' : '') + esc(s.headline) + '</div>' +
+              '<button class="' + (s.isRecommended ? 'primary' : '') + ' sm" onclick="sendCmd(' + esc(JSON.stringify(s.command)) + ')">Start ' + esc(s.number) + '</button>' +
+            '</div>' +
+            (s.summary ? '<div class="proposal-summary">' + esc(s.summary) + '</div>' : '') +
+            (s.why ? '<div class="proposal-why">' + esc(s.why) + '</div>' : '') +
+            (s.leads?.length ? '<div class="leads">' + s.leads.map(l =>
+              '<div style="cursor:pointer" onclick="toggleDetail(\\'' + esc(l.id) + '\\')"><span class="id-tag">' + esc(l.displayId) + '</span> ' + esc(l.title) + '</div>' + detailHtml(l.id)
+            ).join('') + '</div>' : '') +
+          '</div>';
+        }
+        return '<div class="proposal"><div class="proposal-top"><div class="proposal-title">' + esc(s.command) + '</div><button class="primary sm" onclick="sendCmd(' + esc(JSON.stringify(s.command)) + ', true)">Ausführen</button></div></div>';
+      }).join('');
+    }
+  }
+
+  // For You
+  const fy = b?.forYou ?? [];
+  const cap = showAllForYou ? fy.length : Math.min(fy.length, 8);
+  document.getElementById('toggleForYou').textContent = showAllForYou ? 'Show less' : ('Show all (' + fy.length + ')');
+  document.getElementById('forYouBox').innerHTML = fy.length === 0
+    ? '<div class="muted">Nichts offen.</div>'
+    : fy.slice(0, cap).map(item =>
+      '<div class="item-row" onclick="toggleDetail(\\'' + esc(item.id) + '\\')">' +
+        '<span class="id-tag">' + esc(item.displayId) + '</span>' +
+        '<span class="badge">' + esc(item.type) + '</span>' +
+        '<span style="flex:1">' + esc(item.title) + '</span>' +
+      '</div>' + detailHtml(item.id)
+    ).join('');
+
+  updateBoardBadge();
+  updateDecisionsBadge();
+}
+
+/* ==================== Board (Kanban) View ==================== */
+
+const KANBAN_COLUMNS = [
+  { key: 'ready', label: 'Bereit', color: 'var(--cyan)' },
+  { key: 'in_progress', label: 'In Arbeit', color: 'var(--green)' },
+  { key: 'review', label: 'In Review', color: 'var(--yellow)' },
+  { key: 'accept', label: 'Abnahme', color: 'var(--lime)' },
+  { key: 'blocked', label: 'Blockiert', color: 'var(--red)' },
+  { key: 'deferred', label: 'Zurückgestellt', color: 'var(--muted)', optional: 'showDeferred' },
+  { key: 'done', label: 'Erledigt', color: '#64748b', optional: 'showDone' },
+];
+
+function relTime(iso) {
+  if (!iso) return '';
+  const diffMin = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+  if (diffMin < 1) return 'gerade eben';
+  if (diffMin < 60) return 'vor ' + diffMin + ' Min.';
+  const h = Math.round(diffMin / 60);
+  if (h < 48) return 'vor ' + h + ' Std.';
+  return 'vor ' + Math.round(h / 24) + ' T.';
+}
+
+function typeLabel(t) {
+  if (t === 'change-request') return 'CR';
+  if (t === 'decision') return 'Entscheidung';
+  if (t === 'gate') return 'Gate';
+  return t;
+}
+
+function clearHighlight() {
+  highlightedCardId = null;
+  renderBoard();
+}
+
+function pushFromBoard(crId, kind) {
+  const targets = getPushTargets();
+  const wantPull = kind === 'review' ? 'review' : 'implement';
+  const liveMatch = targets.filter(t => t.hasPty && t.pulls.includes(wantPull));
+  const prompt = kind === 'review'
+    ? 'Prüfe ' + crId + ' nach dem Review-Protokoll (Diff gegen Plan, Gate, Befunde).'
+    : 'Claim und implementiere ' + crId + ' exakt nach dem aktuellen Design-Feld auf dem Board.';
+  if (liveMatch.length === 1) {
+    void sendCmd(prompt, true, liveMatch[0]);
+    return;
+  }
+  setTab('dashboard');
+  prefillPushForCr(crId, kind);
+}
+
+function holderHtml(holder) {
+  if (!holder) return '';
+  const stale = holder.sessionState === 'gone' || holder.sessionState === 'stopped';
+  const kindBadgeCls = holder.workKind === 'review' ? 'warn'
+    : holder.workKind === 'plan' ? 'purple'
+    : holder.workKind === 'refresh' ? 'cyan' : 'ok';
+  const stateTxt = stale ? ('⚠ ' + holder.sessionState) : (holder.activeAt ? relTime(holder.activeAt) : holder.sessionState);
+  return '<div class="k-agent-box kind-' + esc(holder.workKind) + (stale ? ' stale' : '') + '">' +
+    '<span class="badge ' + kindBadgeCls + '">' + esc(holder.workKindLabel) + '</span>' +
+    '<span>' + esc(holder.tool) + ' · <strong style="color:var(--text)">' + esc(holder.actor) + '</strong></span>' +
+    '<span class="badge ' + (holder.executorMode === 'worker' ? 'cyan' : '') + '">' + esc(holder.executorLabel) + '</span>' +
+    '<span class="muted" style="margin-left:auto;">' + esc(stateTxt) + '</span>' +
+  '</div>';
+}
+
+function filterCards(cards) {
+  const q = boardFilter.q.trim().toLowerCase();
+  const me = state?.syncStatus?.person || null;
+  return cards.filter(c => {
+    if (boardFilter.milestone === 'none' && c.milestoneId !== null) return false;
+    if (boardFilter.milestone !== 'all' && boardFilter.milestone !== 'none' && c.milestoneId !== boardFilter.milestone) return false;
+
+    if (boardFilter.team === 'mine' && me && c.queue !== me && c.forPerson !== me) return false;
+    if (boardFilter.team === 'inbox' && !c.forPerson) return false;
+    if (boardFilter.team.startsWith('person:')) {
+      const target = boardFilter.team.slice('person:'.length);
+      if (c.queue !== target && c.forPerson !== target) return false;
+    }
+    if (boardFilter.onlyConflicts && !(c.zoneConflicts && c.zoneConflicts.length > 0)) return false;
+
+    if (boardFilter.type === 'top_cr_dec') {
+      if (c.level !== 'top') return false;
+      if (c.type !== 'change-request' && c.type !== 'decision') return false;
+    } else if (boardFilter.type === 'cr') {
+      if (c.type !== 'change-request') return false;
+    } else if (boardFilter.type === 'decision') {
+      if (c.type !== 'decision') return false;
+    } else if (boardFilter.type === 'tasks') {
+      if (c.type !== 'task' && c.type !== 'gate') return false;
+    }
+
+    if (boardFilter.queue && c.queue !== boardFilter.queue && c.forPerson !== boardFilter.queue) return false;
+    if (boardFilter.topic && !c.topics.includes(boardFilter.topic)) return false;
+
+    if (q) {
+      const hay = [
+        c.id, c.displayId, c.title, c.type, c.queue || '', c.forPerson || '',
+        ...(c.topics || []),
+        ...(c.zonePaths || []),
+        c.holder ? (c.holder.rawActor + ' ' + c.holder.tool + ' ' + c.holder.workKindLabel + ' ' + c.holder.executorLabel) : '',
+      ].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderBoard() {
+  const errBox = document.getElementById('boardErrorBox');
+  if (!boardState) {
+    document.getElementById('kanbanGrid').innerHTML = '<div class="muted" style="padding:16px;">Lade Kanban-Board…</div>';
+    return;
+  }
+  errBox.innerHTML = boardState.error ? '<div class="err-banner">' + esc(boardState.error) + '</div>' : '';
+
+  // Populate Queue and Topic filters (preserve selection)
+  const qSel = document.getElementById('boardQueueFilter');
+  const queues = boardState.queues || [];
+  qSel.innerHTML = '<option value="">Alle Queues</option>' + queues.map(q =>
+    '<option value="' + esc(q) + '"' + (boardFilter.queue === q ? ' selected' : '') + '>' + esc(q) + '</option>'
+  ).join('');
+
+  const tSel = document.getElementById('boardTopicFilter');
+  const topics = boardState.topics || [];
+  tSel.innerHTML = '<option value="">Alle Topics (' + topics.length + ')</option>' + topics.map(t =>
+    '<option value="' + esc(t) + '"' + (boardFilter.topic === t ? ' selected' : '') + '>#' + esc(t) + '</option>'
+  ).join('');
+
+  // Milestone bar
+  const msBar = document.getElementById('msFilterBar');
+  const msList = boardState.milestones || [];
+  const msChips = [
+    '<button class="ms-chip' + (boardFilter.milestone === 'all' ? ' active' : '') + '" onclick="boardFilter.milestone=\\'all\\';renderBoard()">Alle Meilensteine</button>',
+    ...msList.map(m => {
+      const pct = m.total > 0 ? Math.round(((m.done + m.accept) / m.total) * 100) : 0;
+      const openCount = m.total - m.done;
+      return '<button class="ms-chip' + (boardFilter.milestone === m.id ? ' active' : '') + '" onclick="boardFilter.milestone=\\'' + esc(m.id) + '\\';renderBoard()" title="' + esc(m.title) + '">' +
+        '<span>' + esc(m.title.split(':')[0]) + ' <span class="muted">(' + esc(m.displayId) + ')</span></span>' +
+        '<span class="ms-prog"><i style="width:' + pct + '%"></i></span>' +
+        '<span style="font-family:var(--mono);font-size:11px;">' + openCount + ' offen</span>' +
+      '</button>';
+    }),
+    '<button class="ms-chip' + (boardFilter.milestone === 'none' ? ' active' : '') + '" onclick="boardFilter.milestone=\\'none\\';renderBoard()">Ohne Meilenstein</button>',
+  ];
+  msBar.innerHTML = msChips.join('');
+
+  // Team quick-filter bar + Zone-conflict summary
+  const me = state?.syncStatus?.person || null;
+  const people = knownPeople();
+  const others = people.filter(p => p !== me);
+  const allCards = boardState.cards || [];
+  const inboxCount = allCards.filter(c => c.forPerson && c.column !== 'done' && c.column !== 'deferred').length;
+  const conflictsCount = boardState.conflictPairs || 0;
+  document.getElementById('teamFilterBar').innerHTML =
+    '<span class="muted" style="font-size:11px;font-weight:700;text-transform:uppercase;">Team:</span>' +
+    '<button class="sm' + (boardFilter.team === 'all' ? ' primary' : '') + '" onclick="boardFilter.team=\\'all\\';renderBoard()">Alle</button>' +
+    (me ? '<button class="sm' + (boardFilter.team === 'mine' ? ' primary' : '') + '" onclick="boardFilter.team=\\'mine\\';renderBoard()">Meine Queue (' + esc(me) + ')</button>' : '') +
+    others.map(p => '<button class="sm' + (boardFilter.team === ('person:' + p) ? ' primary' : '') + '" onclick="boardFilter.team=' + esc(JSON.stringify('person:' + p)) + ';renderBoard()">' + esc(p) + '</button>').join('') +
+    '<button class="sm' + (boardFilter.team === 'inbox' ? ' primary' : '') + '" onclick="boardFilter.team=\\'inbox\\';renderBoard()">Inbox / Übergaben (' + inboxCount + ')</button>' +
+    (conflictsCount > 0
+      ? '<button class="sm ' + (boardFilter.onlyConflicts ? 'primary' : 'warn') + '" onclick="boardFilter.onlyConflicts=!boardFilter.onlyConflicts;renderBoard()">⚠ ' + conflictsCount + ' Zonen-Überschneidung' + (conflictsCount === 1 ? '' : 'en') + '</button>'
+      : '<span class="badge ok">✓ 0 Zonen-Überschneidungen</span>') +
+    '<button class="sm" onclick="openImportModal()" title="Neues Teammitglied einbinden oder getrenntes Board per JSONL abgleichen">⇪ Team &amp; Import</button>';
+
+  const visibleCols = KANBAN_COLUMNS.filter(col => !col.optional || boardFilter[col.optional]);
+  const filtered = filterCards(allCards);
+  const shownCards = filtered.filter(c => visibleCols.some(col => col.key === c.column));
+  document.getElementById('boardCountMeta').textContent = shownCards.length + ' Karten · Stand ' + new Date(boardState.updatedAt).toLocaleTimeString('de-DE');
+  document.getElementById('clearHlBtn').style.display = highlightedCardId ? 'inline-block' : 'none';
+
+  // Dependency & conflict highlight sets
+  const hlCard = highlightedCardId ? allCards.find(c => c.id === highlightedCardId) : null;
+  const blockerSet = new Set((hlCard?.openBlockers || []).map(b => b.id));
+  const unblocksSet = new Set((hlCard?.unblocks || []).map(u => u.id));
+  const conflictSet = new Set((hlCard?.zoneConflicts || []).map(z => z.id));
+
+  const byCol = new Map(visibleCols.map(c => [c.key, []]));
+  for (const card of shownCards) {
+    const arr = byCol.get(card.column);
+    if (arr) arr.push(card);
+  }
+
+  document.getElementById('kanbanGrid').innerHTML = visibleCols.map(col => {
+    const list = byCol.get(col.key) || [];
+    const footerHint = col.key === 'deferred' && boardState.totals.deferredTotal > boardState.totals.deferredShown
+      ? '<div class="muted" style="font-size:11px;padding:4px 6px;">Zeige Top ' + boardState.totals.deferredShown + ' von ' + boardState.totals.deferredTotal + '</div>'
+      : col.key === 'done' && boardState.totals.doneTotal > boardState.totals.doneShown
+      ? '<div class="muted" style="font-size:11px;padding:4px 6px;">Zeige neueste ' + boardState.totals.doneShown + ' von ' + boardState.totals.doneTotal + '</div>'
+      : '';
+    return '<div class="k-col">' +
+      '<div class="k-col-head">' +
+        '<span class="k-col-title"><span class="k-dot" style="background:' + col.color + '"></span>' + esc(col.label) + '</span>' +
+        '<span class="badge">' + list.length + '</span>' +
+      '</div>' +
+      '<div class="k-col-body">' +
+        (list.length === 0 ? '<div class="muted" style="padding:8px 4px;font-size:12px;">Leer</div>' : list.map(c => {
+          let hlCls = '';
+          if (hlCard) {
+            if (c.id === hlCard.id) hlCls = ' hl-selected';
+            else if (conflictSet.has(c.id)) hlCls = ' hl-conflict';
+            else if (blockerSet.has(c.id)) hlCls = ' hl-blocker';
+            else if (unblocksSet.has(c.id)) hlCls = ' hl-unblocks';
+            else hlCls = ' hl-dim';
+          }
+          const prioCls = c.priority <= 1 ? 'err' : (c.priority === 2 ? 'warn' : '');
+          const acts = [];
+          if (c.type === 'change-request') {
+            if (c.column === 'ready') acts.push('<button class="sm" onclick="event.stopPropagation();pushFromBoard(\\'' + esc(c.id) + '\\', \\'implement\\')">Push → Impl</button>');
+            if (c.column === 'review') acts.push('<button class="sm" onclick="event.stopPropagation();pushFromBoard(\\'' + esc(c.id) + '\\', \\'review\\')">Push → Review</button>');
+            if (c.crActions?.open) acts.push('<button class="sm" onclick="event.stopPropagation();openCr(\\'' + esc(c.id) + '\\')">Open</button>');
+            if (c.crActions?.canAccept && c.crActions.acceptCmd) acts.push('<button class="sm primary" onclick="event.stopPropagation();sendCmd(' + esc(JSON.stringify(c.crActions.acceptCmd)) + ', true)">Accept</button>');
+            if (c.crActions?.accepting && c.crActions.returnCmd) acts.push('<button class="sm warn" onclick="event.stopPropagation();sendCmd(' + esc(JSON.stringify(c.crActions.returnCmd)) + ')">Return</button>');
+          }
+          return '<div class="k-card' + hlCls + '" onclick="openDrawer(\\'' + esc(c.id) + '\\')">' +
+            '<div class="k-card-top">' +
+              '<span class="id-tag">' + esc(c.displayId) + '</span>' +
+              '<span class="badge ' + prioCls + '">P' + esc(c.priority) + '</span>' +
+              '<span class="badge">' + esc(typeLabel(c.type)) + '</span>' +
+              (c.queue ? '<span class="person-tag' + (c.queue !== me ? ' patrick' : '') + '">' + esc(c.queue) + '</span>' : '') +
+              (c.planFirst ? '<span class="badge purple">plan_first</span>' : '') +
+              (c.choiceAwaiting ? '<span class="badge warn">ratify</span>' : '') +
+              (c.after ? '<span class="badge warn">after:' + esc(c.after) + '</span>' : '') +
+              (c.landingPending ? '<span class="badge cyan">landing</span>' : '') +
+              (c.forPerson ? '<span class="person-tag inbox">Inbox:' + esc(c.forPerson) + '</span>' : '') +
+              (c.openBlockers.length || c.unblocks.length || (c.zoneConflicts && c.zoneConflicts.length)
+                ? '<button class="sm" style="margin-left:auto;padding:1px 6px;" title="Abhängigkeiten & Zonen-Konflikte hervorheben" onclick="event.stopPropagation();highlightedCardId=(highlightedCardId===\\'' + esc(c.id) + '\\'?null:\\'' + esc(c.id) + '\\');renderBoard()">⛓</button>'
+                : '') +
+            '</div>' +
+            '<div class="k-card-title">' + esc(c.title) + '</div>' +
+            holderHtml(c.holder) +
+            '<div class="k-card-meta">' +
+              (c.childrenTotal > 0 ? '<span class="badge">' + c.childrenDone + '/' + c.childrenTotal + ' Items</span>' : '') +
+              (c.zoneConflicts && c.zoneConflicts.length > 0 ? '<span class="badge warn" title="' + esc(c.zoneConflicts.map(z => z.displayId + ': ' + z.sharedPaths.join(', ')).join(' | ')) + '">⚠ Zone mit ' + esc(c.zoneConflicts.map(z => z.displayId).join(', ')) + '</span>' : '') +
+              (c.openBlockers.length > 0 ? '<span class="badge err">wartet: ' + esc(c.openBlockers.slice(0, 2).map(b => b.displayId).join(', ')) + (c.openBlockers.length > 2 ? ' +' + (c.openBlockers.length - 2) : '') + '</span>' : '') +
+              (c.unblocks.length > 0 ? '<span class="badge cyan">entsperrt ' + c.unblocks.length + '</span>' : '') +
+              (c.checkResult ? '<span class="badge ' + (c.checkResult === 'pass' ? 'ok' : 'err') + '">check:' + esc(c.checkResult) + '</span>' : '') +
+              c.topics.slice(0, 2).map(t => '<span class="badge">#' + esc(t) + '</span>').join('') +
+            '</div>' +
+            (acts.length ? '<div class="k-actions">' + acts.join('') + '</div>' : '') +
+          '</div>';
+        }).join('')) +
+        footerHint +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+async function openDrawer(id) {
+  drawerCardId = id;
+  highlightedCardId = id;
+  renderBoard();
+  document.getElementById('drawerBackdrop').classList.add('open');
+  document.getElementById('detailDrawer').classList.add('open');
+  const card = (boardState?.cards || []).find(x => x.id === id);
+  if (card?.type === 'decision' && !decisionsState) {
+    void loadDecisions(true);
+  }
+  renderDrawer();
+  if (!detailCache.has(id)) {
+    detailCache.set(id, { loading: true });
+    renderDrawer();
+    try {
+      const res = await api('/api/item/' + encodeURIComponent(id) + (selectedSession ? '?session=' + encodeURIComponent(selectedSession) : ''));
+      detailCache.set(id, res);
+    } catch (err) {
+      detailCache.set(id, { error: err.message });
+    }
+    if (drawerCardId === id) renderDrawer();
+  }
+}
+
+function closeDrawer() {
+  drawerCardId = null;
+  document.getElementById('drawerBackdrop').classList.remove('open');
+  document.getElementById('detailDrawer').classList.remove('open');
+}
+
+function renderDrawer() {
+  if (!drawerCardId || !boardState) return;
+  const c = (boardState.cards || []).find(x => x.id === drawerCardId);
+  if (!c) {
+    document.getElementById('drawerTitle').textContent = drawerCardId;
+    document.getElementById('drawerTopMeta').innerHTML = '';
+    const d = detailCache.get(drawerCardId);
+    document.getElementById('drawerBody').innerHTML = d?.plain
+      ? '<div class="detail-box">' + esc(d.plain) + '</div>'
+      : '<div class="muted">Lade Details…</div>';
+    return;
+  }
+  document.getElementById('drawerTitle').textContent = c.title;
+  document.getElementById('drawerTopMeta').innerHTML =
+    '<span class="id-tag">' + esc(c.id) + '</span>' +
+    '<span class="badge">P' + esc(c.priority) + '</span>' +
+    '<span class="badge">' + esc(typeLabel(c.type)) + '</span>' +
+    '<span class="badge cyan">' + esc(c.status) + '</span>' +
+    (c.queue ? '<span class="badge">queue:' + esc(c.queue) + '</span>' : '') +
+    (c.milestoneTitle ? '<span class="badge lime">' + esc(c.milestoneTitle.split(':')[0]) + '</span>' : '') +
+    c.topics.map(t => '<span class="badge">#' + esc(t) + '</span>').join('');
+
+  // For decisions, reuse the rich structured decision context renderer + link to full Entscheidungen tab.
+  if (c.type === 'decision') {
+    const dec = (decisionsState?.decisions || []).find(x => x.id === c.id);
+    if (dec) {
+      document.getElementById('drawerBody').innerHTML =
+        '<div class="k-actions"><button class="primary sm" onclick="openDecisionInTab(\\'' + esc(c.id) + '\\')">Im Tab „Entscheidungen“ öffnen →</button></div>' +
+        renderDecisionBodyHtml(dec, 'drawer');
+      return;
+    }
+  }
+
+  const sections = [];
+  if (c.holder) {
+    sections.push('<div><div class="drawer-sec-title">Aktive Bearbeitung</div>' + holderHtml(c.holder) + '</div>');
+  }
+  // 1-click Team assignment (route / send) for top-level open items on shared boards
+  if (c.level === 'top' && c.column !== 'done' && c.column !== 'deferred') {
+    const me = state?.syncStatus?.person || null;
+    const people = knownPeople();
+    const btns = [];
+    for (const p of people) {
+      if (c.queue !== p) btns.push('<button class="sm" onclick="assignItem(\\'' + esc(c.id) + '\\', \\'route\\', ' + esc(JSON.stringify(p)) + ')">→ In Queue ' + esc(p) + '</button>');
+    }
+    for (const p of people.filter(x => x !== me)) {
+      btns.push('<button class="sm warn" onclick="assignItem(\\'' + esc(c.id) + '\\', \\'send\\', ' + esc(JSON.stringify(p)) + ')">✉ In Inbox ' + esc(p) + ' senden</button>');
+    }
+    if (btns.length) {
+      sections.push('<div><div class="drawer-sec-title">Team-Zuweisung (Shared Board)</div><div class="k-actions">' + btns.join('') + '</div></div>');
+    }
+  }
+  if (c.zoneConflicts && c.zoneConflicts.length > 0) {
+    const me = state?.syncStatus?.person || null;
+    sections.push('<div><div class="drawer-sec-title" style="color:var(--yellow);">⚠ Zonen-Überschneidungen ohne Wartekante (' + c.zoneConflicts.length + ')</div>' +
+      c.zoneConflicts.map(z =>
+        '<div class="dec-section" style="border-color:rgba(251,191,36,0.45);margin-bottom:6px;cursor:pointer;" onclick="openDrawer(\\'' + esc(z.id) + '\\')">' +
+          '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px;">' +
+            '<span class="id-tag">' + esc(z.displayId) + '</span>' +
+            (z.queue ? '<span class="person-tag' + (z.queue !== me ? ' patrick' : '') + '">' + esc(z.queue) + '</span>' : '') +
+            '<strong>' + esc(z.title) + '</strong>' +
+          '</div>' +
+          '<div style="font-family:var(--mono);font-size:11px;color:var(--yellow);">Geteilte Dateien: ' + esc(z.sharedPaths.join(', ')) + '</div>' +
+        '</div>'
+      ).join('') +
+    '</div>');
+  }
+  if (c.type === 'change-request') {
+    const btns = [];
+    if (c.column === 'ready') btns.push('<button class="sm" onclick="pushFromBoard(\\'' + esc(c.id) + '\\', \\'implement\\')">Push → Impl</button>');
+    if (c.column === 'review') btns.push('<button class="sm" onclick="pushFromBoard(\\'' + esc(c.id) + '\\', \\'review\\')">Push → Review</button>');
+    if (c.crActions?.open) btns.push('<button class="sm" onclick="openCr(\\'' + esc(c.id) + '\\')">Open Worktree</button>');
+    if (c.crActions?.canUpdate) btns.push('<button class="sm" onclick="doRefreshCr(\\'' + esc(c.id) + '\\')">Refresh</button>');
+    if (c.crActions?.canAccept && c.crActions.acceptCmd) btns.push('<button class="sm primary" onclick="sendCmd(' + esc(JSON.stringify(c.crActions.acceptCmd)) + ', true)">Accept</button>');
+    if (c.crActions?.accepting && c.crActions.returnCmd) btns.push('<button class="sm warn" onclick="sendCmd(' + esc(JSON.stringify(c.crActions.returnCmd)) + ')">Return</button>');
+    if (btns.length) sections.push('<div class="k-actions">' + btns.join('') + '</div>');
+  }
+  if (c.openBlockers.length > 0) {
+    sections.push('<div><div class="drawer-sec-title">Wartet auf (' + c.openBlockers.length + ')</div>' +
+      c.openBlockers.map(b => '<span class="dep-chip" onclick="openDrawer(\\'' + esc(b.id) + '\\')"><span class="id-tag">' + esc(b.displayId) + '</span><span>' + esc(b.title) + '</span></span>').join('') +
+    '</div>');
+  }
+  if (c.unblocks.length > 0) {
+    sections.push('<div><div class="drawer-sec-title">Entsperrt (' + c.unblocks.length + ')</div>' +
+      c.unblocks.map(u => '<span class="dep-chip" onclick="openDrawer(\\'' + esc(u.id) + '\\')"><span class="id-tag">' + esc(u.displayId) + '</span><span>' + esc(u.title) + '</span></span>').join('') +
+    '</div>');
+  }
+  if (c.children.length > 0) {
+    sections.push('<div><div class="drawer-sec-title">Unter-Items (' + c.childrenDone + '/' + c.childrenTotal + ' erledigt)</div>' +
+      c.children.map(ch =>
+        '<div class="item-row" onclick="openDrawer(\\'' + esc(ch.id) + '\\')">' +
+          '<span class="badge ' + (ch.status === 'closed' ? 'ok' : 'warn') + '">' + esc(ch.status) + '</span>' +
+          '<span class="id-tag">' + esc(ch.displayId) + '</span>' +
+          '<span style="flex:1">' + esc(ch.title) + '</span>' +
+          (ch.assignee ? '<span class="badge cyan">' + esc(ch.assignee) + '</span>' : '') +
+        '</div>'
+      ).join('') +
+    '</div>');
+  }
+
+  const d = detailCache.get(c.id);
+  if (!d || d.loading) {
+    sections.push('<div><div class="drawer-sec-title">Board-Details</div><div class="detail-box">Lade Beschreibung, Design &amp; Kommentare…</div></div>');
+  } else if (d.error && !d.plain) {
+    sections.push('<div><div class="drawer-sec-title">Board-Details</div><div class="detail-box" style="color:var(--red)">' + esc(d.error) + '</div></div>');
+  } else {
+    sections.push('<div><div class="drawer-sec-title">Board-Details (Beschreibung, Design, Kommentare)</div><div class="detail-box">' + esc(d.plain || '') + '</div></div>');
+  }
+
+  document.getElementById('drawerBody').innerHTML = sections.join('');
+}
+
+/* ==================== Entscheidungen (Structured Context + Inline Code) ==================== */
+
+function formatProse(text) {
+  const escaped = esc(text || '');
+  return escaped
+    .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
+    .replace(/\`([^\`]+)\`/g, '<code style="font-family:var(--mono);font-size:11.5px;padding:1px 4px;border-radius:4px;background:rgba(255,255,255,0.06);color:#e2e8f0;">$1</code>')
+    .replace(/\\n/g, '<br/>');
+}
+
+function sourceKey(ref) {
+  return ref.path + ':' + (ref.startLine || '') + '-' + (ref.endLine || '');
+}
+
+async function toggleSourceSnippet(scopeId, path, startLine, endLine) {
+  const sKey = path + ':' + (startLine || '') + '-' + (endLine || '');
+  const fullKey = scopeId + '::' + sKey;
+  if (openSourceSnippets.has(fullKey)) {
+    openSourceSnippets.delete(fullKey);
+    if (activeTab === 'decisions') renderDecisions();
+    if (drawerCardId) renderDrawer();
+    return;
+  }
+  openSourceSnippets.add(fullKey);
+  if (!sourceCache.has(sKey)) {
+    sourceCache.set(sKey, { loading: true });
+    if (activeTab === 'decisions') renderDecisions();
+    if (drawerCardId) renderDrawer();
+    try {
+      const qs = new URLSearchParams({ path });
+      if (startLine) qs.set('line', String(startLine));
+      if (endLine) qs.set('end', String(endLine));
+      const res = await api('/api/source?' + qs.toString());
+      sourceCache.set(sKey, res);
+    } catch (err) {
+      sourceCache.set(sKey, { ok: false, error: err.message });
+    }
+  }
+  if (activeTab === 'decisions') renderDecisions();
+  if (drawerCardId) renderDrawer();
+}
+
+function renderSourceViewerHtml(scopeId, ref) {
+  const sKey = sourceKey(ref);
+  const fullKey = scopeId + '::' + sKey;
+  if (!openSourceSnippets.has(fullKey)) return '';
+  const data = sourceCache.get(sKey);
+  if (!data || data.loading) {
+    return '<div class="code-viewer"><div class="code-viewer-head"><span>' + esc(ref.raw) + '</span><span>Lade Quelltext…</span></div></div>';
+  }
+  if (!data.ok) {
+    return '<div class="code-viewer"><div class="code-viewer-head"><span>' + esc(ref.raw) + '</span><span style="color:var(--red)">' + esc(data.error || 'Fehler') + '</span></div></div>';
+  }
+  return '<div class="code-viewer">' +
+    '<div class="code-viewer-head">' +
+      '<span>' + esc(data.path) + ' (Zeilen ' + data.startLine + '–' + data.endLine + ' von ' + data.totalLines + ')</span>' +
+      '<button class="sm" onclick="toggleSourceSnippet(\\'' + esc(scopeId) + '\\', \\'' + esc(ref.path) + '\\', ' + (ref.startLine || 'null') + ', ' + (ref.endLine || 'null') + ')">Schließen</button>' +
+    '</div>' +
+    '<div class="code-lines">' +
+      (data.lines || []).map(l =>
+        '<div class="code-line' + (l.highlight ? ' hl' : '') + '"><span class="code-ln">' + l.num + '</span><span>' + esc(l.text) + '</span></div>'
+      ).join('') +
+    '</div>' +
+  '</div>';
+}
+
+function pickDecisionOption(decId, key, label) {
+  pickedOptionByDec.set(decId, { key, label });
+  if (activeTab === 'decisions') renderDecisions();
+  if (drawerCardId) renderDrawer();
+}
+
+function buildDecisionAnswerText(dec) {
+  const picked = pickedOptionByDec.get(dec.id) || null;
+  const note = (noteByDec.get(dec.id) || '').trim();
+  if (picked) {
+    return dec.id + ' (' + dec.title + '): Option ' + picked.key + ' (' + picked.label + ')' + (note ? ' — ' + note : '');
+  }
+  if (note) {
+    return dec.id + ' (' + dec.title + '): ' + note;
+  }
+  return '';
+}
+
+function stageDecisionAnswer(decId) {
+  const dec = (decisionsState?.decisions || []).find(x => x.id === decId);
+  if (!dec) return;
+  const picked = pickedOptionByDec.get(dec.id) || null;
+  const note = (noteByDec.get(dec.id) || '').trim();
+  if (!picked && !note) {
+    showToast('Bitte zuerst eine Option wählen oder eine kurze Antwort eingeben.');
+    return;
+  }
+  stagedAnswers.set(dec.id, {
+    id: dec.id,
+    displayId: dec.displayId,
+    title: dec.title,
+    optionKey: picked?.key ?? null,
+    optionLabel: picked?.label ?? null,
+    note,
+  });
+  showToast('✓ Antwort für ' + dec.displayId + ' vorgemerkt (' + stagedAnswers.size + ' im Paket)');
+  // Auto-advance to the next un-staged decision in the current filtered list.
+  const visible = filterDecisions(decisionsState?.decisions || []);
+  const idx = visible.findIndex(x => x.id === decId);
+  const next = visible.slice(idx + 1).find(x => !stagedAnswers.has(x.id)) || visible.find(x => !stagedAnswers.has(x.id));
+  if (next) selectedDecisionId = next.id;
+  renderDecisions();
+}
+
+function sendSingleDecision(decId) {
+  const dec = (decisionsState?.decisions || []).find(x => x.id === decId);
+  if (!dec) return;
+  const txt = buildDecisionAnswerText(dec);
+  if (!txt) {
+    showToast('Bitte zuerst eine Option wählen oder eine Antwort eingeben.');
+    return;
+  }
+  void sendCmd('Meine Entscheidung zu ' + txt, false);
+}
+
+function sendStagedDecisions() {
+  if (stagedAnswers.size === 0) return;
+  const lines = [...stagedAnswers.values()].map((a, i) => {
+    const choice = a.optionKey ? ('Option ' + a.optionKey + ' (' + a.optionLabel + ')') : '';
+    const extra = a.note ? (choice ? ' — ' + a.note : a.note) : '';
+    return (i + 1) + '. ' + a.id + ': ' + choice + extra;
+  });
+  const payload = 'Meine Entscheidungen: ' + lines.join(' | ');
+  void sendCmd(payload, true);
+  stagedAnswers.clear();
+  renderDecisions();
+}
+
+function renderDecisionBodyHtml(d, mode) {
+  const scopeId = mode + '-' + d.id;
+  const picked = pickedOptionByDec.get(d.id) || null;
+  const parts = [];
+
+  // 1. Impact / Tragweite
+  if (d.blocks.length > 0 || d.waitsOn.length > 0 || d.foundIn) {
+    const chips = [];
+    for (const b of d.blocks) {
+      chips.push('<span class="dep-chip" style="border-color:rgba(248,113,113,0.45)" onclick="openCardInBoard(\\'' + esc(b.id) + '\\')">' +
+        '<span class="badge err">blockiert</span>' +
+        '<span class="id-tag">' + esc(b.displayId) + '</span>' +
+        '<span class="badge">P' + esc(b.priority) + '</span>' +
+        '<span>' + esc(b.title) + '</span>' +
+      '</span>');
+    }
+    if (d.foundIn) {
+      chips.push('<span class="dep-chip" onclick="openCardInBoard(\\'' + esc(d.foundIn.id) + '\\')">' +
+        '<span class="badge cyan">gefunden in</span>' +
+        '<span class="id-tag">' + esc(d.foundIn.displayId) + '</span>' +
+        '<span>' + esc(d.foundIn.title) + '</span>' +
+      '</span>');
+    }
+    for (const w of d.waitsOn) {
+      chips.push('<span class="dep-chip" onclick="openDecisionInTab(\\'' + esc(w.id) + '\\')">' +
+        '<span class="badge warn">wartet auf</span>' +
+        '<span class="id-tag">' + esc(w.displayId) + '</span>' +
+        '<span>' + esc(w.title) + '</span>' +
+      '</span>');
+    }
+    parts.push('<div><div class="drawer-sec-title">Tragweite &amp; betroffene Arbeit</div><div>' + chips.join('') + '</div></div>');
+  }
+
+  // 2. Question
+  parts.push('<div><div class="drawer-sec-title">Frage</div><div class="dec-question-box">' + formatProse(d.question) + '</div></div>');
+
+  // 3. Recommendation (highlighted early if present)
+  if (d.recommendation) {
+    parts.push('<div><div class="drawer-sec-title">Empfehlung</div><div class="dec-section rec-box">' + formatProse(d.recommendation) + '</div></div>');
+  }
+
+  // 4. Options grid
+  if (d.options && d.options.length > 0) {
+    const gridStyle = mode === 'drawer' ? 'grid-template-columns:1fr;' : '';
+    parts.push('<div><div class="drawer-sec-title">Optionen im Vergleich (klicken zum Auswählen)</div>' +
+      '<div class="dec-options-grid" style="' + gridStyle + '">' +
+        d.options.map(o => {
+          const isPicked = picked?.key === o.key;
+          return '<div class="dec-opt-card' + (o.recommended ? ' rec' : '') + (isPicked ? ' picked' : '') + '" onclick="pickDecisionOption(\\'' + esc(d.id) + '\\', \\'' + esc(o.key) + '\\', ' + esc(JSON.stringify(o.label)) + ')">' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+              '<span class="badge ' + (isPicked ? 'lime' : 'cyan') + '">' + esc(o.key) + '</span>' +
+              '<strong style="flex:1">' + esc(o.label) + '</strong>' +
+              (o.recommended ? '<span class="badge lime">Empfohlen</span>' : '') +
+              (isPicked ? '<span class="badge ok">✓ Gewählt</span>' : '') +
+            '</div>' +
+            (o.body ? '<div style="font-size:12px;color:#cbd5e1;line-height:1.48;">' + formatProse(o.body) + '</div>' : '') +
+          '</div>';
+        }).join('') +
+      '</div></div>');
+  }
+
+  // 5. Scenarios, Root Cause, Premises, Prior Rulings
+  if (d.scenarios) {
+    parts.push('<div><div class="drawer-sec-title">Nutzer- &amp; Anwendungsfälle</div><div class="dec-section">' + formatProse(d.scenarios) + '</div></div>');
+  }
+  if (d.rootCause) {
+    parts.push('<div><div class="drawer-sec-title">Ursache &amp; Zielzustand</div><div class="dec-section">' + formatProse(d.rootCause) + '</div></div>');
+  }
+  if (d.premises) {
+    parts.push('<div><div class="drawer-sec-title">Ist-Stand &amp; Belege</div><div class="dec-section">' + formatProse(d.premises) + '</div></div>');
+  }
+  if (d.priorRulings) {
+    parts.push('<div><div class="drawer-sec-title">Geltende Regeln &amp; vorherige Rulings</div><div class="dec-section">' + formatProse(d.priorRulings) + '</div></div>');
+  }
+  for (const sec of d.otherSections || []) {
+    parts.push('<div><div class="drawer-sec-title">' + esc(sec.heading) + '</div><div class="dec-section">' + formatProse(sec.body) + '</div></div>');
+  }
+
+  // 6. Clickable inline code & doc references
+  const liveRefs = (d.sourceRefs || []).filter(r => r.exists);
+  if (liveRefs.length > 0) {
+    parts.push('<div><div class="drawer-sec-title">Quellcode &amp; Doku-Belege (Klick öffnet Ausschnitt inline)</div>' +
+      '<div>' + liveRefs.map(r => {
+        const open = openSourceSnippets.has(scopeId + '::' + sourceKey(r));
+        const shortName = r.path.split('/').pop() + (r.startLine ? (':' + r.startLine + (r.endLine ? '-' + r.endLine : '')) : '');
+        return '<button class="src-chip' + (open ? ' open' : '') + '" title="' + esc(r.raw) + '" onclick="toggleSourceSnippet(\\'' + esc(scopeId) + '\\', \\'' + esc(r.path) + '\\', ' + (r.startLine || 'null') + ', ' + (r.endLine || 'null') + ')">📄 ' + esc(shortName) + '</button>';
+      }).join('') + '</div>' +
+      liveRefs.map(r => renderSourceViewerHtml(scopeId, r)).join('') +
+    '</div>');
+  }
+
+  // 7. Reply bar (only in full Entscheidungen tab and only for open unanswered questions)
+  if (mode === 'tab') {
+    if (d.canReply) {
+      const curNote = noteByDec.get(d.id) || '';
+      const pickedHint = picked
+        ? '<span class="badge lime">Gewählt: Option ' + esc(picked.key) + ' (' + esc(picked.label) + ')</span>'
+        : '<span class="muted" style="font-size:12px;">Klicke oben eine Option an oder schreibe deine Entscheidung direkt ins Feld:</span>';
+      parts.push('<div class="dec-reply-bar">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' + pickedHint +
+          '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + esc(d.id) + '</span>' +
+        '</div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+          '<input type="text" style="flex:1;min-width:220px;" value="' + esc(curNote) + '" placeholder="Zusatz, Bedingung oder eigene Antwort…" oninput="noteByDec.set(\\'' + esc(d.id) + '\\', this.value)" />' +
+          '<button type="button" onclick="stageDecisionAnswer(\\'' + esc(d.id) + '\\')">Vormerken</button>' +
+          '<button type="button" class="primary" onclick="sendSingleDecision(\\'' + esc(d.id) + '\\')">An Lead senden ↵</button>' +
+        '</div>' +
+      '</div>');
+    } else {
+      const statusMsg = d.status === 'decided'
+        ? 'Bereits entschieden — wartet auf Release-Runde (release-round).'
+        : d.status === 'in_force'
+          ? 'Geltendes Ruling (in_force) — wird in Planung/CRs umgesetzt.'
+          : ('Status: ' + d.status + ' (nicht offen zur Beantwortung).');
+      parts.push('<div class="dec-section" style="border-color:rgba(56,189,248,0.35);font-size:12px;color:var(--muted);">' +
+        '<span class="badge cyan" style="margin-right:6px;">' + esc(d.status) + '</span>' +
+        (d.choiceAwaiting ? '<span class="badge warn" style="margin-right:6px;">ratify ausstehend</span>' : '') +
+        esc(statusMsg) +
+      '</div>');
+    }
+  }
+
+  // 8. Raw board comments / details on demand
+  const rawDet = detailCache.get(d.id);
+  parts.push('<details style="margin-top:4px;" ontoggle="if(this.open && !detailCache.has(\\'' + esc(d.id) + '\\')) loadDecisionRaw(\\'' + esc(d.id) + '\\')">' +
+    '<summary class="muted" style="cursor:pointer;font-size:12px;">Kommentare (' + esc(d.commentCount) + ') &amp; Roh-Eintrag anzeigen</summary>' +
+    '<div class="detail-box">' + esc(rawDet?.plain || (rawDet?.loading ? 'Lade…' : 'Aufklappen zum Laden…')) + '</div>' +
+  '</details>');
+
+  return parts.join('');
+}
+
+async function loadDecisionRaw(id) {
+  detailCache.set(id, { loading: true });
+  if (activeTab === 'decisions') renderDecisions();
+  try {
+    const res = await api('/api/item/' + encodeURIComponent(id) + (selectedSession ? '?session=' + encodeURIComponent(selectedSession) : ''));
+    detailCache.set(id, res);
+  } catch (err) {
+    detailCache.set(id, { error: err.message });
+  }
+  if (activeTab === 'decisions') renderDecisions();
+  if (drawerCardId === id) renderDrawer();
+}
+
+function filterDecisions(list) {
+  const q = decFilter.q.trim().toLowerCase();
+  return list.filter(d => {
+    if (decFilter.scope === 'open' && d.status !== 'open') return false;
+    if (decFilter.scope === 'blocking' && d.blocks.length === 0) return false;
+    if (decFilter.scope.startsWith('queue:')) {
+      const target = decFilter.scope.slice('queue:'.length);
+      if (d.queue !== target && d.forPerson !== target) return false;
+    }
+    if (q) {
+      const hay = [
+        d.id, d.displayId, d.title, d.question, d.premises || '',
+        ...(d.topics || []),
+        ...(d.blocks || []).map(b => b.id + ' ' + b.title),
+        ...(d.sourceRefs || []).map(r => r.path),
+      ].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderDecisions() {
+  const filterBar = document.getElementById('decFilterBar');
+  if (filterBar) {
+    const queues = decisionsState?.queues || [];
+    const btns = [
+      { key: 'all', label: 'Alle' },
+      { key: 'open', label: 'Offen' + (decisionsState ? ' (' + decisionsState.counts.open + ')' : '') },
+      { key: 'blocking', label: 'Blockiert Arbeit' },
+      ...queues.map(q => ({ key: 'queue:' + q, label: q })),
+    ];
+    filterBar.innerHTML = btns.map(b =>
+      '<button class="sm' + (decFilter.scope === b.key ? ' primary' : '') + '" onclick="decFilter.scope=' + esc(JSON.stringify(b.key)) + ';renderDecisions()">' + esc(b.label) + '</button>'
+    ).join('');
+  }
+
+  const batchEl = document.getElementById('decBatchBanner');
+  if (stagedAnswers.size > 0) {
+    batchEl.innerHTML = '<div class="batch-banner">' +
+      '<strong>' + stagedAnswers.size + ' vorgemerkt</strong>' +
+      '<button class="sm primary" onclick="sendStagedDecisions()">Alle an Lead senden ↵</button>' +
+      '<button class="sm" onclick="stagedAnswers.clear();renderDecisions()">Leeren</button>' +
+    '</div>';
+  } else {
+    batchEl.innerHTML = '';
+  }
+
+  if (!decisionsState) {
+    document.getElementById('decList').innerHTML = '<div class="muted" style="padding:8px;">Lade Entscheidungen…</div>';
+    return;
+  }
+  if (decisionsState.error) {
+    document.getElementById('decList').innerHTML = '<div class="err-banner">' + esc(decisionsState.error) + '</div>';
+    return;
+  }
+
+  const filtered = filterDecisions(decisionsState.decisions || []);
+  document.getElementById('decCountMeta').textContent = filtered.length + ' / ' + decisionsState.counts.total + ' (' + decisionsState.counts.blocking + ' blockierend)';
+
+  if (filtered.length > 0 && (!selectedDecisionId || !filtered.some(d => d.id === selectedDecisionId))) {
+    // Keep currently selected if it exists in full list, else pick first filtered.
+    if (!selectedDecisionId || !(decisionsState.decisions || []).some(d => d.id === selectedDecisionId)) {
+      selectedDecisionId = filtered[0].id;
+    }
+  }
+
+  document.getElementById('decList').innerHTML = filtered.length === 0
+    ? '<div class="muted" style="padding:10px;">Keine offenen Entscheidungen für diesen Filter.</div>'
+    : filtered.map(d => {
+      const isActive = d.id === selectedDecisionId;
+      const isStaged = stagedAnswers.has(d.id);
+      const prioCls = d.priority <= 1 ? 'err' : (d.priority === 2 ? 'warn' : '');
+      const liveRefCount = (d.sourceRefs || []).filter(r => r.exists).length;
+      return '<div class="dec-row' + (isActive ? ' active' : '') + '" onclick="selectedDecisionId=\\'' + esc(d.id) + '\\';renderDecisions()">' +
+        '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">' +
+          '<span class="id-tag">' + esc(d.displayId) + '</span>' +
+          '<span class="badge ' + prioCls + '">P' + esc(d.priority) + '</span>' +
+          (d.status !== 'open' ? '<span class="badge cyan">' + esc(d.status) + '</span>' : '') +
+          (d.choiceAwaiting ? '<span class="badge warn">ratify</span>' : '') +
+          (d.inActiveRound ? '<span class="badge lime">Aktive Runde</span>' : '') +
+          (d.blocks.length > 0 ? '<span class="badge err">blockiert ' + d.blocks.length + '</span>' : '') +
+          (d.forPerson ? '<span class="badge warn">for:' + esc(d.forPerson) + '</span>' : '') +
+          (isStaged ? '<span class="badge ok" style="margin-left:auto;">✓ vorgemerkt</span>' : '') +
+        '</div>' +
+        '<div style="font-weight:600;font-size:12.5px;line-height:1.35;">' + esc(d.title) + '</div>' +
+        '<div style="display:flex;gap:5px;flex-wrap:wrap;font-size:11px;color:var(--muted);">' +
+          (d.options.length > 0 ? '<span>' + d.options.length + ' Optionen</span>' : '') +
+          (liveRefCount > 0 ? '<span>· 📄 ' + liveRefCount + ' Code-Belege</span>' : '') +
+          (d.milestoneTitle ? '<span>· ' + esc(d.milestoneTitle.split(':')[0]) + '</span>' : '') +
+        '</div>' +
+      '</div>';
+    }).join('');
+
+  const cur = (decisionsState.decisions || []).find(d => d.id === selectedDecisionId) || filtered[0] || null;
+  const pane = document.getElementById('decDetailPane');
+  if (!cur) {
+    pane.innerHTML = '<div class="muted">Keine offene Entscheidung ausgewählt.</div>';
+    return;
+  }
+
+  pane.innerHTML =
+    '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border);padding-bottom:10px;">' +
+      '<div style="display:grid;gap:6px;">' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">' +
+          '<span class="id-tag">' + esc(cur.id) + '</span>' +
+          '<span class="badge">P' + esc(cur.priority) + '</span>' +
+          '<span class="badge cyan">' + esc(cur.status) + '</span>' +
+          (cur.queue ? '<span class="badge">queue:' + esc(cur.queue) + '</span>' : '') +
+          (cur.forPerson ? '<span class="badge warn">for:' + esc(cur.forPerson) + '</span>' : '') +
+          (cur.milestoneTitle ? '<span class="badge lime">' + esc(cur.milestoneTitle.split(':')[0]) + '</span>' : '') +
+          cur.topics.map(t => '<span class="badge">#' + esc(t) + '</span>').join('') +
+        '</div>' +
+        '<div style="font-size:16px;font-weight:700;line-height:1.3;">' + esc(cur.title) + '</div>' +
+      '</div>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0;">' +
+        knownPeople().map(p =>
+          '<button class="sm" onclick="assignItem(\\'' + esc(cur.id) + '\\', \\'route\\', ' + esc(JSON.stringify(p)) + ')">→ ' + esc(p) + '</button>'
+        ).join('') +
+        '<button class="sm" onclick="openCardInBoard(\\'' + esc(cur.id) + '\\')">Im Board</button>' +
+      '</div>' +
+    '</div>' +
+    renderDecisionBodyHtml(cur, 'tab');
+}
+
+/* ==================== Live SSE Auto-Refresh ==================== */
+
+function connectLiveEvents() {
+  const badge = document.getElementById('liveBadge');
+  try {
+    const es = new EventSource('/api/events');
+    es.onopen = () => {
+      if (badge) { badge.className = 'live-pill'; badge.textContent = '● Live'; }
+    };
+    es.addEventListener('change', () => {
+      void refreshActive(true);
+    });
+    es.onerror = () => {
+      if (badge) { badge.className = 'live-pill off'; badge.textContent = '○ Reconnect…'; }
+    };
+  } catch {
+    if (badge) { badge.className = 'live-pill off'; badge.textContent = '○ Poll'; }
+  }
+}
+
+/* ==================== Team & Board Consolidation Modal ==================== */
+
+let importRawText = '';
+let importFilename = '';
+let importPreview = null;
+const importSelectedIdx = new Set();
+
+function renderJoinSnippet() {
+  const inputEl = document.getElementById('joinPersonInput');
+  if (inputEl && !inputEl.value && state?.syncStatus?.person) inputEl.value = state.syncStatus.person;
+  const name = (inputEl?.value || state?.syncStatus?.person || 'Name').trim() || 'Name';
+  const box = document.getElementById('joinSnippetBox');
+  if (box) {
+    box.textContent = 'bd dolt stop 2>/dev/null || true\\nmv .beads .beads.backup-vor-join-$(date +%Y%m%d)\\ngit config agents.person ' + name + '\\nagents board join\\nagents board setup';
+  }
+  const btn = document.getElementById('switchSharedBtn');
+  const statusEl = document.getElementById('switchSharedStatus');
+  const isShared = Boolean(state?.syncStatus?.shared);
+  if (btn && statusEl) {
+    if (isShared) {
+      btn.disabled = true;
+      btn.title = 'Dieses Board ist bereits mit dem gemeinsamen GitHub-Board verbunden.';
+      statusEl.innerHTML = '<span class="badge ok">✓ Dieses Board ist bereits mit dem gemeinsamen Board (' + esc(state.syncStatus.remote || 'origin') + ') verbunden</span> — kein Wechsel nötig.';
+    } else {
+      btn.disabled = false;
+      btn.title = 'Sichert .beads nach .beads.backup-vor-join-… und tritt dem konsolidierten GitHub-Board bei (mit Rollback bei Fehler)';
+      statusEl.textContent = 'Prüft vorab laufende Holds und refs/dolt/data auf origin, sichert das lokale .beads (nichts wird gelöscht) und tritt dem konsolidierten Board bei.';
+    }
+  }
+}
+
+function downloadBoardExport(scope) {
+  showToast('Erzeuge Board-Export (' + (scope === 'open_deferred' ? 'offen + zurückgestellt' : 'offen') + ')…');
+  window.location.href = '/api/consolidate/export?scope=' + encodeURIComponent(scope);
+}
+
+async function doSwitchToShared() {
+  const person = (document.getElementById('joinPersonInput')?.value || '').trim();
+  if (!person) { showToast('Bitte zuerst deinen Namen eingeben.'); return; }
+  const ok = await openConfirmDialog({
+    title: 'Auf das gemeinsame GitHub-Board wechseln?',
+    bodyHtml:
+      '<ol style="margin:0;padding-left:18px;display:grid;gap:4px;">' +
+        '<li>Lokaler Dolt-Server wird gestoppt (falls aktiv)</li>' +
+        '<li>Altes <code>.beads</code> wird nach <code>.beads.backup-vor-join-…</code> gesichert (nichts gelöscht)</li>' +
+        '<li><code>git config agents.person ' + esc(person) + '</code></li>' +
+        '<li><code>agents board join</code> &amp; <code>agents board setup</code></li>' +
+      '</ol>' +
+      '<div class="muted" style="font-size:11.5px;">Bei jedem Fehler wird das alte <code>.beads</code> automatisch wiederhergestellt.</div>',
+    confirmLabel: 'Jetzt sicher wechseln',
+    tone: 'warn',
+  });
+  if (!ok) return;
+
+  const btn = document.getElementById('switchSharedBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '⇅ Wechsle…'; }
+  showToast('Sichere lokales .beads & trete gemeinsamem Board bei…');
+  try {
+    const res = await api('/api/consolidate/switch-to-shared', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ person, confirm: true }),
+    });
+    if (res.ok) {
+      showToast('✓ Erfolgreich auf gemeinsames Board gewechselt!' + (res.backupPath ? (' Backup: ' + res.backupPath) : ''));
+      await refreshActive(true);
+      renderJoinSnippet();
+    } else {
+      showToast('Wechsel abgebrochen: ' + (res.error || 'unbekannt'));
+      if (btn) btn.disabled = false;
+    }
+  } catch (err) {
+    showToast('Wechsel-Fehler: ' + err.message);
+    if (btn) btn.disabled = false;
+  } finally {
+    if (btn) btn.textContent = '⇅ Altes Board sichern & beitreten';
+  }
+}
+
+async function copyJoinSnippet() {
+  const txt = document.getElementById('joinSnippetBox')?.textContent || '';
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast('✓ Onboarding-Befehle in Zwischenablage kopiert');
+  } catch {
+    showToast('Befehle bitte aus dem Feld kopieren');
+  }
+}
+
+function openImportModal() {
+  renderJoinSnippet();
+  document.getElementById('importModalBackdrop').classList.add('open');
+}
+
+function closeImportModal() {
+  document.getElementById('importModalBackdrop').classList.remove('open');
+}
+
+function handleImportDrop(ev) {
+  ev.preventDefault();
+  document.getElementById('importDropzone').classList.remove('drag');
+  const file = ev.dataTransfer?.files?.[0];
+  if (file) void processImportFile(file);
+}
+
+function handleImportFileInput(ev) {
+  const file = ev.target?.files?.[0];
+  if (ev.target) ev.target.value = '';
+  if (file) void processImportFile(file);
+}
+
+function renderImportProgress(pct, label, stateCls = '') {
+  return '<div class="imp-progress">' +
+    '<div style="display:flex;justify-content:space-between;gap:8px;">' +
+      '<span>' + esc(label) + '</span>' +
+      '<span style="font-family:var(--mono);color:var(--muted);">' + pct + ' %</span>' +
+    '</div>' +
+    '<div class="imp-progress-track"><div class="imp-progress-fill ' + stateCls + '" style="width:' + pct + '%;"></div></div>' +
+  '</div>';
+}
+
+async function processImportFile(file) {
+  const person = (document.getElementById('importPersonInput')?.value || state?.syncStatus?.person || '').trim();
+  if (!person) { showToast('Bitte zuerst Quelle / Queue-Namen eingeben.'); return; }
+  const metaEl = document.getElementById('importFileMeta');
+  const boxEl = document.getElementById('importPreviewBox');
+  const kb = Math.round(file.size / 1024);
+  const t0 = performance.now();
+
+  importPreview = null;
+  importRawText = '';
+  importSelectedIdx.clear();
+
+  metaEl.style.color = 'var(--muted)';
+  metaEl.textContent = '1/3 Lese ' + file.name + ' (' + kb + ' KB)…';
+  boxEl.innerHTML = renderImportProgress(20, 'Schritt 1/3: Lese Exportdatei im Browser (' + kb + ' KB)…', 'pulse');
+
+  try {
+    const text = await file.text();
+    const approxLines = text ? text.split(/\\r?\\n/).filter(Boolean).length : 0;
+
+    metaEl.textContent = '2/3 Analysiere ' + file.name + ' (' + approxLines + ' Zeilen)…';
+    boxEl.innerHTML = renderImportProgress(65, 'Schritt 2/3: Prüfe ' + approxLines + ' Zeilen gegen Live-Board, Duplikate & Dateizonen…', 'pulse');
+
+    const res = await api('/api/consolidate/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ person, filename: file.name, jsonlText: text }),
+    });
+    if (!res.ok) {
+      metaEl.style.color = 'var(--red)';
+      metaEl.textContent = '✕ Abgebrochen: ' + file.name + ' (' + kb + ' KB) — keine Verarbeitung aktiv';
+      boxEl.innerHTML =
+        renderImportProgress(100, 'Abgebrochen — es wurde nichts gespeichert oder verarbeitet', 'err') +
+        '<div class="err-banner" style="margin-top:8px;">' + esc(res.error || 'Vorschau fehlgeschlagen') + '</div>';
+      return;
+    }
+
+    importRawText = text;
+    importFilename = file.name;
+    importPreview = res;
+    for (const it of res.items || []) {
+      if (it.defaultSelected) importSelectedIdx.add(it.index);
+    }
+    const ms = Math.round(performance.now() - t0);
+    metaEl.style.color = 'var(--green)';
+    metaEl.textContent = '✓ Fertig: ' + file.name + ' (' + res.totalLines + ' Zeilen in ' + ms + ' ms' + (res.parseErrors ? ', ' + res.parseErrors + ' ungültig' : '') + ')';
+    renderImportPreview();
+  } catch (err) {
+    metaEl.style.color = 'var(--red)';
+    metaEl.textContent = '✕ Fehler bei ' + file.name + ' — abgebrochen';
+    boxEl.innerHTML =
+      renderImportProgress(100, 'Fehler beim Einlesen/Analysieren — abgebrochen', 'err') +
+      '<div class="err-banner" style="margin-top:8px;">' + esc(err.message) + '</div>';
+  }
+}
+
+function toggleImportSel(idx, checked) {
+  if (checked) importSelectedIdx.add(idx);
+  else importSelectedIdx.delete(idx);
+  renderImportPreview();
+}
+
+function renderImportPreview() {
+  const box = document.getElementById('importPreviewBox');
+  if (!importPreview) { box.innerHTML = ''; return; }
+  const c = importPreview.counts;
+  const selCount = importSelectedIdx.size;
+  const header =
+    '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;">' +
+      '<span class="badge ok">Neu: ' + c.new + '</span>' +
+      '<span class="badge warn">⚠ Zonen-Überlappung: ' + c.overlap + '</span>' +
+      '<span class="badge">Duplikat: ' + c.duplicate + '</span>' +
+      '<span class="badge">Ignoriert: ' + c.ignored + '</span>' +
+      '<span class="spacer"></span>' +
+      '<button class="primary sm" ' + (selCount === 0 ? 'disabled' : '') + ' onclick="stageImportToLead()">Geprüfte Konsolidierung starten (Code + Daten + Codex · ' + selCount + ') ↵</button>' +
+    '</div>' +
+    '<div class="muted" style="font-size:11.5px;margin-bottom:8px;">Qualitäts-Gate aktiv: Es wird nichts ungeprüft ins Board geschrieben — zuerst Prüfung gegen main-Code, Board-Daten &amp; docs/, dann unabhängiges Codex-Review &amp; Gegenprüfung, danach deine Freigabe.</div>';
+
+  const rows = (importPreview.items || []).map(it => {
+    const checked = importSelectedIdx.has(it.index);
+    const catBadge = it.category === 'new' ? '<span class="badge ok">Neu</span>'
+      : it.category === 'overlap' ? '<span class="badge warn">⚠ Überlappung</span>'
+      : it.category === 'duplicate' ? '<span class="badge">Duplikat</span>'
+      : '<span class="badge">Ignoriert</span>';
+    return '<div class="imp-row cat-' + esc(it.category) + '">' +
+      '<input type="checkbox" style="margin-top:3px;" ' + (checked ? 'checked' : '') + ' onchange="toggleImportSel(' + it.index + ', this.checked)" />' +
+      '<div style="flex:1;min-width:0;display:grid;gap:3px;">' +
+        '<div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">' +
+          catBadge +
+          '<span class="id-tag">' + esc(it.sourceId) + '</span>' +
+          '<span class="badge">P' + esc(it.priority) + '</span>' +
+          '<span class="badge">' + esc(typeLabel(it.type)) + '</span>' +
+          '<strong>' + esc(it.title) + '</strong>' +
+        '</div>' +
+        (it.duplicateOf ? '<div class="muted" style="font-size:11.5px;">Bereits im Live-Board: <span class="id-tag">' + esc(it.duplicateOf.displayId) + '</span> (' + esc(it.duplicateOf.status) + ') — ' + esc(it.duplicateOf.title) + '</div>' : '') +
+        (it.zoneOverlaps.length ? '<div style="font-size:11.5px;color:var(--yellow);">⚠ Geteilte Dateizone mit: ' + it.zoneOverlaps.map(z => esc(z.displayId) + ' (' + esc(z.sharedPaths.join(', ')) + ')').join(' · ') + '</div>' : '') +
+      '</div>' +
+    '</div>';
+  }).join('');
+
+  box.innerHTML = header + (rows || '<div class="muted">Keine Einträge in der Datei gefunden.</div>');
+}
+
+async function stageImportToLead() {
+  if (!importPreview || !importRawText || importSelectedIdx.size === 0) return;
+  showToast('Erstelle 4-Stufen-Prüfbrief (Code + Daten + Codex) im Scratch-Ordner…');
+  const res = await api('/api/consolidate/stage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      person: importPreview.person,
+      filename: importFilename,
+      jsonlText: importRawText,
+      preview: importPreview,
+      selectedIndices: [...importSelectedIdx],
+    }),
+  });
+  if (!res.ok) {
+    showToast('Fehler beim Bereitstellen: ' + (res.error || 'unbekannt'));
+    return;
+  }
+  selectedConRunId = res.runId || null;
+  await sendCmd(res.leadPrompt, false);
+  closeImportModal();
+  setTab('consolidate');
+  await loadConsolidation(true);
+}
+
+function updateConBadge() {
+  const el = document.getElementById('conTabBadge');
+  if (!el) return;
+  const run = conState?.activeRun || conState?.runs?.[0];
+  if (!run) {
+    el.textContent = '·';
+    return;
+  }
+  const ph = run.phase;
+  if (ph === 'analyzing' || ph === 'codex_review') el.textContent = '● ' + (run.progressPct || 0) + '%';
+  else if (ph === 'ready_for_approval') el.textContent = 'Freigabe';
+  else if (ph === 'approved') el.textContent = 'Freigegeben';
+  else if (ph === 'applied') el.textContent = '✓';
+  else el.textContent = String(run.stagedCount ?? run.summary?.stagedCount ?? '·');
+}
+
+function phaseBadgeHtml(phase) {
+  if (phase === 'analyzing') return '<span class="badge warn">● Analyse läuft…</span>';
+  if (phase === 'codex_review') return '<span class="badge warn">● Codex-Review &amp; Gegenprüfung…</span>';
+  if (phase === 'ready_for_approval') return '<span class="badge ok">✓ Bereit für deine Freigabe</span>';
+  if (phase === 'approved') return '<span class="badge ok">✓ Freigegeben — bereit zur Übernahme</span>';
+  if (phase === 'applied') return '<span class="badge ok">✓ Ins Board übernommen</span>';
+  if (phase === 'error') return '<span class="badge err">✕ Fehler</span>';
+  return '<span class="badge">○ Vorgemerkt (wartet auf Lead-Start)</span>';
+}
+
+function selectConRun(runId) {
+  selectedConRunId = runId;
+  collapsedConClusters.clear();
+  void loadConsolidation();
+}
+
+function toggleConCluster(topic) {
+  if (collapsedConClusters.has(topic)) collapsedConClusters.delete(topic);
+  else collapsedConClusters.add(topic);
+  renderConsolidation();
+}
+
+async function copyConPrompt(text, btnEl = null, label = 'Befehl') {
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch {}
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch {}
+  }
+  if (ok) {
+    if (btnEl) {
+      const prev = btnEl.textContent;
+      btnEl.textContent = '✓ Kopiert!';
+      setTimeout(() => { if (btnEl) btnEl.textContent = prev; }, 2200);
+    }
+    showToast('✓ ' + label + ' in Zwischenablage kopiert — einfach im Lead-Chat einfügen');
+  } else {
+    showToast('Kopieren fehlgeschlagen — bitte manuell aus dem Banner kopieren');
+  }
+}
+
+async function updateConDecision(sourceIds, patch) {
+  const run = conState?.activeRun;
+  if (!run || !sourceIds.length) return;
+  const res = await api('/api/consolidate/decision', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runId: run.runId, sourceIds, ...patch }),
+  });
+  if (!res.ok) {
+    showToast('Fehler: ' + (res.error || 'unbekannt'));
+    return;
+  }
+  conState.activeRun = res.state;
+  updateConBadge();
+  renderConsolidation();
+}
+
+async function approveActiveConsolidation() {
+  const run = conState?.activeRun;
+  if (!run) return;
+  const s = run.summary;
+  const note = (document.getElementById('conApproveNote')?.value || '').trim();
+  const ok = await openConfirmDialog({
+    title: 'Konsolidierungs-Auswahl verbindlich freigeben?',
+    bodyHtml:
+      '<div>Du gibst folgende doppelt geprüfte Auswahl aus <strong>' + esc(run.filename) + '</strong> (' + esc(run.person) + ') frei:</div>' +
+      '<div style="display:grid;gap:6px;padding:10px 12px;border-radius:8px;background:#10151f;border:1px solid var(--border);">' +
+        '<div style="display:flex;justify-content:space-between;"><span>＋ Neu ins Shared Board übernehmen</span><strong style="color:var(--green);">' + s.adoptCount + '</strong></div>' +
+        '<div style="display:flex;justify-content:space-between;"><span>⇄ Mit Live-Board zusammenführen / verknüpfen</span><strong style="color:var(--amber);">' + s.mergeCount + '</strong></div>' +
+        '<div style="display:flex;justify-content:space-between;"><span>✗ Nicht übernehmen (erledigt / Duplikat / überholt)</span><strong style="color:var(--red);">' + s.rejectCount + '</strong></div>' +
+      '</div>' +
+      (note ? '<div style="font-size:12px;"><span class="muted">Notiz:</span> ' + esc(note) + '</div>' : '') +
+      '<div class="muted" style="font-size:11.5px;">Die Freigabe wird im Konsolidierungs-Lauf gespeichert. Erst danach schreibt der Lead genau diese Auswahl über <code>agents board</code> ins Shared Board.</div>',
+    confirmLabel: '✓ Verbindlich freigeben',
+  });
+  if (!ok) return;
+  const res = await api('/api/consolidate/approve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runId: run.runId, confirm: true, note }),
+  });
+  if (!res.ok) {
+    showToast('Freigabe abgelehnt: ' + (res.error || 'unbekannt'));
+    return;
+  }
+  conState.activeRun = res.state;
+  updateConBadge();
+  renderConsolidation();
+  if (res.ptySent) {
+    showToast('✓ Freigabe gespeichert und direkt an Lead-Session gesendet!');
+  } else {
+    showToast('✓ Freigabe gespeichert! Befehl liegt bereit (kein PTY verbunden).');
+  }
+}
+
+function renderConsolidation() {
+  const box = document.getElementById('conMainBox');
+  const footer = document.getElementById('conStickyFooter');
+  if (!box || !footer) return;
+  const runs = conState?.runs || [];
+  const run = conState?.activeRun || null;
+
+  if (!run) {
+    footer.style.display = 'none';
+    box.innerHTML =
+      '<div class="card" style="display:grid;gap:10px;max-width:760px;">' +
+        '<div style="font-weight:700;font-size:15px;">Board-Konsolidierung</div>' +
+        '<div class="muted" style="font-size:12.5px;">Noch kein Konsolidierungs-Lauf vorhanden. Lade einen Board-Export (<code>.jsonl</code>) hoch, um die 4-Stufen-Prüfung (Code auf <code>main</code>, Live-Board/Docs, Zonen &amp; Abhängigkeiten, Codex-Review &amp; Gegenprüfung) mit Live-Fortschritt und Freigabe-Ansicht zu starten.</div>' +
+        '<div><button class="primary" onclick="openImportModal()">⇪ Export laden &amp; Konsolidierung starten</button></div>' +
+      '</div>';
+    return;
+  }
+
+  const s = run.summary || {};
+  const runOpts = runs.map(r =>
+    '<option value="' + esc(r.runId) + '" ' + (r.runId === run.runId ? 'selected' : '') + '>' +
+      esc(r.person + ' · ' + r.filename + ' (' + r.stagedCount + ' Einträge · ' + r.phase + ')') +
+    '</option>'
+  ).join('');
+
+  const isWorking = run.phase === 'analyzing' || run.phase === 'codex_review';
+  const progCls = run.phase === 'error' ? 'err' : (isWorking ? 'pulse' : '');
+  const stepsHtml = (run.steps || []).map(st => {
+    const icon = st.status === 'done' ? '✓' : st.status === 'running' ? '●' : st.status === 'error' ? '✕' : '○';
+    const color = st.status === 'done' ? 'var(--green)' : st.status === 'running' ? 'var(--lime)' : st.status === 'error' ? 'var(--red)' : 'var(--muted)';
+    return '<div class="con-step ' + esc(st.status) + '">' +
+      '<div class="con-step-head"><span>' + esc(st.label) + '</span><span style="color:' + color + ';">' + icon + '</span></div>' +
+      '<div class="con-step-detail">' + esc(st.detail || '') + '</div>' +
+    '</div>';
+  }).join('');
+
+  const logItems = (run.log || []).slice(-18).reverse().map(l => {
+    const ts = (l.at || '').slice(11, 19);
+    return '<div><span style="color:var(--muted);">[' + esc(ts) + ']</span> ' + esc(l.text) + '</div>';
+  }).join('');
+
+  // Prompt banner when staged without PTY or approved without PTY
+  let bannerHtml = '';
+  if (run.phase === 'staged' && run.leadPrompt) {
+    bannerHtml =
+      '<div class="card" style="border-color:rgba(251,191,36,0.45);background:rgba(251,191,36,0.06);display:grid;gap:6px;">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+          '<strong style="font-size:12.5px;color:var(--amber);">Wartet auf Start durch Lead-Session (kein PTY gekoppelt)</strong>' +
+          '<button class="sm primary" onclick="copyConPrompt(conState.activeRun.leadPrompt, this, \\'Start-Prompt\\')">📋 Start-Prompt kopieren</button>' +
+        '</div>' +
+        '<div class="muted" style="font-size:11.5px;">Falls deine Lead-Session nicht über <code>agents wrap &lt;tool&gt;</code> gestartet wurde, füge den kopierten Prompt im Lead-Chat ein — der Fortschritt erscheint hier danach automatisch live.</div>' +
+      '</div>';
+  } else if (run.approval?.status === 'approved' && run.approval?.applyPrompt) {
+    const apSummary = 'Übernahme-Befehl (' + (run.approval.counts?.adopt || 0) + ' übernehmen · ' + (run.approval.counts?.merge || 0) + ' verknüpfen · ' + (run.approval.counts?.reject || 0) + ' ablehnen)';
+    bannerHtml =
+      '<div class="card" style="border-color:rgba(52,211,153,0.55);background:rgba(52,211,153,0.08);display:grid;gap:6px;">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+          '<strong style="font-size:12.5px;color:var(--green);">✓ Freigabe gespeichert (' + (run.approval.counts?.adopt || 0) + ' übernehmen · ' + (run.approval.counts?.merge || 0) + ' verknüpfen · ' + (run.approval.counts?.reject || 0) + ' ablehnen)</strong>' +
+          '<button class="sm primary" onclick="copyConPrompt(conState.activeRun.approval.applyPrompt, this, ' + esc(JSON.stringify(apSummary)) + ')">📋 Übernahme-Befehl kopieren</button>' +
+        '</div>' +
+        '<div class="muted" style="font-size:11.5px;">Sage im Lead-Chat einfach „Übernahme ausführen“ (oder füge den Befehl ein) — Änderungen an der Auswahl unten öffnen die Freigabe automatisch erneut.</div>' +
+      '</div>';
+  }
+
+  // Codex review & Lead counter-review panel
+  let codexHtml = '';
+  const cr = run.codexReview || { status: 'pending', findings: [] };
+  if (cr.status === 'running' || cr.status === 'done' || (cr.findings && cr.findings.length > 0)) {
+    const fRows = (cr.findings || []).map(f => {
+      const vBadge = f.leadVerdict === 'confirmed' ? '<span class="badge ok">✓ Bestätigt &amp; eingearbeitet</span>'
+        : f.leadVerdict === 'corrected' ? '<span class="badge warn">⇄ Präzisiert</span>'
+        : '<span class="badge">✗ Am Code widerlegt</span>';
+      const sBadge = f.severity === 'high' ? '<span class="badge err">Hoch</span>'
+        : f.severity === 'medium' ? '<span class="badge warn">Mittel</span>'
+        : '<span class="badge">Hinweis</span>';
+      return '<div class="codex-finding">' +
+        '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">' + sBadge + vBadge + '<strong>' + esc(f.title) + '</strong></div>' +
+        '<div><span class="muted">Codex:</span> ' + esc(f.codexClaim) + '</div>' +
+        '<div><span style="color:var(--lime);">Lead-Gegenprüfung:</span> ' + esc(f.leadEvidence) + '</div>' +
+      '</div>';
+    }).join('');
+    codexHtml =
+      '<div class="card" style="display:grid;gap:8px;">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;" onclick="showCodexPanel=!showCodexPanel;renderConsolidation()">' +
+          '<div style="display:flex;align-items:center;gap:8px;">' +
+            '<span class="card-title">Unabhängiges Codex-Review &amp; Lead-Gegenprüfung</span>' +
+            (cr.status === 'done' ? '<span class="badge ok">' + (cr.findings || []).length + ' Prüfpunkte</span>' : '<span class="badge warn">● Läuft…</span>') +
+          '</div>' +
+          '<span class="muted" style="font-size:11.5px;">' + (showCodexPanel ? '▾ Ausblenden' : '▸ Einblenden') + '</span>' +
+        '</div>' +
+        (showCodexPanel ? (
+          (cr.summary ? '<div style="font-size:12px;">' + esc(cr.summary) + '</div>' : '') +
+          (fRows ? '<div style="display:grid;gap:6px;">' + fRows + '</div>' : '<div class="muted" style="font-size:12px;">Codex prüft aktuell read-only gegen Repository &amp; Live-Board…</div>')
+        ) : '') +
+      '</div>';
+  }
+
+  // Filter items
+  const allItems = run.items || [];
+  const topics = [...new Set(allItems.map(i => i.topic || 'sonstiges'))].sort();
+  const qLower = (conFilter.q || '').trim().toLowerCase();
+  const filtered = allItems.filter(it => {
+    if (conFilter.action !== 'all' && it.userAction !== conFilter.action) return false;
+    if (conFilter.topic && (it.topic || 'sonstiges') !== conFilter.topic) return false;
+    if (conFilter.type && it.type !== conFilter.type) return false;
+    if (conFilter.status && it.status !== conFilter.status) return false;
+    if (qLower) {
+      const hay = (it.sourceId + ' ' + it.title + ' ' + it.topic + ' ' + (it.reason || '') + ' ' + (it.targetLiveId || '') + ' ' + (it.evidence || []).join(' ')).toLowerCase();
+      if (!hay.includes(qLower)) return false;
+    }
+    return true;
+  });
+
+  // Group by topic
+  const groups = new Map();
+  for (const it of filtered) {
+    const t = it.topic || 'sonstiges';
+    if (!groups.has(t)) groups.set(t, []);
+    groups.get(t).push(it);
+  }
+  const sortedGroups = [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+
+  const readOnly = run.approval?.status === 'applied';
+  const clustersHtml = sortedGroups.map(([topic, items]) => {
+    const collapsed = collapsedConClusters.has(topic);
+    const idsJson = esc(JSON.stringify(items.map(x => x.sourceId)));
+    const cAdopt = items.filter(x => x.userAction === 'adopt').length;
+    const cMerge = items.filter(x => x.userAction === 'merge').length;
+    const cReject = items.filter(x => x.userAction === 'reject').length;
+
+    const rowsHtml = collapsed ? '' : items.map(it => {
+      const idArg = esc(JSON.stringify([it.sourceId]));
+      const act = it.userAction;
+      const changed = it.userAction !== it.recommendation;
+      const recLbl = it.recommendation === 'adopt' ? 'Empf: Übernehmen' : it.recommendation === 'merge' ? 'Empf: Verknüpfen' : 'Empf: Ablehnen';
+      const evHtml = (it.evidence || []).length
+        ? '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;">' + it.evidence.map(e => '<code style="font-size:10.5px;background:#0d1118;padding:1px 5px;border-radius:4px;">' + esc(e) + '</code>').join('') + '</div>'
+        : '';
+      return '<div class="con-row act-' + esc(act) + '">' +
+        '<div style="display:grid;gap:3px;min-width:0;">' +
+          '<div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">' +
+            '<span class="id-tag">' + esc(it.sourceId) + '</span>' +
+            '<span class="badge">P' + esc(it.priority) + '</span>' +
+            '<span class="badge">' + esc(typeLabel(it.type)) + '</span>' +
+            (it.status === 'deferred' ? '<span class="badge">zurückgestellt</span>' : '<span class="badge ok">offen</span>') +
+            (it.parentCrId ? '<span class="badge">↳ Child von ' + esc(it.parentCrId) + '</span>' : '') +
+            (it.childCount ? '<span class="badge">' + it.childCount + ' Sub-Tasks</span>' : '') +
+            (it.targetLiveId ? '<span class="badge warn">→ Live: ' + esc(it.targetLiveId) + (it.mergeMode ? ' (' + esc(it.mergeMode) + ')' : '') + '</span>' : '') +
+            (changed ? '<span class="badge warn">Geändert (' + recLbl + ')</span>' : '') +
+            '<strong style="font-size:12.5px;">' + esc(it.title) + '</strong>' +
+          '</div>' +
+          '<div style="font-size:12px;color:#cbd5e1;">' + esc(it.reason || '') + '</div>' +
+          (it.codexNote ? '<div style="font-size:11.5px;color:var(--lime);">Codex/Gegenprüfung: ' + esc(it.codexNote) + '</div>' : '') +
+          evHtml +
+        '</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end;">' +
+          '<div class="seg-group">' +
+            '<button class="seg-btn ' + (act === 'adopt' ? 'active-adopt' : '') + '" ' + (readOnly ? 'disabled' : '') + ' onclick="updateConDecision(' + idArg + ', {userAction:\\'adopt\\'})" title="Neu ins Shared Board übernehmen">＋ Übernehmen</button>' +
+            '<button class="seg-btn ' + (act === 'merge' ? 'active-merge' : '') + '" ' + (readOnly ? 'disabled' : '') + ' onclick="updateConDecision(' + idArg + ', {userAction:\\'merge\\'})" title="Mit bestehendem Live-CR zusammenführen / waits-on">⇄ Verknüpfen</button>' +
+            '<button class="seg-btn ' + (act === 'reject' ? 'active-reject' : '') + '" ' + (readOnly ? 'disabled' : '') + ' onclick="updateConDecision(' + idArg + ', {userAction:\\'reject\\'})" title="Nicht übernehmen (erledigt / Duplikat / verworfen)">✗ Nicht</button>' +
+          '</div>' +
+          (act !== 'reject' ? (
+            '<select style="font-size:11.5px;padding:3px 6px;" ' + (readOnly ? 'disabled' : '') + ' onchange="updateConDecision(' + idArg + ', {targetQueue:this.value})" title="Ziel-Queue im Shared Board">' +
+              [...new Set([run.person, it.targetQueue, ...knownPeople()].filter(Boolean))].map(q =>
+                '<option value="' + esc(q) + '" ' + (it.targetQueue === q ? 'selected' : '') + '>queue:' + esc(q) + '</option>'
+              ).join('') +
+            '</select>'
+          ) : '') +
+        '</div>' +
+      '</div>';
+    }).join('');
+
+    return '<div class="con-cluster">' +
+      '<div class="con-cluster-head" onclick="toggleConCluster(' + esc(JSON.stringify(topic)) + ')">' +
+        '<span style="font-weight:700;font-size:12.5px;">' + (collapsed ? '▸ ' : '▾ ') + esc(topic) + '</span>' +
+        '<span class="badge">' + items.length + '</span>' +
+        (cAdopt ? '<span class="badge ok">＋ ' + cAdopt + '</span>' : '') +
+        (cMerge ? '<span class="badge warn">⇄ ' + cMerge + '</span>' : '') +
+        (cReject ? '<span class="badge err">✗ ' + cReject + '</span>' : '') +
+        '<span class="spacer"></span>' +
+        (!readOnly ? (
+          '<span onclick="event.stopPropagation()" style="display:inline-flex;gap:4px;">' +
+            '<button class="sm" onclick="updateConDecision(' + idsJson + ', {userAction:\\'adopt\\'})" title="Alle sichtbaren Items dieses Clusters übernehmen">Cluster ＋</button>' +
+            '<button class="sm" onclick="updateConDecision(' + idsJson + ', {userAction:\\'reject\\'})" title="Alle sichtbaren Items dieses Clusters ablehnen">Cluster ✗</button>' +
+          '</span>'
+        ) : '') +
+      '</div>' +
+      (collapsed ? '' : '<div class="con-cluster-body">' + rowsHtml + '</div>') +
+    '</div>';
+  }).join('');
+
+  box.innerHTML =
+    '<div class="card" style="display:grid;gap:10px;">' +
+      '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">' +
+        '<span class="card-title">Board-Konsolidierung</span>' +
+        phaseBadgeHtml(run.phase) +
+        '<select style="max-width:440px;" onchange="selectConRun(this.value)">' + runOpts + '</select>' +
+        '<span class="spacer"></span>' +
+        '<span class="muted" style="font-size:11.5px;">Export gesamt: ' + (s.totalInExport || 0) + ' · Ignoriert (closed/Milestones): ' + (s.ignoredCount || 0) + ' · Geprüft: ' + (s.stagedCount || 0) + '</span>' +
+        '<button class="sm" onclick="openImportModal()">⇪ Neuen Export laden</button>' +
+      '</div>' +
+      renderImportProgress(run.progressPct || 0, run.currentAction || 'Bereit', progCls) +
+      '<div class="con-steps">' + stepsHtml + '</div>' +
+      '<div style="display:grid;gap:4px;">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;" onclick="showConLog=!showConLog;renderConsolidation()">' +
+          '<span class="muted" style="font-size:11.5px;font-weight:600;">Live-Aktivitätsprotokoll (' + (run.log || []).length + ' Einträge)</span>' +
+          '<span class="muted" style="font-size:11px;">' + (showConLog ? '▾ Ausblenden' : '▸ Einblenden') + '</span>' +
+        '</div>' +
+        (showConLog ? '<div class="con-log">' + (logItems || '<span class="muted">Noch keine Einträge</span>') + '</div>' : '') +
+      '</div>' +
+    '</div>' +
+    bannerHtml +
+    codexHtml +
+    '<div class="card" style="display:grid;gap:9px;">' +
+      '<div class="con-kpi-row">' +
+        '<button class="con-kpi ' + (conFilter.action === 'all' ? 'active' : '') + '" onclick="conFilter.action=\\'all\\';renderConsolidation()">Alle <span>' + (s.stagedCount || 0) + '</span></button>' +
+        '<button class="con-kpi adopt ' + (conFilter.action === 'adopt' ? 'active' : '') + '" onclick="conFilter.action=\\'adopt\\';renderConsolidation()">＋ Übernehmen <span>' + (s.adoptCount || 0) + '</span></button>' +
+        '<button class="con-kpi merge ' + (conFilter.action === 'merge' ? 'active' : '') + '" onclick="conFilter.action=\\'merge\\';renderConsolidation()">⇄ Zusammenführen / Verknüpfen <span>' + (s.mergeCount || 0) + '</span></button>' +
+        '<button class="con-kpi reject ' + (conFilter.action === 'reject' ? 'active' : '') + '" onclick="conFilter.action=\\'reject\\';renderConsolidation()">✗ Nicht übernehmen <span>' + (s.rejectCount || 0) + '</span></button>' +
+        '<span class="spacer"></span>' +
+        '<span class="muted" style="font-size:11.5px;">' + filtered.length + ' von ' + allItems.length + ' sichtbar</span>' +
+      '</div>' +
+      '<div class="filter-bar">' +
+        '<select onchange="conFilter.topic=this.value;renderConsolidation()">' +
+          '<option value="">Alle Themen-Cluster (' + topics.length + ')</option>' +
+          topics.map(t => '<option value="' + esc(t) + '" ' + (conFilter.topic === t ? 'selected' : '') + '>' + esc(t) + '</option>').join('') +
+        '</select>' +
+        '<select onchange="conFilter.type=this.value;renderConsolidation()">' +
+          '<option value="">Alle Typen</option>' +
+          '<option value="change-request" ' + (conFilter.type === 'change-request' ? 'selected' : '') + '>Change Requests (' + (s.crCount || 0) + ')</option>' +
+          '<option value="task" ' + (conFilter.type === 'task' ? 'selected' : '') + '>Tasks (' + (s.taskCount || 0) + ')</option>' +
+          '<option value="decision" ' + (conFilter.type === 'decision' ? 'selected' : '') + '>Entscheidungen (' + (s.decisionCount || 0) + ')</option>' +
+          '<option value="gate" ' + (conFilter.type === 'gate' ? 'selected' : '') + '>Gates (' + (s.gateCount || 0) + ')</option>' +
+        '</select>' +
+        '<select onchange="conFilter.status=this.value;renderConsolidation()">' +
+          '<option value="">Offen &amp; Zurückgestellt</option>' +
+          '<option value="open" ' + (conFilter.status === 'open' ? 'selected' : '') + '>Nur Offen (' + (s.openCount || 0) + ')</option>' +
+          '<option value="deferred" ' + (conFilter.status === 'deferred' ? 'selected' : '') + '>Nur Zurückgestellt (' + (s.deferredCount || 0) + ')</option>' +
+        '</select>' +
+        '<input type="text" value="' + esc(conFilter.q) + '" placeholder="Suche ID, Titel, Beleg, Datei, Ziel-CR…" style="min-width:220px;flex:1;" oninput="conFilter.q=this.value;renderConsolidation()" />' +
+      '</div>' +
+    '</div>' +
+    (clustersHtml || '<div class="card muted">Keine Einträge für diesen Filter.</div>');
+
+  // Sticky approval footer
+  const canApprove = run.phase === 'ready_for_approval';
+  const isApproved = run.approval?.status === 'approved';
+  const isApplied = run.approval?.status === 'applied';
+  footer.style.display = activeTab === 'consolidate' ? 'flex' : 'none';
+  footer.innerHTML =
+    '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12.5px;">' +
+      '<strong>Deine Auswahl:</strong>' +
+      '<span class="badge ok">＋ ' + (s.adoptCount || 0) + ' neu übernehmen</span>' +
+      '<span class="badge warn">⇄ ' + (s.mergeCount || 0) + ' verknüpfen/mergen</span>' +
+      '<span class="badge err">✗ ' + (s.rejectCount || 0) + ' nicht übernehmen</span>' +
+    '</div>' +
+    '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">' +
+      (canApprove ? '<input id="conApproveNote" type="text" placeholder="Optionale Freigabe-Notiz…" style="width:220px;" />' : '') +
+      (isApplied
+        ? '<span class="badge ok">✓ Übernahme abgeschlossen</span>'
+        : isApproved
+          ? '<span class="badge ok">✓ Freigegeben — wartet auf Ausführung durch Lead</span>'
+          : '<button class="primary" ' + (canApprove ? '' : 'disabled title="Freigabe wird automatisch aktiv, sobald Stufe 4 (Codex-Review &amp; Gegenprüfung) abgeschlossen ist"') + ' onclick="approveActiveConsolidation()">' + (canApprove ? '✓ Auswahl jetzt freigeben' : '⏳ Warte auf Abschluss der 4-Stufen-Prüfung…') + '</button>'
+      ) +
+    '</div>';
+}
+
+// --- Full-Viewport CR Review Overlay (VS-Code Explorer + A|B Syntax Diff) ---
+const crRev = {
+  open: false,
+  id: null,
+  overview: null,
+  activeCommit: null,
+  activeFile: null, // { path, oldPath }
+  diff: null,
+  diffCache: new Map(),
+  viewMode: 'split', // 'split' | 'unified'
+  fullFile: false,
+  showSummary: true,
+  fileFilter: '',
+  collapsedFolders: new Set(),
+  reviewedFiles: new Set(), // key: crId::path
+  lineNotes: new Map(), // key: crId::path::side::line -> { path, side, line, text }
+  activeCommentTarget: null, // { path, side, line }
+  currentHunk: 0,
+};
+
+const SYNTAX_KW_TS = new Set(['import','export','from','default','const','let','var','function','async','await','return','if','else','for','while','do','switch','case','break','continue','try','catch','finally','throw','new','class','extends','implements','interface','type','enum','private','public','protected','readonly','static','as','in','of','typeof','instanceof','void','null','undefined','true','false','this','super','yield','delete']);
+const SYNTAX_KW_SQL = new Set(['SELECT','FROM','WHERE','INSERT','INTO','VALUES','UPDATE','SET','DELETE','CREATE','ALTER','DROP','TABLE','COLUMN','INDEX','UNIQUE','PRIMARY','KEY','REFERENCES','NOT','NULL','DEFAULT','AND','OR','IN','IS','AS','ON','JOIN','LEFT','RIGHT','INNER','OUTER','GROUP','BY','ORDER','LIMIT','OFFSET','BEGIN','COMMIT','ROLLBACK','CONSTRAINT','CHECK','CASE','WHEN','THEN','ELSE','END','IF','EXISTS','CASCADE','RESTRICT','RAISE','EXCEPTION']);
+const SYNTAX_KW_PY = new Set(['def','class','return','if','elif','else','for','while','try','except','finally','raise','import','from','as','with','pass','break','continue','yield','lambda','and','or','not','in','is','None','True','False','async','await']);
+const SYNTAX_KW_SH = new Set(['if','then','else','elif','fi','for','do','done','while','case','esac','in','function','return','export','local','set','exit','echo','true','false']);
+const SYNTAX_KW_NIX = new Set(['let','in','with','rec','inherit','if','then','else','import','builtins','true','false','null','assert','or']);
+
+function highlightCode(rawText, lang) {
+  if (!rawText) return '';
+  if (!lang || lang === 'plain') return esc(rawText);
+  if (lang === 'md') {
+    if (/^#{1,6}\\s/.test(rawText)) return '<span class="tok-kw">' + esc(rawText) + '</span>';
+    if (/^\\s*[-*+]\\s/.test(rawText)) {
+      const m = /^(\\s*[-*+]\\s)(.*)$/.exec(rawText);
+      if (m) return '<span class="tok-num">' + esc(m[1]) + '</span>' + esc(m[2]);
+    }
+    return esc(rawText);
+  }
+  if (lang === 'html') {
+    const re = /(<!--.*?-->|<\\/?[A-Za-z0-9_:-]+|\\/?\\>|\\b[A-Za-z0-9_:@\\[\\]()-]+(?==)|"[^"]*"|'[^']*')/g;
+    let out = '', last = 0, m;
+    while ((m = re.exec(rawText)) !== null) {
+      if (m.index > last) out += esc(rawText.slice(last, m.index));
+      const tok = m[0];
+      let cls = '';
+      if (tok.startsWith('<!--')) cls = 'tok-cm';
+      else if (tok.startsWith('<') || tok === '>' || tok === '/>') cls = 'tok-tag';
+      else if (tok.startsWith('"') || tok.startsWith("'")) cls = 'tok-str';
+      else cls = 'tok-attr';
+      out += '<span class="' + cls + '">' + esc(tok) + '</span>';
+      last = m.index + tok.length;
+    }
+    if (last < rawText.length) out += esc(rawText.slice(last));
+    return out;
+  }
+  if (lang === 'json') {
+    const re = /("(?:\\\\.|[^"\\\\])*"\\s*:|"(?:\\\\.|[^"\\\\])*"|\\b(?:true|false|null)\\b|-?\\d+(?:\\.\\d+)?)/g;
+    let out = '', last = 0, m;
+    while ((m = re.exec(rawText)) !== null) {
+      if (m.index > last) out += esc(rawText.slice(last, m.index));
+      const tok = m[0];
+      let cls = 'tok-num';
+      if (tok.endsWith(':')) cls = 'tok-attr';
+      else if (tok.startsWith('"')) cls = 'tok-str';
+      else if (tok === 'true' || tok === 'false' || tok === 'null') cls = 'tok-kw';
+      out += '<span class="' + cls + '">' + esc(tok) + '</span>';
+      last = m.index + tok.length;
+    }
+    if (last < rawText.length) out += esc(rawText.slice(last));
+    return out;
+  }
+  if (lang === 'css') {
+    const re = /(\\/\\*.*?\\*\\/|@[a-z-]+|#[0-9a-fA-F]{3,8}\\b|\\b\\d+(?:\\.\\d+)?(?:px|rem|em|vh|vw|%|ms|s)?\\b|[a-z-]+(?=\\s*:)|"[^"]*"|'[^']*')/g;
+    let out = '', last = 0, m;
+    while ((m = re.exec(rawText)) !== null) {
+      if (m.index > last) out += esc(rawText.slice(last, m.index));
+      const tok = m[0];
+      let cls = 'tok-attr';
+      if (tok.startsWith('/*')) cls = 'tok-cm';
+      else if (tok.startsWith('@')) cls = 'tok-kw';
+      else if (tok.startsWith('"') || tok.startsWith("'")) cls = 'tok-str';
+      else if (tok.startsWith('#') || /^\\d/.test(tok)) cls = 'tok-num';
+      out += '<span class="' + cls + '">' + esc(tok) + '</span>';
+      last = m.index + tok.length;
+    }
+    if (last < rawText.length) out += esc(rawText.slice(last));
+    return out;
+  }
+
+  // Generic code tokenizer: TS/JS, SQL, PY, SH, NIX, YAML
+  const isHashComment = lang === 'py' || lang === 'shell' || lang === 'nix' || lang === 'yaml';
+  const isSql = lang === 'sql';
+  const re = isSql
+    ? /(--.*$|\\/\\*.*?\\*\\/|'(?:''|[^'])*'|"[^"]*"|\\b\\d+(?:\\.\\d+)?\\b|\\b[A-Za-z_][A-Za-z0-9_]*\\b)/g
+    : isHashComment
+      ? /(#.*$|"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\\b\\d+(?:\\.\\d+)?\\b|\\b[A-Za-z_][A-Za-z0-9_-]*\\b)/g
+      : /(\\/\\/.*$|\\/\\*.*?\\*\\/|"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\\b0x[0-9a-fA-F]+\\b|\\b\\d+(?:_?\\d)*(?:\\.\\d+)?\\b|\\b[A-Za-z_$][A-Za-z0-9_$]*\\b)/g;
+
+  const kwSet = lang === 'py' ? SYNTAX_KW_PY : lang === 'shell' ? SYNTAX_KW_SH : lang === 'nix' ? SYNTAX_KW_NIX : lang === 'sql' ? SYNTAX_KW_SQL : SYNTAX_KW_TS;
+  let out = '', last = 0, m;
+  while ((m = re.exec(rawText)) !== null) {
+    if (m.index > last) out += esc(rawText.slice(last, m.index));
+    const tok = m[0];
+    let cls = '';
+    if (tok.startsWith('//') || tok.startsWith('/*') || (isHashComment && tok.startsWith('#')) || (isSql && tok.startsWith('--'))) {
+      cls = 'tok-cm';
+    } else if (tok.startsWith('"') || tok.startsWith("'")) {
+      cls = 'tok-str';
+    } else if (/^\\d/.test(tok)) {
+      cls = 'tok-num';
+    } else if (kwSet.has(isSql ? tok.toUpperCase() : tok)) {
+      cls = 'tok-kw';
+    } else if (!isSql && /^[A-Z][A-Za-z0-9_]*$/.test(tok)) {
+      cls = 'tok-type';
+    } else if (!isSql && rawText[m.index + tok.length] === '(') {
+      cls = 'tok-fn';
+    }
+    out += cls ? ('<span class="' + cls + '">' + esc(tok) + '</span>') : esc(tok);
+    last = m.index + tok.length;
+  }
+  if (last < rawText.length) out += esc(rawText.slice(last));
+  return out;
+}
+
+function renderDiffLineHtml(text, segs, lang, markCls) {
+  if (!segs || !segs.length) return highlightCode(text || '', lang);
+  return segs.map(s => {
+    const inner = highlightCode(s.text, lang);
+    return s.changed ? ('<mark class="' + markCls + '">' + inner + '</mark>') : inner;
+  }).join('');
+}
+
+function crNotesForCurrentCr() {
+  if (!crRev.id) return [];
+  const prefix = crRev.id + '::';
+  const out = [];
+  for (const [k, v] of crRev.lineNotes.entries()) {
+    if (k.startsWith(prefix)) out.push({ key: k, ...v });
+  }
+  out.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
+  return out;
+}
+
+async function openCrReviewModal(id) {
+  crRev.open = true;
+  crRev.id = id;
+  crRev.activeCommit = null;
+  crRev.activeFile = null;
+  crRev.diff = null;
+  crRev.diffCache.clear();
+  crRev.fileFilter = '';
+  crRev.activeCommentTarget = null;
+  crRev.currentHunk = 0;
+  const searchEl = document.getElementById('crFileSearch');
+  if (searchEl) searchEl.value = '';
+
+  document.getElementById('crReviewModalBackdrop').classList.add('open');
+  document.getElementById('crModalHead').innerHTML = '<span class="id-tag">' + esc(id) + '</span> <span class="muted">Lade Git-Diff, Commits &amp; CR-Kontext…</span><span class="spacer"></span><button class="sm" onclick="closeCrReviewModal()">✕</button>';
+  document.getElementById('crFileTree').innerHTML = '<div class="muted" style="padding:8px;font-size:12px;">Lade Dateien…</div>';
+  document.getElementById('crCommitList').innerHTML = '';
+  document.getElementById('crSummaryBox').innerHTML = '';
+  document.getElementById('crDiffBar').innerHTML = '';
+  document.getElementById('crDiffScroll').innerHTML = '<div class="muted" style="padding:20px;">Lade Change Request…</div>';
+
+  await loadCrOverview(id, null);
+}
+
+function closeCrReviewModal() {
+  crRev.open = false;
+  crRev.activeCommentTarget = null;
+  document.getElementById('crReviewModalBackdrop')?.classList.remove('open');
+}
+
+async function loadCrOverview(id, commitSha) {
+  const q = '?id=' + encodeURIComponent(id) + (commitSha ? '&commit=' + encodeURIComponent(commitSha) : '');
+  const ov = await api('/api/cr/review-view' + q);
+  if (!ov.ok) {
+    document.getElementById('crModalHead').innerHTML = '<span class="id-tag">' + esc(id) + '</span> <span class="badge err">Fehler</span><span class="spacer"></span><button class="sm" onclick="closeCrReviewModal()">✕</button>';
+    document.getElementById('crDiffScroll').innerHTML = '<div class="err-banner" style="margin:16px;">' + esc(ov.error || 'CR konnte nicht geladen werden') + '</div>';
+    return;
+  }
+  crRev.overview = ov;
+  crRev.activeCommit = ov.branch?.activeCommit || null;
+  renderCrHeader();
+  renderCrSummary();
+  renderCrSidebar();
+
+  // Auto-select first changed file (or keep current if still in list)
+  const files = ov.files || [];
+  if (files.length === 0) {
+    crRev.activeFile = null;
+    crRev.diff = null;
+    renderCrDiff();
+    return;
+  }
+  const stillThere = crRev.activeFile && files.find(f => f.path === crRev.activeFile.path);
+  const pick = stillThere || files[0];
+  await selectCrFile(pick.path, pick.oldPath || null);
+}
+
+async function selectCrCommit(sha) {
+  if (!crRev.id) return;
+  crRev.activeCommit = sha || null;
+  await loadCrOverview(crRev.id, crRev.activeCommit);
+}
+
+async function selectCrFile(path, oldPath = null) {
+  if (!crRev.id) return;
+  crRev.activeFile = { path, oldPath };
+  crRev.activeCommentTarget = null;
+  crRev.currentHunk = 0;
+  renderCrSidebar();
+
+  const cacheKey = (crRev.activeCommit || 'ALL') + '::' + (crRev.fullFile ? '1' : '0') + '::' + path;
+  if (crRev.diffCache.has(cacheKey)) {
+    crRev.diff = crRev.diffCache.get(cacheKey);
+    renderCrDiff();
+    return;
+  }
+  document.getElementById('crDiffBar').innerHTML = '<span style="font-family:var(--mono);">' + esc(path) + '</span> <span class="muted">Lade Diff…</span>';
+  document.getElementById('crDiffScroll').innerHTML = '<div class="muted" style="padding:18px;">Lade A|B Vergleich für ' + esc(path) + '…</div>';
+
+  const q = '?id=' + encodeURIComponent(crRev.id) +
+    '&path=' + encodeURIComponent(path) +
+    (oldPath ? '&oldPath=' + encodeURIComponent(oldPath) : '') +
+    (crRev.activeCommit ? '&commit=' + encodeURIComponent(crRev.activeCommit) : '') +
+    '&full=' + (crRev.fullFile ? '1' : '0');
+  const diff = await api('/api/cr/file-diff' + q);
+  if (diff.ok) crRev.diffCache.set(cacheKey, diff);
+  crRev.diff = diff;
+  renderCrDiff();
+}
+
+function toggleCrFileReviewed(path, ev) {
+  if (ev) ev.stopPropagation();
+  if (!crRev.id) return;
+  const key = crRev.id + '::' + path;
+  if (crRev.reviewedFiles.has(key)) crRev.reviewedFiles.delete(key);
+  else crRev.reviewedFiles.add(key);
+  renderCrHeader();
+  renderCrSidebar();
+  renderCrDiffBar();
+}
+
+function toggleCrFolder(folder) {
+  if (crRev.collapsedFolders.has(folder)) crRev.collapsedFolders.delete(folder);
+  else crRev.collapsedFolders.add(folder);
+  renderCrSidebar();
+}
+
+async function setCrViewMode(mode) {
+  crRev.viewMode = mode;
+  renderCrHeader();
+  renderCrDiff();
+}
+
+async function toggleCrFullFile() {
+  crRev.fullFile = !crRev.fullFile;
+  renderCrHeader();
+  if (crRev.activeFile) {
+    await selectCrFile(crRev.activeFile.path, crRev.activeFile.oldPath);
+  }
+}
+
+function jumpCrHunk(delta) {
+  const scroll = document.getElementById('crDiffScroll');
+  if (!scroll) return;
+  const targets = [...scroll.querySelectorAll('[data-hunk-idx]')];
+  if (!targets.length) return;
+  let next = crRev.currentHunk + delta;
+  if (next < 1) next = targets.length;
+  if (next > targets.length) next = 1;
+  crRev.currentHunk = next;
+  const el = targets[next - 1];
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  renderCrDiffBar();
+}
+
+function openCrLineNoteComposer(side, line) {
+  if (!crRev.activeFile || !line) return;
+  const cur = crRev.activeCommentTarget;
+  if (cur && cur.path === crRev.activeFile.path && cur.side === side && cur.line === line) {
+    crRev.activeCommentTarget = null;
+  } else {
+    crRev.activeCommentTarget = { path: crRev.activeFile.path, side, line };
+  }
+  renderCrDiff();
+  setTimeout(() => document.getElementById('crLineNoteInput')?.focus(), 10);
+}
+
+function saveCrLineNote() {
+  const t = crRev.activeCommentTarget;
+  const val = (document.getElementById('crLineNoteInput')?.value || '').trim();
+  if (!t || !crRev.id) return;
+  const key = crRev.id + '::' + t.path + '::' + t.side + '::' + t.line;
+  if (val) {
+    crRev.lineNotes.set(key, { path: t.path, side: t.side, line: t.line, text: val });
+    showToast('✓ Review-Notiz gespeichert (' + t.path.split('/').pop() + ':' + t.line + ')');
+  } else {
+    crRev.lineNotes.delete(key);
+  }
+  crRev.activeCommentTarget = null;
+  renderCrHeader();
+  renderCrDiff();
+}
+
+function deleteCrLineNote(key) {
+  crRev.lineNotes.delete(key);
+  renderCrHeader();
+  renderCrDiff();
+}
+
+async function acceptCurrentCr() {
+  const ov = crRev.overview;
+  if (!ov) return;
+  const files = ov.files || [];
+  const reviewed = files.filter(f => crRev.reviewedFiles.has(ov.id + '::' + f.path)).length;
+  const staleWarn = ov.branch?.staleAgainstMain
+    ? '<div class="err-banner">⚠ Branch <code>' + esc(ov.branch.headRef || ('cr/' + ov.id)) + '</code> liegt ' + ov.branch.behindMainCount + ' Commit(s) hinter <code>' + esc(ov.branch.baseRef) + '</code> — vorher ggf. Refresh ausführen.</div>'
+    : '<div style="color:var(--green);font-size:12px;">✓ Branch ist aktuell auf <code>' + esc(ov.branch?.baseRef || 'main') + '</code> (Check: ' + esc(ov.checkResult || ov.status) + ')</div>';
+  const ok = await openConfirmDialog({
+    title: 'Change Request akzeptieren & landen?',
+    bodyHtml:
+      '<div><strong>' + esc(ov.displayId) + '</strong> — ' + esc(ov.title) + '</div>' +
+      staleWarn +
+      '<div style="display:grid;gap:4px;padding:8px 10px;border-radius:8px;background:#10151f;border:1px solid var(--border);font-size:12px;">' +
+        '<div>Dateien geändert: <strong>' + ov.stats.fileCount + '</strong> (als geprüft markiert: <strong>' + reviewed + '/' + ov.stats.fileCount + '</strong>)</div>' +
+        '<div>Änderungen: <span style="color:var(--green);">+' + ov.stats.additions + '</span> / <span style="color:var(--red);">-' + ov.stats.deletions + '</span> in ' + ov.stats.commitCount + ' Commit(s)</div>' +
+      '</div>' +
+      '<div class="muted" style="font-size:11.5px;">Sendet (bzw. kopiert ohne PTY) den strukturierten Accept-Befehl an deine Lead-Session.</div>',
+    confirmLabel: '✓ Accept an Lead senden',
+  });
+  if (!ok) return;
+  const cr = (state?.board?.crs || []).find(x => x.id === ov.id);
+  let cmd = cr?.commands?.accept || '';
+  if (!cmd) {
+    const tipFlag = ov.branch?.headSha ? (' --tip ' + ov.branch.headSha) : '';
+    const baseFlag = ov.branch?.baseSha ? (' --base ' + ov.branch.baseSha) : '';
+    cmd = 'Accept ' + ov.id + ' (' + ov.title + '): agents board cr land ' + ov.id + tipFlag + baseFlag;
+  }
+  await sendCmd(cmd, false);
+  closeCrReviewModal();
+}
+
+async function returnCurrentCr() {
+  const ov = crRev.overview;
+  if (!ov) return;
+  const notes = crNotesForCurrentCr();
+  const notesPreview = notes.length
+    ? '<div style="display:grid;gap:4px;max-height:180px;overflow-y:auto;">' + notes.map(n =>
+        '<div style="padding:5px 8px;border-radius:6px;background:#191810;border:1px solid rgba(251,191,36,0.35);font-size:11.5px;">' +
+          '<code style="color:var(--amber);">' + esc(n.path) + ':' + n.line + '</code> — ' + esc(n.text) +
+        '</div>'
+      ).join('') + '</div>'
+    : '<div class="muted" style="font-size:11.5px;">Tipp: Du kannst auch direkt auf Zeilennummern im Diff klicken, um gezielte Datei:Zeile-Notizen anzuhängen.</div>';
+
+  const ok = await openConfirmDialog({
+    title: 'Änderungen für ' + ov.displayId + ' anfordern',
+    bodyHtml:
+      '<div><strong>' + esc(ov.title) + '</strong></div>' +
+      notesPreview +
+      '<textarea id="crReturnOverallNote" rows="3" placeholder="Zusammenfassendes Feedback / Änderungswunsch für den Lead…" style="width:100%;background:#0d1118;color:var(--text);border:1px solid var(--border);border-radius:7px;padding:7px 9px;font-family:var(--sans);font-size:12px;"></textarea>',
+    confirmLabel: '↩ Rückgabe an Lead senden',
+    tone: 'warn',
+  });
+  if (!ok) return;
+  const overall = (document.getElementById('crReturnOverallNote')?.value || '').trim();
+  if (!overall && notes.length === 0) {
+    showToast('Bitte mindestens eine Zeilen-Notiz oder einen Kommentar eingeben.');
+    return;
+  }
+  const cr = (state?.board?.crs || []).find(x => x.id === ov.id);
+  const lines = [cr?.commands?.return || ('Rückgabe / Nachbesserung für CR ' + ov.id + ' (' + ov.title + '):')];
+  if (overall) lines.push('Zusammenfassung: ' + overall);
+  for (const n of notes) lines.push('- ' + n.path + ':' + n.line + ' (' + (n.side === 'left' ? 'Vorher' : 'Nachher') + '): ' + n.text);
+  await sendCmd(lines.join('\\n'), false, null, { paste: true });
+  closeCrReviewModal();
+}
+
+function renderCrHeader() {
+  const el = document.getElementById('crModalHead');
+  const ov = crRev.overview;
+  if (!el || !ov) return;
+  const notesCount = crNotesForCurrentCr().length;
+  const statusBadge = ov.status === 'passed'
+    ? '<span class="badge ok">✓ passed</span>'
+    : '<span class="badge warn">' + esc(ov.status) + '</span>';
+  const branchBadge = !ov.branch?.hasBranch
+    ? '<span class="badge err">kein lokaler Branch</span>'
+    : ov.branch.staleAgainstMain
+      ? '<span class="badge warn">⚠ ' + ov.branch.behindMainCount + ' hinter ' + esc(ov.branch.baseRef) + '</span>'
+      : '<span class="badge ok">aktuell auf ' + esc(ov.branch.baseRef) + '</span>';
+
+  el.innerHTML =
+    '<span class="id-tag">' + esc(ov.displayId) + '</span>' +
+    '<strong style="font-size:13.5px;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(ov.title) + '">' + esc(ov.title) + '</strong>' +
+    statusBadge +
+    branchBadge +
+    (ov.checkResult ? '<span class="badge ' + (ov.checkResult === 'pass' ? 'ok' : 'err') + '">Check: ' + esc(ov.checkResult) + '</span>' : '') +
+    '<span class="badge" style="font-family:var(--mono);"><span style="color:var(--green);">+' + ov.stats.additions + '</span> <span style="color:var(--red);">-' + ov.stats.deletions + '</span> · ' + ov.stats.fileCount + ' Dateien</span>' +
+    '<span class="spacer"></span>' +
+    '<div class="seg-group">' +
+      '<button class="seg-btn ' + (crRev.viewMode === 'split' ? 'active-adopt' : '') + '" onclick="setCrViewMode(\\'split\\')" title="Vorher (A) und Nachher (B) nebeneinander">A | B</button>' +
+      '<button class="seg-btn ' + (crRev.viewMode === 'unified' ? 'active-adopt' : '') + '" onclick="setCrViewMode(\\'unified\\')" title="Kompakte Unified-Ansicht">Unified</button>' +
+    '</div>' +
+    '<button class="sm ' + (crRev.fullFile ? 'primary' : '') + '" onclick="toggleCrFullFile()" title="Zwischen nur geänderten Abschnitten und ganzer Datei umschalten">' + (crRev.fullFile ? 'Ganze Datei' : 'Nur Änderungen') + '</button>' +
+    (ov.branch?.staleAgainstMain ? '<button class="sm warn" onclick="doRefreshCr(' + esc(JSON.stringify(ov.id)) + ')">↻ Refresh</button>' : '') +
+    '<button class="sm" onclick="openCrWorktree(' + esc(JSON.stringify(ov.id)) + ')" title="Worktree im Dateisystem öffnen & Pfad für VS Code kopieren">💻 Worktree</button>' +
+    '<button class="sm warn" onclick="returnCurrentCr()">↩ Rückgabe' + (notesCount ? ' (' + notesCount + ')' : '') + '</button>' +
+    '<button class="sm primary" onclick="acceptCurrentCr()">✓ Accept</button>' +
+    '<button class="sm" onclick="closeCrReviewModal()" title="Schließen (Esc)">✕</button>';
+}
+
+function renderCrSummary() {
+  const el = document.getElementById('crSummaryBox');
+  const ov = crRev.overview;
+  if (!el || !ov) return;
+  const bullets = ov.summary?.commitBullets || [];
+  const comments = ov.summary?.reviewComments || [];
+  const passCount = comments.filter(c => c.kind === 'review' || c.kind === 'verify').length;
+
+  const leftHtml =
+    '<div style="display:grid;gap:6px;align-content:start;">' +
+      '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--lime);">Warum diese Änderung (Ziel &amp; Kontext)</div>' +
+      (ov.description ? '<div style="white-space:pre-wrap;color:#dbe4f0;">' + esc(ov.description) + '</div>' : '<div class="muted">Keine Beschreibung im CR hinterlegt.</div>') +
+      (ov.design ? '<div><strong style="font-size:11.5px;color:var(--muted);">Design:</strong><div style="white-space:pre-wrap;margin-top:2px;">' + esc(ov.design) + '</div></div>' : '') +
+      (ov.acceptance ? '<div><strong style="font-size:11.5px;color:var(--muted);">Akzeptanzkriterien:</strong><div style="white-space:pre-wrap;margin-top:2px;">' + esc(ov.acceptance) + '</div></div>' : '') +
+    '</div>';
+
+  const rightHtml =
+    '<div style="display:grid;gap:8px;align-content:start;">' +
+      '<div>' +
+        '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--lime);margin-bottom:4px;">Was wurde im Code geändert (' + bullets.length + ' Punkte)</div>' +
+        (bullets.length
+          ? '<ul style="margin:0;padding-left:16px;display:grid;gap:3px;">' + bullets.map(b => '<li>' + esc(b) + '</li>').join('') + '</ul>'
+          : '<div class="muted">Keine Commit-Bullets gefunden.</div>') +
+      '</div>' +
+      '<div>' +
+        '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--green);margin-bottom:4px;">Review- &amp; Test-Nachweise (' + comments.length + ')</div>' +
+        (comments.length
+          ? '<div style="display:grid;gap:5px;">' + comments.slice(0, 4).map(c => {
+              const tag = c.kind === 'review' ? '<span class="badge ok">Review</span>'
+                : c.kind === 'verify' ? '<span class="badge ok">Verifiziert</span>'
+                : c.kind === 'check' ? '<span class="badge">Handover/Check</span>'
+                : '<span class="badge">Notiz</span>';
+              return '<div style="padding:6px 8px;border-radius:6px;background:#0d1118;border:1px solid var(--border);white-space:pre-wrap;font-size:11.5px;">' +
+                '<div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;">' + tag + '<span class="muted" style="font-family:var(--mono);font-size:10.5px;">' + esc(c.author) + ' · ' + esc((c.createdAt || '').slice(0, 16).replace('T', ' ')) + '</span></div>' +
+                esc(c.text) +
+              '</div>';
+            }).join('') + '</div>'
+          : '<div class="muted">Noch keine Review-/Handover-Kommentare vorhanden.</div>') +
+      '</div>' +
+    '</div>';
+
+  el.innerHTML =
+    '<div class="cr-summary-bar" onclick="crRev.showSummary=!crRev.showSummary;renderCrSummary()">' +
+      '<div style="display:flex;align-items:center;gap:8px;">' +
+        '<span>' + (crRev.showSummary ? '▾' : '▸') + ' Zusammenfassung: Was wurde geändert &amp; warum?</span>' +
+        '<span class="badge">' + bullets.length + ' Punkte</span>' +
+        (passCount ? '<span class="badge ok">' + passCount + ' Review-/Test-Belege</span>' : '') +
+      '</div>' +
+      '<span class="muted" style="font-size:11px;">' + (crRev.showSummary ? 'Einklappen für mehr Code-Fläche' : 'Aufklappen') + '</span>' +
+    '</div>' +
+    (crRev.showSummary ? '<div class="cr-summary-grid">' + leftHtml + rightHtml + '</div>' : '');
+}
+
+function renderCrSidebar() {
+  const treeEl = document.getElementById('crFileTree');
+  const revEl = document.getElementById('crReviewedCounter');
+  const comEl = document.getElementById('crCommitList');
+  const comCntEl = document.getElementById('crCommitCounter');
+  const ov = crRev.overview;
+  if (!treeEl || !ov) return;
+
+  const files = ov.files || [];
+  const revCount = files.filter(f => crRev.reviewedFiles.has(ov.id + '::' + f.path)).length;
+  if (revEl) revEl.textContent = revCount + '/' + files.length + ' ✓';
+
+  const q = (crRev.fileFilter || '').trim().toLowerCase();
+  const visible = q ? files.filter(f => f.path.toLowerCase().includes(q)) : files;
+
+  // Group files by parent folder
+  const byDir = new Map();
+  for (const f of visible) {
+    const idx = f.path.lastIndexOf('/');
+    const dir = idx >= 0 ? f.path.slice(0, idx) : '(root)';
+    if (!byDir.has(dir)) byDir.set(dir, []);
+    byDir.get(dir).push(f);
+  }
+
+  const noteCountByFile = new Map();
+  for (const n of crNotesForCurrentCr()) {
+    noteCountByFile.set(n.path, (noteCountByFile.get(n.path) || 0) + 1);
+  }
+
+  let html = '';
+  for (const [dir, list] of [...byDir.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const collapsed = crRev.collapsedFolders.has(dir);
+    html += '<div class="cr-folder" onclick="toggleCrFolder(' + esc(JSON.stringify(dir)) + ')">' +
+      '<span>' + (collapsed ? '▸' : '▾') + '</span>' +
+      '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(dir) + '">📁 ' + esc(dir) + '</span>' +
+    '</div>';
+    if (!collapsed) {
+      for (const f of list) {
+        const base = f.path.split('/').pop() || f.path;
+        const active = crRev.activeFile && crRev.activeFile.path === f.path;
+        const rev = crRev.reviewedFiles.has(ov.id + '::' + f.path);
+        const nCnt = noteCountByFile.get(f.path) || 0;
+        html += '<div class="cr-file ' + (active ? 'active ' : '') + (rev ? 'reviewed' : '') + '" onclick="selectCrFile(' + esc(JSON.stringify(f.path)) + ', ' + esc(JSON.stringify(f.oldPath || null)) + ')" title="' + esc(f.path) + '">' +
+          '<input type="checkbox" ' + (rev ? 'checked' : '') + ' onclick="toggleCrFileReviewed(' + esc(JSON.stringify(f.path)) + ', event)" title="Als geprüft abhaken" />' +
+          '<span class="cr-fstat ' + esc(f.status) + '">' + esc(f.status) + '</span>' +
+          '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(base) + (nCnt ? ' <span style="color:var(--amber);">💬' + nCnt + '</span>' : '') + '</span>' +
+          '<span style="font-family:var(--mono);font-size:10.5px;white-space:nowrap;">' +
+            (f.binary ? '<span class="muted">bin</span>' : '<span style="color:var(--green);">+' + f.additions + '</span> <span style="color:var(--red);">-' + f.deletions + '</span>') +
+          '</span>' +
+        '</div>';
+      }
+    }
+  }
+  treeEl.innerHTML = html || '<div class="muted" style="padding:8px;font-size:12px;">Keine geänderten Dateien.</div>';
+
+  // Git commit history list
+  const commits = ov.commits || [];
+  if (comCntEl) comCntEl.textContent = String(commits.length);
+  if (comEl) {
+    let ch = '<div class="cr-commit ' + (!crRev.activeCommit ? 'active' : '') + '" onclick="selectCrCommit(null)">' +
+      '<div style="display:flex;justify-content:space-between;gap:6px;"><strong>Alle Änderungen (gesamt)</strong><span class="muted" style="font-family:var(--mono);">' + commits.length + '</span></div>' +
+      '<div class="muted" style="font-size:10.5px;">' + esc(ov.branch?.baseRef || 'main') + ' … ' + esc(ov.branch?.headRef || ov.id) + '</div>' +
+    '</div>';
+    for (const c of commits) {
+      const act = crRev.activeCommit === c.hash;
+      ch += '<div class="cr-commit ' + (act ? 'active' : '') + '" onclick="selectCrCommit(' + esc(JSON.stringify(c.hash)) + ')" title="' + esc(c.subject + (c.body ? '\\n\\n' + c.body : '')) + '">' +
+        '<div style="display:flex;align-items:center;gap:5px;">' +
+          '<span class="id-tag" style="font-size:10px;">' + esc(c.shortHash) + '</span>' +
+          '<span class="muted" style="font-size:10.5px;margin-left:auto;">' + esc(c.relativeDate) + '</span>' +
+        '</div>' +
+        '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;">' + esc(c.subject) + '</div>' +
+      '</div>';
+    }
+    comEl.innerHTML = ch;
+  }
+}
+
+function renderCrDiffBar() {
+  const bar = document.getElementById('crDiffBar');
+  const f = crRev.activeFile;
+  const d = crRev.diff;
+  if (!bar) return;
+  if (!f || !d) {
+    bar.innerHTML = '<span class="muted">Wähle links eine Datei für den A|B-Vergleich.</span>';
+    return;
+  }
+  const rev = crRev.id && crRev.reviewedFiles.has(crRev.id + '::' + f.path);
+  const pathLabel = d.oldPath && d.oldPath !== d.path ? (d.oldPath + ' → ' + d.path) : d.path;
+  bar.innerHTML =
+    '<span style="font-family:var(--mono);font-weight:600;word-break:break-all;">' + esc(pathLabel) + '</span>' +
+    '<span class="badge">' + esc((d.language || 'plain').toUpperCase()) + '</span>' +
+    '<span style="font-family:var(--mono);font-size:11.5px;"><span style="color:var(--green);">+' + (d.additions || 0) + '</span> <span style="color:var(--red);">-' + (d.deletions || 0) + '</span></span>' +
+    (d.commit ? '<span class="badge warn">Commit ' + esc(d.commit.slice(0, 8)) + '</span>' : '') +
+    (d.truncated ? '<span class="badge warn">Große Datei gekürzt</span>' : '') +
+    '<span class="spacer"></span>' +
+    (d.hunkCount > 0 ? (
+      '<span style="display:inline-flex;align-items:center;gap:4px;">' +
+        '<button class="sm" onclick="jumpCrHunk(-1)" title="Vorherige Änderung">↑</button>' +
+        '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + (crRev.currentHunk || 0) + '/' + d.hunkCount + '</span>' +
+        '<button class="sm" onclick="jumpCrHunk(1)" title="Nächste Änderung">↓</button>' +
+      '</span>'
+    ) : '') +
+    '<button class="sm ' + (rev ? 'primary' : '') + '" onclick="toggleCrFileReviewed(' + esc(JSON.stringify(f.path)) + ')">' + (rev ? '✓ Geprüft' : '○ Als geprüft markieren') + '</button>';
+}
+
+function renderCrDiff() {
+  renderCrDiffBar();
+  const scroll = document.getElementById('crDiffScroll');
+  const d = crRev.diff;
+  if (!scroll) return;
+  if (!d) {
+    scroll.innerHTML = '<div class="muted" style="padding:20px;">Keine Änderungen für diese Auswahl vorhanden.</div>';
+    return;
+  }
+  if (!d.ok) {
+    scroll.innerHTML = '<div class="err-banner" style="margin:14px;">' + esc(d.error || 'Diff konnte nicht geladen werden') + '</div>';
+    return;
+  }
+  if (d.binary) {
+    scroll.innerHTML = '<div class="muted" style="padding:20px;">Binärdatei geändert — kein Text-Diff verfügbar.</div>';
+    return;
+  }
+  const rows = d.rows || [];
+  if (rows.length === 0) {
+    scroll.innerHTML = '<div class="muted" style="padding:20px;">Keine Textänderungen in dieser Datei (z. B. reine Modus-/Umbenennungsänderung).</div>';
+    return;
+  }
+
+  const lang = d.language || 'plain';
+  const curId = crRev.id;
+  const fPath = d.path;
+  const target = crRev.activeCommentTarget;
+
+  const notesFor = (side, line) => {
+    if (!curId || !line) return null;
+    const key = curId + '::' + fPath + '::' + side + '::' + line;
+    const n = crRev.lineNotes.get(key);
+    return n ? { key, ...n } : null;
+  };
+
+  const renderNoteRows = (colSpan, leftNum, rightNum) => {
+    let extra = '';
+    for (const [side, num] of [['left', leftNum], ['right', rightNum]]) {
+      const note = notesFor(side, num);
+      if (note) {
+        extra += '<tr class="diff-note-row"><td colspan="' + colSpan + '"><div class="diff-note-card">' +
+          '<span>💬 <strong>' + (side === 'left' ? 'Vorher' : 'Nachher') + ' Z.' + num + ':</strong> ' + esc(note.text) + '</span>' +
+          '<button class="sm" onclick="deleteCrLineNote(' + esc(JSON.stringify(note.key)) + ')">✕</button>' +
+        '</div></td></tr>';
+      }
+      if (target && target.path === fPath && target.side === side && target.line === num) {
+        const existing = note ? note.text : '';
+        extra += '<tr class="diff-note-row"><td colspan="' + colSpan + '"><div style="display:flex;gap:6px;align-items:center;">' +
+          '<span style="font-family:var(--sans);font-size:11.5px;color:var(--amber);white-space:nowrap;">Notiz (' + (side === 'left' ? 'Vorher' : 'Nachher') + ' Z.' + num + '):</span>' +
+          '<input id="crLineNoteInput" type="text" value="' + esc(existing) + '" placeholder="Rückfrage oder Änderungswunsch für diese Zeile…" style="flex:1;font-size:12px;" onkeydown="if(event.key===\\'Enter\\') saveCrLineNote(); if(event.key===\\'Escape\\'){crRev.activeCommentTarget=null;renderCrDiff();}" />' +
+          '<button class="sm primary" onclick="saveCrLineNote()">Speichern</button>' +
+          '<button class="sm" onclick="crRev.activeCommentTarget=null;renderCrDiff()">Abbrechen</button>' +
+        '</div></td></tr>';
+      }
+    }
+    return extra;
+  };
+
+  let bodyHtml = '';
+  if (crRev.viewMode === 'split') {
+    bodyHtml += '<colgroup><col style="width:48px;"><col style="width:calc(50% - 48px);"><col style="width:48px;"><col style="width:calc(50% - 48px);"></colgroup>';
+    bodyHtml += '<thead><tr style="background:#121825;color:var(--muted);font-family:var(--sans);font-size:11px;text-align:left;">' +
+      '<th style="padding:4px 6px;border-bottom:1px solid var(--border);">A</th>' +
+      '<th style="padding:4px 8px;border-bottom:1px solid var(--border);border-right:1px solid #263146;">Vorher (' + esc(d.commit ? (d.commit.slice(0, 8) + '^') : (crRev.overview?.branch?.baseRef || 'main')) + ')</th>' +
+      '<th style="padding:4px 6px;border-bottom:1px solid var(--border);">B</th>' +
+      '<th style="padding:4px 8px;border-bottom:1px solid var(--border);">Nachher (' + esc(d.commit ? d.commit.slice(0, 8) : (crRev.overview?.branch?.headRef || crRev.id)) + ')</th>' +
+    '</tr></thead><tbody>';
+
+    for (const r of rows) {
+      if (r.kind === 'hunk') {
+        bodyHtml += '<tr class="diff-hunk" data-hunk-idx="' + (r.hunkIdx || 0) + '"><td colspan="4">' + esc(r.hunkHeader || '@@') + '</td></tr>';
+        continue;
+      }
+      const hunkAttr = r.hunkIdx ? (' data-hunk-idx="' + r.hunkIdx + '"') : '';
+      const lCls = (r.kind === 'del' || r.kind === 'mod') ? 'diff-del' : (r.kind === 'add' ? 'diff-empty' : '');
+      const rCls = (r.kind === 'add' || r.kind === 'mod') ? 'diff-add' : (r.kind === 'del' ? 'diff-empty' : '');
+      const lCode = r.kind === 'add' ? '' : renderDiffLineHtml(r.leftText || '', r.leftSegs, lang, 'wd-del');
+      const rCode = r.kind === 'del' ? '' : renderDiffLineHtml(r.rightText || '', r.rightSegs, lang, 'wd-add');
+
+      bodyHtml += '<tr' + hunkAttr + '>' +
+        '<td class="diff-ln ' + lCls + '" ' + (r.leftNum ? ('onclick="openCrLineNoteComposer(\\'left\\',' + r.leftNum + ')" title="Zeilen-Notiz hinzufügen"') : '') + '>' + (r.leftNum ?? '') + '</td>' +
+        '<td class="diff-code diff-sep ' + lCls + '">' + lCode + '</td>' +
+        '<td class="diff-ln ' + rCls + '" ' + (r.rightNum ? ('onclick="openCrLineNoteComposer(\\'right\\',' + r.rightNum + ')" title="Zeilen-Notiz hinzufügen"') : '') + '>' + (r.rightNum ?? '') + '</td>' +
+        '<td class="diff-code ' + rCls + '">' + rCode + '</td>' +
+      '</tr>';
+      bodyHtml += renderNoteRows(4, r.leftNum, r.rightNum);
+    }
+    bodyHtml += '</tbody>';
+  } else {
+    bodyHtml += '<colgroup><col style="width:48px;"><col style="width:48px;"><col></colgroup><tbody>';
+    for (const r of rows) {
+      if (r.kind === 'hunk') {
+        bodyHtml += '<tr class="diff-hunk" data-hunk-idx="' + (r.hunkIdx || 0) + '"><td colspan="3">' + esc(r.hunkHeader || '@@') + '</td></tr>';
+        continue;
+      }
+      const hunkAttr = r.hunkIdx ? (' data-hunk-idx="' + r.hunkIdx + '"') : '';
+      if (r.kind === 'ctx') {
+        bodyHtml += '<tr><td class="diff-ln" onclick="openCrLineNoteComposer(\\'left\\',' + r.leftNum + ')">' + (r.leftNum ?? '') + '</td><td class="diff-ln" onclick="openCrLineNoteComposer(\\'right\\',' + r.rightNum + ')">' + (r.rightNum ?? '') + '</td><td class="diff-code">  ' + highlightCode(r.rightText || '', lang) + '</td></tr>';
+        bodyHtml += renderNoteRows(3, r.leftNum, r.rightNum);
+      } else if (r.kind === 'del') {
+        bodyHtml += '<tr' + hunkAttr + '><td class="diff-ln diff-del" onclick="openCrLineNoteComposer(\\'left\\',' + r.leftNum + ')">' + (r.leftNum ?? '') + '</td><td class="diff-ln diff-del"></td><td class="diff-code diff-del">- ' + highlightCode(r.leftText || '', lang) + '</td></tr>';
+        bodyHtml += renderNoteRows(3, r.leftNum, null);
+      } else if (r.kind === 'add') {
+        bodyHtml += '<tr' + hunkAttr + '><td class="diff-ln diff-add"></td><td class="diff-ln diff-add" onclick="openCrLineNoteComposer(\\'right\\',' + r.rightNum + ')">' + (r.rightNum ?? '') + '</td><td class="diff-code diff-add">+ ' + highlightCode(r.rightText || '', lang) + '</td></tr>';
+        bodyHtml += renderNoteRows(3, null, r.rightNum);
+      } else if (r.kind === 'mod') {
+        bodyHtml += '<tr' + hunkAttr + '><td class="diff-ln diff-del" onclick="openCrLineNoteComposer(\\'left\\',' + r.leftNum + ')">' + (r.leftNum ?? '') + '</td><td class="diff-ln diff-del"></td><td class="diff-code diff-del">- ' + renderDiffLineHtml(r.leftText || '', r.leftSegs, lang, 'wd-del') + '</td></tr>';
+        bodyHtml += renderNoteRows(3, r.leftNum, null);
+        bodyHtml += '<tr><td class="diff-ln diff-add"></td><td class="diff-ln diff-add" onclick="openCrLineNoteComposer(\\'right\\',' + r.rightNum + ')">' + (r.rightNum ?? '') + '</td><td class="diff-code diff-add">+ ' + renderDiffLineHtml(r.rightText || '', r.rightSegs, lang, 'wd-add') + '</td></tr>';
+        bodyHtml += renderNoteRows(3, null, r.rightNum);
+      }
+    }
+    bodyHtml += '</tbody>';
+  }
+  scroll.innerHTML = '<table class="diff-tbl">' + bodyHtml + '</table>';
+}
+
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape') {
+    if (document.getElementById('confirmModalBackdrop')?.classList.contains('open')) resolveConfirmDialog(false);
+    else if (crRev.open) {
+      if (crRev.activeCommentTarget) { crRev.activeCommentTarget = null; renderCrDiff(); }
+      else closeCrReviewModal();
+    }
+    else if (document.getElementById('importModalBackdrop')?.classList.contains('open')) closeImportModal();
+    else if (drawerCardId) closeDrawer();
+  }
+});
+
+setTab(activeTab);
+void loadState();
+void loadConsolidation(true);
+connectLiveEvents();
+setInterval(() => refreshActive(true), 60000);
+</script>
+</body>
+</html>`
+
+export function webStateDir(): string {
+  const base = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state')
+  const dir = join(base, 'agents', 'console-web')
+  mkdirSync(dir, { recursive: true })
+  try { chmodSync(dir, 0o700) } catch {}
+  return dir
+}
+
+export function webStatePathForRepo(repoRoot: string): string {
+  const hash = createHash('sha256').update(repoRoot.toLowerCase()).digest('hex').slice(0, 12)
+  return join(webStateDir(), `web-${hash}.json`)
+}
+
+export async function runWeb(opts: {
+  cwd: string
+  preferredSession?: string | null
+  port: number
+  openBrowser: boolean
+  autoPort?: boolean
+}): Promise<number> {
+  let lastSnap: ConsoleSnapshot | null = null
+  const repoRoot = await resolveRepoRoot(opts.cwd)
+  const statePath = webStatePathForRepo(repoRoot)
+
+  // SSE clients & debounced filesystem watchers for automatic live updates.
+  const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  const encoder = new TextEncoder()
+  const broadcast = (event: string, payload: Record<string, unknown>) => {
+    const chunk = encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
+    for (const ctrl of [...sseClients]) {
+      try {
+        ctrl.enqueue(chunk)
+      } catch {
+        sseClients.delete(ctrl)
+      }
+    }
+  }
+
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null
+  let pendingReason = 'fs'
+  const scheduleBroadcast = (reason: string) => {
+    pendingReason = reason
+    if (debounceTimer) clearTimeout(debounceTimer)
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null
+      broadcast('change', { reason: pendingReason, at: new Date().toISOString() })
+    }, 650)
+  }
+
+  let watchers: FSWatcher[] = []
+  const startWatchers = () => {
+    for (const w of watchers) {
+      try { w.close() } catch {}
+    }
+    watchers = []
+    for (const watchPath of getWatchPaths(repoRoot)) {
+      try {
+        const w = watch(watchPath, { recursive: false }, () => scheduleBroadcast(watchPath))
+        w.on('error', () => {})
+        watchers.push(w)
+      } catch {}
+    }
+    try {
+      const conDir = consolidationRootDir()
+      const cw = watch(conDir, { recursive: true }, () => scheduleBroadcast('consolidate'))
+      cw.on('error', () => {})
+      watchers.push(cw)
+    } catch {}
+  }
+  startWatchers()
+
+  const heartbeat = setInterval(() => {
+    const ping = encoder.encode(': ping\n\n')
+    for (const ctrl of [...sseClients]) {
+      try { ctrl.enqueue(ping) } catch { sseClients.delete(ctrl) }
+    }
+  }, 25_000)
+
+  const fetchHandler = async (req: Request): Promise<Response> => {
+      const url = new URL(req.url)
+      if (req.method === 'GET' && url.pathname === '/api/health') {
+        return Response.json({
+          ok: true,
+          pid: process.pid,
+          port: server.port,
+          repoRoot,
+          url: `http://127.0.0.1:${server.port}`,
+        })
+      }
+      if (req.method === 'GET' && url.pathname === '/') {
+        return new Response(HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/events') {
+        let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controllerRef = controller
+            sseClients.add(controller)
+            controller.enqueue(encoder.encode(`event: ready\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`))
+          },
+          cancel() {
+            if (controllerRef) sseClients.delete(controllerRef)
+          },
+        })
+        return new Response(stream, {
+          headers: {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+          },
+        })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/state') {
+        const sessionParam = url.searchParams.get('session') || opts.preferredSession || null
+        const snap = await fetchSnapshot({ cwd: opts.cwd, preferredSession: sessionParam })
+        lastSnap = snap
+        return Response.json(enrichSnapshot(snap))
+      }
+      if (req.method === 'GET' && url.pathname === '/api/board') {
+        const selectedPulls = lastSnap?.board?.sessions?.find(s => s.session === lastSnap?.selectedSessionId)?.pulls ?? []
+        const kanban = await fetchKanbanSnapshot({
+          cwd: opts.cwd,
+          consoleBoard: lastSnap?.board ?? null,
+          isRoundRole: lastSnap?.isRoundRole ?? false,
+          selectedSessionPulls: selectedPulls,
+        })
+        return Response.json(kanban)
+      }
+      if (req.method === 'GET' && url.pathname === '/api/decisions') {
+        const decs = await fetchDecisionsSnapshot({
+          cwd: opts.cwd,
+          repoRoot,
+          consoleBoard: lastSnap?.board ?? null,
+          round: lastSnap?.round ?? null,
+        })
+        return Response.json(decs)
+      }
+      if (req.method === 'GET' && url.pathname === '/api/source') {
+        const relPath = url.searchParams.get('path') || ''
+        const lineParam = url.searchParams.get('line')
+        const endParam = url.searchParams.get('end')
+        const startLine = lineParam ? Number(lineParam) : null
+        const endLine = endParam ? Number(endParam) : null
+        const snippet = readSourceSnippet(repoRoot, relPath, Number.isInteger(startLine) ? startLine : null, Number.isInteger(endLine) ? endLine : null)
+        return Response.json(snippet, { status: snippet.ok ? 200 : 400 })
+      }
+      if (req.method === 'GET' && url.pathname.startsWith('/api/item/')) {
+        const id = decodeURIComponent(url.pathname.slice('/api/item/'.length))
+        const sessionParam = url.searchParams.get('session') || opts.preferredSession || null
+        const detail = await fetchItemDetails(opts.cwd, id, sessionParam)
+        return Response.json(detail)
+      }
+      if (req.method === 'POST' && url.pathname === '/api/send') {
+        const body = (await req.json()) as { text?: string; session?: string | null; ptyPid?: number | null; submit?: boolean; paste?: boolean }
+        const text = typeof body.text === 'string' ? body.text.trim() : ''
+        if (!text) return Response.json({ ok: false, error: 'empty command' }, { status: 400 })
+
+        // Resolve live PTY strictly for the requested target (never silently misroute to another session's PTY).
+        const livePtys = discoverPtys()
+        let pty = null as ReturnType<typeof discoverPtys>[number] | null
+
+        if (typeof body.ptyPid === 'number' && Number.isInteger(body.ptyPid)) {
+          pty = livePtys.find(p => p.pid === body.ptyPid || p.childPid === body.ptyPid) ?? null
+          if (!pty) {
+            return Response.json({ ok: false, mode: 'pty-error', error: `PTY PID ${body.ptyPid} is no longer running` }, { status: 410 })
+          }
+        } else {
+          const sessionId = body.session ?? lastSnap?.selectedSessionId ?? opts.preferredSession ?? null
+          if (sessionId) {
+            const matched = lastSnap?.ptyBySession[sessionId] ?? null
+            if (matched && livePtys.some(p => p.socket === matched.socket)) {
+              pty = livePtys.find(p => p.socket === matched.socket) ?? null
+            }
+          } else if (lastSnap?.targetPty && livePtys.some(p => p.socket === lastSnap!.targetPty!.socket)) {
+            pty = livePtys.find(p => p.socket === lastSnap!.targetPty!.socket) ?? null
+          }
+        }
+
+        if (pty) {
+          const sent = await sendToPty(pty.socket, text, body.submit !== false, body.paste === true)
+          if (sent.ok) {
+            return Response.json({
+              ok: true,
+              mode: 'pty',
+              pid: pty.pid,
+              tool: pty.tool ?? null,
+              name: pty.name ?? null,
+              text,
+            })
+          }
+          return Response.json({ ok: false, mode: 'pty-error', error: sent.error })
+        }
+        const copied = await copyToClipboard(text)
+        return Response.json({ ok: copied.ok, mode: 'clipboard', text, error: copied.error })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/cr/review-view') {
+        const id = url.searchParams.get('id') || ''
+        const commit = url.searchParams.get('commit') || null
+        if (!id) return Response.json({ ok: false, error: 'missing id' }, { status: 400 })
+        const res = await fetchCrReviewOverview({
+          cwd: opts.cwd,
+          repoRoot,
+          id,
+          prefix: lastSnap?.board?.prefix ?? null,
+          commit,
+          targetBranch: lastSnap?.syncStatus?.targetBranch ?? 'main',
+        })
+        return Response.json(res, { status: res.ok ? 200 : 400 })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/cr/file-diff') {
+        const id = url.searchParams.get('id') || ''
+        const filePath = url.searchParams.get('path') || ''
+        const oldPath = url.searchParams.get('oldPath') || null
+        const commit = url.searchParams.get('commit') || null
+        const full = url.searchParams.get('full') === '1'
+        if (!id || !filePath) return Response.json({ ok: false, error: 'missing id or path' }, { status: 400 })
+        const res = await fetchCrFileDiff({
+          cwd: opts.cwd,
+          repoRoot,
+          id,
+          filePath,
+          oldPath,
+          commit,
+          full,
+          targetBranch: lastSnap?.syncStatus?.targetBranch ?? 'main',
+        })
+        return Response.json(res, { status: res.ok ? 200 : 400 })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/cr/open') {
+        const body = (await req.json()) as { id?: string; session?: string | null }
+        if (!body.id) return Response.json({ ok: false, error: 'missing id' }, { status: 400 })
+        const res = await openCrReview(opts.cwd, body.id, body.session ?? opts.preferredSession ?? null)
+        if (res.ok && res.path) await copyToClipboard(res.path)
+        return Response.json(res)
+      }
+      if (req.method === 'POST' && url.pathname === '/api/cr/refresh') {
+        const body = (await req.json()) as { id?: string; session?: string | null }
+        if (!body.id) return Response.json({ ok: false, error: 'missing id' }, { status: 400 })
+        const res = await refreshCr(opts.cwd, body.id, body.session ?? opts.preferredSession ?? null)
+        return Response.json(res)
+      }
+      if (req.method === 'POST' && url.pathname === '/api/sync') {
+        const body = (await req.json().catch(() => ({}))) as { session?: string | null }
+        const res = await triggerBoardSync(opts.cwd, body.session ?? opts.preferredSession ?? null)
+        broadcast('change', { reason: 'sync', at: new Date().toISOString() })
+        return Response.json(res, { status: res.ok ? 200 : 400 })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/assign') {
+        const body = (await req.json()) as { id?: string; mode?: 'route' | 'send'; person?: string; session?: string | null }
+        if (!body.id || !body.person || (body.mode !== 'route' && body.mode !== 'send')) {
+          return Response.json({ ok: false, error: 'missing id, mode (route|send), or person' }, { status: 400 })
+        }
+        const res = await assignBoardItem(opts.cwd, body.mode, body.person, body.id, body.session ?? opts.preferredSession ?? null)
+        if (res.ok) broadcast('change', { reason: 'assign', at: new Date().toISOString() })
+        return Response.json(res, { status: res.ok ? 200 : 400 })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/consolidate/export') {
+        const scopeParam = url.searchParams.get('scope') === 'open_deferred' ? 'open_deferred' : 'open'
+        const res = await exportBoardJsonl({
+          cwd: opts.cwd,
+          scope: scopeParam,
+          person: lastSnap?.syncStatus?.person ?? null,
+        })
+        if (!res.ok) {
+          return Response.json(res, { status: 500 })
+        }
+        return new Response(res.content ?? '', {
+          headers: {
+            'Content-Type': 'application/x-ndjson; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${res.filename}"`,
+            'X-Export-Count': String(res.count ?? 0),
+          },
+        })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/consolidate/switch-to-shared') {
+        const body = (await req.json()) as { person?: string; remote?: string; confirm?: boolean }
+        if (body.confirm !== true || !body.person) {
+          return Response.json({ ok: false, error: 'Bestätigung (confirm: true) und Personenname erforderlich.' }, { status: 400 })
+        }
+        const res = await switchToSharedBoard({
+          cwd: opts.cwd,
+          repoRoot,
+          person: body.person,
+          remote: body.remote,
+        })
+        if (res.ok) {
+          startWatchers()
+          broadcast('change', { reason: 'switch-to-shared', at: new Date().toISOString() })
+        }
+        return Response.json(res, { status: res.ok ? 200 : 400 })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/consolidate/preview') {
+        const body = (await req.json()) as { person?: string; filename?: string; jsonlText?: string }
+        if (!body.person || typeof body.jsonlText !== 'string') {
+          return Response.json({ ok: false, error: 'missing person or jsonlText' }, { status: 400 })
+        }
+        const res = await previewConsolidation({
+          cwd: opts.cwd,
+          person: body.person,
+          filename: body.filename || 'export.jsonl',
+          jsonlText: body.jsonlText,
+          prefix: lastSnap?.board?.prefix ?? null,
+        })
+        return Response.json(res, { status: res.ok ? 200 : 400 })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/consolidate/stage') {
+        const body = (await req.json()) as {
+          person?: string
+          filename?: string
+          jsonlText?: string
+          preview?: ConsolidatePreviewResult
+          selectedIndices?: number[]
+        }
+        if (!body.person || typeof body.jsonlText !== 'string' || !body.preview) {
+          return Response.json({ ok: false, error: 'missing person, jsonlText, or preview' }, { status: 400 })
+        }
+        const res = stageConsolidationForLead({
+          person: body.person,
+          filename: body.filename || 'export.jsonl',
+          jsonlText: body.jsonlText,
+          preview: body.preview,
+          selectedIndices: body.selectedIndices,
+        })
+        if (res.ok) broadcast('change', { reason: 'consolidate', at: new Date().toISOString() })
+        return Response.json(res, { status: res.ok ? 200 : 400 })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/consolidate/runs') {
+        const runs = listConsolidationRuns()
+        const reqId = url.searchParams.get('runId') || runs[0]?.runId || ''
+        const activeRun = reqId ? readConsolidationRun(reqId) : null
+        return Response.json({ ok: true, runs, activeRun })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/consolidate/decision') {
+        const body = (await req.json()) as {
+          runId?: string
+          sourceIds?: string[]
+          userAction?: ConsolidationAction
+          targetQueue?: string
+          userNote?: string | null
+        }
+        if (!body.runId || !Array.isArray(body.sourceIds) || body.sourceIds.length === 0) {
+          return Response.json({ ok: false, error: 'missing runId or sourceIds' }, { status: 400 })
+        }
+        const res = updateConsolidationDecisions({
+          runId: body.runId,
+          sourceIds: body.sourceIds,
+          userAction: body.userAction,
+          targetQueue: body.targetQueue,
+          userNote: body.userNote,
+        })
+        if (res.ok) broadcast('change', { reason: 'consolidate', at: new Date().toISOString() })
+        return Response.json(res, { status: res.ok ? 200 : 400 })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/consolidate/approve') {
+        const body = (await req.json()) as { runId?: string; confirm?: boolean; note?: string }
+        if (!body.runId || body.confirm !== true) {
+          return Response.json({ ok: false, error: 'runId und confirm: true erforderlich' }, { status: 400 })
+        }
+        const res = approveConsolidationRun({
+          runId: body.runId,
+          approvedBy: lastSnap?.syncStatus?.person || 'user',
+          note: body.note,
+        })
+        if (!res.ok) return Response.json(res, { status: 400 })
+        broadcast('change', { reason: 'consolidate', at: new Date().toISOString() })
+        let ptySent = false
+        if (res.applyPrompt) {
+          const livePtys = discoverPtys()
+          const target = lastSnap?.targetPty && livePtys.find(p => p.socket === lastSnap!.targetPty!.socket)
+          if (target) {
+            const sent = await sendToPty(target.socket, res.applyPrompt, true, false)
+            ptySent = sent.ok
+          }
+        }
+        return Response.json({ ...res, ptySent })
+      }
+      return new Response('Not found', { status: 404 })
+  }
+
+  let server: ReturnType<typeof Bun.serve> | null = null
+  const maxAttempts = opts.autoPort === false ? 1 : 20
+  let lastBindError: unknown = null
+  for (let offset = 0; offset < maxAttempts; offset++) {
+    const candidatePort = opts.port + offset
+    try {
+      server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: candidatePort,
+        idleTimeout: 120,
+        maxRequestBodySize: 64 * 1024 * 1024,
+        fetch: fetchHandler,
+      })
+      break
+    } catch (err) {
+      lastBindError = err
+    }
+  }
+  if (!server) {
+    throw lastBindError instanceof Error ? lastBindError : new Error(`Could not bind port ${opts.port}`)
+  }
+
+  const url = `http://127.0.0.1:${server.port}`
+  try {
+    writeFileSync(statePath, JSON.stringify({
+      pid: process.pid,
+      port: server.port,
+      url,
+      repoRoot,
+      startedAt: new Date().toISOString(),
+    }, null, 2) + '\n', 'utf8')
+    chmodSync(statePath, 0o600)
+  } catch {}
+
+  console.log(`Agents Console Web running at ${url} (cwd: ${opts.cwd})`)
+  console.log('Press Ctrl+C to stop.')
+
+  if (opts.openBrowser) {
+    try {
+      const opener = process.platform === 'darwin' ? 'open' : 'xdg-open'
+      Bun.spawn([opener, url], { stdout: 'ignore', stderr: 'ignore' })
+    } catch {}
+  }
+
+  return new Promise<number>(resolveExit => {
+    const stop = () => {
+      clearInterval(heartbeat)
+      if (debounceTimer) clearTimeout(debounceTimer)
+      for (const w of watchers) {
+        try { w.close() } catch {}
+      }
+      for (const ctrl of sseClients) {
+        try { ctrl.close() } catch {}
+      }
+      sseClients.clear()
+      try { if (existsSync(statePath)) unlinkSync(statePath) } catch {}
+      server!.stop()
+      resolveExit(0)
+    }
+    process.on('SIGINT', stop)
+    process.on('SIGTERM', stop)
+  })
+}

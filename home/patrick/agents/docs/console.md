@@ -90,3 +90,15 @@ across consoles for a request that newly reaches to-accept (not those waiting wh
 starts; an agent session gets none; its marker goes when the request leaves
 to-accept). It idles without a registered role or a
 drawing surface and fails open except for recovery.
+
+## Standalone console (`console/`)
+
+`console/` provides a tool-neutral Web Dashboard, terminal TUI, and PTY command pusher for `claude`, `codex`, and `agy` sessions, sharing `claude/mods/console/hooks/{engine,words}.ts` and `types/index.d.ts` directly. `agents-package.nix` bundles `cli.ts` and `agent-send.ts` via `bun build --target=bun` into `$out/bin/{console,send}` and installs `agent-wrap.py` as `$out/bin/wrap`.
+
+All three are exposed only through the `agents` dispatcher:
+
+- `agents console [--web | --ensure-web | --stop-web | --web-status | --once | --plain]`: serves the local Web Dashboard (`127.0.0.1:4317`, auto-incrementing on collision; Dashboard, Kanban Board, Decisions, Consolidation, and CR Review diff overlay) or the interactive TUI. Reads authoritative board state via `agents board console --full` and uses tool-aware skill prefixes (`$` for Codex, `/` for Claude and agy).
+- `agents wrap [--name <label>] [--web|--no-web] <tool> [args...]`: transparent PTY wrapper that binds a `0600` Unix socket under `$XDG_STATE_HOME/agents/console-pty/` and exports `AGENTS_CONSOLE_PTY_SOCKET` so `session_registry.py` records `pty_socket` on the session for deterministic session-to-PTY matching.
+- `agents send [--list | <target> <message...>]`: pushes a command or prompt to a wrapped PTY by actor, session ID, `--name`, PID, role, pull, or tool (fail-closed when ambiguous).
+
+Tests run via `bun test home/patrick/agents/console/tests` (included in `board-checks.sh` and `nix flake check`).

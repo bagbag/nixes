@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 
-TOOLS = ("board", "scratch", "session", "protocol", "worker-last-use", "round-report")
+TOOLS = ("board", "scratch", "session", "protocol", "worker-last-use", "round-report", "console", "wrap", "send")
 
 
 def main() -> int:

@@ -416,7 +416,7 @@ function parseCr(value: unknown): ConsoleCr {
   const raw = record(value)
   const check = record(raw.check)
   return {
-    id: text(raw.id), title: text(raw.title), status: text(raw.status), holder: nullableText(raw.holder),
+    id: text(raw.id), title: text(raw.title), status: text(raw.status), stage: nullableText(raw.stage), holder: nullableText(raw.holder),
     look: oneOf(raw.look, ['before', 'after']), view: oneOf(raw.view, ['code', 'result']),
     base: text(raw.base), branch: text(raw.branch), worktree: nullableText(raw.worktree), tip: nullableText(raw.tip), baseTip: nullableText(raw.baseTip),
     check: {

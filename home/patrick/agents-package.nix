@@ -6,6 +6,7 @@
   ps,
   git,
   jq,
+  bun,
   python3,
   version ? "local",
 }:
@@ -22,6 +23,7 @@ let
         ./agents/bin/test-shared-board.py
         ./agents/bin/test-scratch.py
         ./agents/claude/mods/console/tests
+        ./agents/console/tests
       ]
     );
   };
@@ -43,6 +45,7 @@ let
     # The protocol owner-path tests run git init and git check-ignore.
     git
     jq
+    bun
     testPython
   ];
 
@@ -83,7 +86,7 @@ let
   ];
   # Installed under ~/.agents/bin; the rest of agents/bin is build and test tooling. protocol_engine and
   # session_registry.py are modules the tools import from beside themselves, so they install with them.
-  tools = [
+  binTools = [
     "session"
     "session_registry.py"
     "board"
@@ -93,12 +96,20 @@ let
     "round-report"
     "scratch"
   ];
+  consoleTools = [
+    "console"
+    "send"
+    "wrap"
+  ];
+  tools = binTools ++ consoleTools;
 
   # The full validator (behavior of board, protocol engine and hooks): `nix flake check`, or the dev-time gate
   # before staging; the switch builds artifacts only.
   checks = runCommand "agent-checks" { nativeBuildInputs = testInputs; } ''
+    export HOME=$(mktemp -d)
     python3 -B -m pytest -n auto ${checkSrc}/agents/bin/test-agent-configs.py
     python3 ${checkSrc}/agents/bin/test-scratch.py </dev/null
+    bun test ${checkSrc}/agents/console/tests
     touch "$out"
   '';
 
@@ -130,7 +141,11 @@ let
         # What agents.nix links into the home, built from the tree the suite just passed.
         mkdir -p "$out/bin" "$out/commands" "$out/hooks/claude" "$out/hooks/codex" "$out/hooks/agy" "$out/mods"
         cp ${buildSrc}/commands/agents "$out/commands/"
-        for f in ${toString tools}; do cp -r ${buildSrc}/bin/"$f" "$out/bin/"; done
+        for f in ${toString binTools}; do cp -r ${buildSrc}/bin/"$f" "$out/bin/"; done
+        HOME=$(mktemp -d) bun build --target=bun --outfile "$out/bin/console" ${buildSrc}/console/cli.ts
+        HOME=$(mktemp -d) bun build --target=bun --outfile "$out/bin/send" ${buildSrc}/console/agent-send.ts
+        cp ${buildSrc}/console/agent-wrap.py "$out/bin/wrap"
+        chmod +x "$out/bin/console" "$out/bin/send" "$out/bin/wrap"
         for f in ${toString claudeHooks}; do cp ${buildSrc}/hooks/"$f" "$out/hooks/claude/"; done
         for f in ${toString claudeOwnHooks}; do cp ${claudeSrc}/hooks/"$f" "$out/hooks/claude/"; done
         for f in ${toString codexHooks}; do cp ${buildSrc}/hooks/"$f" "$out/hooks/codex/"; done
@@ -152,8 +167,13 @@ let
     cp -r ${artifacts}/{bin,commands} "$out/"
     chmod -R u+w "$out"
     for f in "$out"/{bin,commands}/*; do
-      if [ -f "$f" ] && [ "$(head -n1 "$f")" = "#!/usr/bin/env python3" ]; then
-        sed -i '1s|.*|#!${python}/bin/python3|' "$f"
+      if [ -f "$f" ]; then
+        head_line="$(head -n1 "$f")"
+        if [ "$head_line" = "#!/usr/bin/env python3" ]; then
+          sed -i '1s|.*|#!${python}/bin/python3|' "$f"
+        elif [ "$head_line" = "#!/usr/bin/env bun" ]; then
+          sed -i '1s|.*|#!${bun}/bin/bun|' "$f"
+        fi
       fi
     done
     # Here, not in artifacts: the bundle's tools run on the user's python, which would not match these. Unchecked hashes:

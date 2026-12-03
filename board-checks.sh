@@ -18,6 +18,7 @@ suites=(
   # The default groups; --shared (sharing, sync), --migrate (board-migrate, stored forms) and --upgrade (a bd upgrade) run on request: see its docstring.
   "home/patrick/agents/bin/test-shared-board.py|python3 -B home/patrick/agents/bin/test-shared-board.py"
   "home/patrick/agents/claude/mods/console/tests/check.sh|sh home/patrick/agents/claude/mods/console/tests/check.sh"
+  "home/patrick/agents/console/tests|bun test home/patrick/agents/console/tests"
 )
 
 # Background jobs of a non-interactive shell ignore SIGINT (POSIX 2.11), so each suite gets its own process group and an

@@ -75,7 +75,7 @@ export type ConsoleCrAcceptance = {
  * `tip`, `baseTip`: the branch and its base as the board read them now; `check` holds the pair the checks ran on.
  */
 export type ConsoleCr = {
-  id: string; title: string; status: string; holder: string | null
+  id: string; title: string; status: string; stage: string | null; holder: string | null
   look: 'before' | 'after' | null; view: 'code' | 'result' | null
   base: string; branch: string; worktree: string | null; tip: string | null; baseTip: string | null
   check: { state: ConsoleCheckState; tip: string | null; baseTip: string | null; at: string | null; result: 'pass' | 'fail' | null

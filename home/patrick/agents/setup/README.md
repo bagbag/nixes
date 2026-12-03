@@ -12,7 +12,7 @@ Claude Code console mod (round and board pane) and the `board` / `protocol` comm
     ./install.py --dry-run     # shows what would change
     ./install.py               # add --no-mod to skip the console mod
 
-Requires `python3` 3.11 or newer and `bd` (beads, tested with 1.3.4). Under an older `python3`
+Requires `python3` 3.11 or newer and `bd` (beads, tested with 1.3.4); `bun` is optional and needed only for `agents console` and `agents send`. Under an older `python3`
 (macOS ships 3.9) the installer continues with the newest `python3.N` on `PATH` that starts, else stops. It stops
 before changing anything when `bd` is missing, when a target is a symlink, or when a settings file
 isn't valid JSON or `config.toml` isn't valid TOML. Then restart Claude Code, Codex and agy. Codex asks you to trust the changed hooks.
@@ -112,10 +112,17 @@ its `config.toml` block (a block you edited, or in a symlinked file, is left wit
 installer created is deleted when nothing else is in it). Your earlier instructions stay
 in the backup folder; restore them by hand.
 
-## Console mod
+## Console mod & standalone console
 
 `~/.claude/mods/console` is a Claude Code mod. It registers the `protocol` tool, the Console pane
 (`/console`) and the dialog gate for decision rounds. It needs a Claude Code build with mod support.
 If yours has none, use `--no-mod`. Claude Code lays the mod's API types into
 `.claude-plugin/types/` on first load. The Claude flows for decision rounds expect the mod; Codex and agy
 work without it.
+
+For a browser dashboard or terminal companion across Claude, Codex, and `agy` (requires `bun` on `PATH`):
+
+    agents console --web                     # start local Web Dashboard in foreground
+    agents console --ensure-web              # start background Web Dashboard for this repo & open it
+    agents wrap --web agy                    # wrap a CLI session in a PTY so console buttons push directly
+    agents send --list                       # list wrapped PTY sessions and matched board actors

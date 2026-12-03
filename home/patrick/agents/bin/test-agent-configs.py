@@ -942,12 +942,15 @@ def test_session_registry(root: Path) -> None:
 
     with tempfile.TemporaryDirectory() as state_dir:
         env = session_env(state_dir)
-        run("activate", "lead", env={**env, **as_session(SESSION)}).check_returncode()
+        run("activate", "lead", env={**env, **as_session(SESSION), "AGENTS_CONSOLE_PTY_SOCKET": "/tmp/pty-1.sock"}).check_returncode()
         if run("get", SESSION, env=env).stdout.strip() != "lead":
             raise ValueError("session lost a registered lead")
         shown = json.loads(run("show", SESSION, env=env).stdout)
-        if (shown["role"], shown["pulls"], shown["actor"], shown["tool"]) != ("lead", ["plan"], SESSION_ACTOR, "claude"):  # the lead preset
+        if (shown["role"], shown["pulls"], shown["actor"], shown["tool"], shown["pty_socket"]) != ("lead", ["plan"], SESSION_ACTOR, "claude", "/tmp/pty-1.sock"):  # the lead preset
             raise ValueError(f"session show: {shown}")
+        run("alive", env={**env, **as_session(SESSION), "AGENTS_CONSOLE_PTY_SOCKET": "/tmp/pty-2.sock"}).check_returncode()
+        if json.loads(run("show", SESSION, env=env).stdout).get("pty_socket") != "/tmp/pty-2.sock":
+            raise ValueError("session alive did not refresh pty_socket")
 
         other = "0a1b2c3d-0000-4000-8000-00000000beef"
         run("activate", "agent", "--pulls", "review,plan", env={**env, **as_session(other, "codex")}).check_returncode()
@@ -2161,6 +2164,16 @@ def test_setup_installer(root: Path) -> None:
         ok(v2, "--uninstall")
         if settings.read_text(encoding="utf-8") != '{"permissions": {}}\n':
             raise ValueError(f"--uninstall must not touch what it never added: {settings.read_text(encoding='utf-8')}")
+        # A bundle shipping a bun tool notes when bun is not on PATH, and leaves its bun shebang intact.
+        with_bun = bundle(base, "with-bun", "2.1", {".agents/bin/console": "#!/usr/bin/env bun\nconsole.log(1)\n"},
+                          "~/.claude/hooks/a.sh", "~/.codex/hooks/b.sh")
+        no_bun_path = base / "no-bun-bin"
+        no_bun_path.mkdir()
+        (no_bun_path / "bd").symlink_to(fake_bd)
+        bun_res = run(with_bun, path=no_bun_path)
+        if bun_res.returncode != 0 or "bun not found on PATH" not in bun_res.stderr \
+                or (home / ".agents/bin/console").read_text(encoding="utf-8") != "#!/usr/bin/env bun\nconsole.log(1)\n":
+            raise ValueError(f"install.py must note missing bun without rewriting bun shebangs: {bun_res.returncode} {bun_res.stderr}")
 
 
 @pytest.mark.hooks
@@ -3194,7 +3207,7 @@ def loaded_board(root: Path, tmp_path: Path):
             expected = fake.reads()  # a look-before land reads its change request's links, then the linked choices (nixes-ir6as): closed planned ones are in no snapshot
         elif argv[:2] == ["cr", "diff"] or argv[:2] in (["review", "open"], ["cr", "edits"]) and any(i["id"] == argv[2] and i["status"] == "closed" for i in fake.issues):
             expected = fake.reads()  # a landed change request is no snapshot record: the status list, then its one show
-        elif argv[0] in ("related", "check", "wait", "update", "link", "unlink", "reopen", "move", "ratify", "landed") or argv[:2] in (["cr", "prune"], ["ruling", "check-replaces"], ["ruling", "revise"]):
+        elif argv[0] in ("related", "check", "wait", "update", "link", "unlink", "reopen", "move", "ratify", "landed") or argv[:2] in (["cr", "prune"], ["ruling", "check-replaces"], ["ruling", "revise"]) or (argv[0] == "console" and "--full" in argv):
             expected = ["export"]
             if argv[:2] == ["ruling", "revise"] and (("--holds" in argv and argv[argv.index("--holds") + 1] != "none") ):
                 expected = ["export", "show"] if "fx-nowhere" in argv else ["export", "export"]  # unknown targets are checked before creation; otherwise read after to block the new question
@@ -4461,6 +4474,17 @@ def test_board(root: Path, board_env, part: str) -> None:
                 queues = sum(1 for issues in stackings if issues and all(issue["status"] == "passed" for issue in issues))
                 if queues != 1:
                     raise ValueError(f"board console computed the accept queue {queues} times")
+                # `board console --full` works from a person's terminal (no actor -> items=[]), adds authoritative full-board items, target branch and sync metadata; outside a board `full` is null.
+                code_full, full_text, full_err = invoke(["console", "--full"], Fake(fixture))
+                full_payload = json.loads(full_text) if code_full == 0 else {}
+                full_block = full_payload.get("full") or {}
+                if code_full != 0 or full_payload.get("items") != [] or full_block.get("target") != "main" or full_block.get("syncInfo", {}).get("shared") is not False:
+                    raise ValueError(f"board console --full header: {code_full} {full_err} {full_block}")
+                by_id_full = {item["id"]: item for item in full_block.get("items") or []}
+                if "fx-ovo.c2" not in by_id_full or not {"kind", "stage", "after", "landingPending", "choiceAwaiting", "milestoneId", "openBlockers"} <= set(by_id_full["fx-ovo.c2"]):
+                    raise ValueError(f"board console --full item schema: {by_id_full.get('fx-ovo.c2')}")
+                if board.no_board_json(full=True).get("full", "missing") is not None:
+                    raise ValueError("no_board_json(full=True) must include full=None")
                 # A bare id gets the board's prefix where board parses ids (bd takes it already); full ids and other prefixes stay.
                 prefixed = Fake(fixture)
                 prefixed.settings["issue_prefix"] = "fx"
@@ -17667,10 +17691,12 @@ def test_dispatcher(root: Path) -> None:
             if result.returncode != 7 or result.stderr != "stderr\n" or \
                     json.loads(result.stdout) != [["a b", "--", ""], str(working_dir), "kept", "stdin\n"]:
                 raise ValueError(f"dispatcher did not preserve the private tool's process interface: {result}")
-        for option, expected in (("--help", 0), ("unknown", 2), ("board", 127)):
+        for option, expected in (("--help", 0), ("unknown", 2), ("board", 127), ("console", 127), ("wrap", 127), ("send", 127)):
             result = subprocess.run([str(link), option], text=True, capture_output=True)
             if result.returncode != expected:
                 raise ValueError(f"dispatcher returned {result.returncode} for {option}, expected {expected}")
+            if option == "--help" and any(name not in result.stdout for name in ("console", "wrap", "send")):
+                raise ValueError(f"dispatcher --help missing console tools: {result.stdout}")
 
 
 def flock_held(path: Path) -> bool:

@@ -35,7 +35,7 @@ LOCK_WAIT = 10  # seconds a registration write waits for the lock
 ID_CHARACTERS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-')
 FIND_CHARACTERS = ID_CHARACTERS - {'.', '_'}
 TIME_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
-FIELDS = ('role', 'pulls', 'actor', 'tool', 'session', 'registered_at', 'pid', 'pid_started', 'project', 'worker_cap')
+FIELDS = ('role', 'pulls', 'actor', 'tool', 'session', 'registered_at', 'pid', 'pid_started', 'project', 'worker_cap', 'pty_socket')
 
 HELP = """usage: agents session <verb> [args]
   agents session activate solo --without review --workers 3  register this session's role (lead|agent|solo|autopilot)
@@ -192,7 +192,7 @@ def show(env, session: str, times: bool = False) -> dict:
     if os.path.isfile(path):
         return _entry(_load(path), path[:-5], times)
     entry = {'role': None, 'pulls': [], 'actor': session[-8:], 'tool': None, 'session': session, 'registered_at': None,
-             'pid': None, 'pid_started': None, 'project': None}
+             'pid': None, 'pid_started': None, 'project': None, 'pty_socket': None}
     if times:
         entry.update(active_at=None, workers={})
     return entry
@@ -367,6 +367,12 @@ def _identity(env, tool: str) -> dict:
     return {'pid': found[0], 'pid_started': found[1]} if found else {}
 
 
+def _pty_socket(env) -> str | None:
+    """Path to this session's `agents wrap` push socket when running inside one, else None."""
+    value = (env.get('AGENTS_CONSOLE_PTY_SOCKET') or '').strip()
+    return value if value.startswith('/') else None
+
+
 def activate(env, role: str, pulls: str | None = None, without: str = '', workers: str = '') -> None:
     """Registers this session's role; `pulls` None keeps the stored pulls (a first or unreadable registration takes the role's
     preset). Raises UsageError for a role that is none."""
@@ -392,7 +398,7 @@ def activate(env, role: str, pulls: str | None = None, without: str = '', worker
     if workers and not whole_number(workers):
         raise RegistryError(f"--workers takes a whole number, not '{workers}'")
     import time
-    identity, project = _identity(env, tool), _project(env)
+    identity, project, pty_socket = _identity(env, tool), _project(env), _pty_socket(env)
     with _Lock(env, LOCK_WAIT) as lock:
         lock.require()
         if pulls is None:  # the stored pulls are read under the lock: a writer's change meanwhile stays
@@ -413,6 +419,8 @@ def activate(env, role: str, pulls: str | None = None, without: str = '', worker
             entry['project'] = project
         if cap is not None:
             entry['worker_cap'] = cap
+        if pty_socket:
+            entry['pty_socket'] = pty_socket
         _write(path, entry)
         _drop_legacy_marker(path[:-5])
     try:
@@ -459,18 +467,22 @@ def alive(env) -> None:
     _, path, tool = found
     existing = _load(path)
     identity = _identity(env, tool)
+    pty_socket = _pty_socket(env)
     if (tool == 'agy' and identity and existing.get('pid') == identity['pid']
-            and existing.get('pid_started') == identity['pid_started'] and 'ended_workers' not in existing):
+            and existing.get('pid_started') == identity['pid_started']
+            and existing.get('pty_socket') == pty_socket and 'ended_workers' not in existing):
         return
     project = _project(env)
     with _Lock(env, LOCK_WAIT) as lock:
         lock.require()
         if not os.path.isfile(path):  # pruned meanwhile: it registers again
             return
-        data = {key: value for key, value in _load(path).items() if key not in ('pid', 'pid_started', 'project', 'ended_workers')}
+        data = {key: value for key, value in _load(path).items() if key not in ('pid', 'pid_started', 'project', 'ended_workers', 'pty_socket')}
         data.update(identity)
         if project:
             data['project'] = project
+        if pty_socket:
+            data['pty_socket'] = pty_socket
         _write(path, data)
 
 

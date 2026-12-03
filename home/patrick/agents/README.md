@@ -178,8 +178,8 @@ Component references (behavior, verbs and rulings of each tool):
 - [Scratch](docs/scratch.md): `bin/scratch`, working files outside the repositories.
 - [Protocol engine](docs/protocol-engine.md): `bin/protocol`, rounds, releases,
   `bin/round-report`.
-- [Console mod](docs/console.md): `claude/mods/console/`, the Claude Code pane
-  and hooks.
+- [Console mod & standalone console](docs/console.md): `claude/mods/console/` (Claude Code pane
+  and hooks) and `console/` (`agents console`, `agents wrap`, `agents send` — tool-neutral Web Dashboard, TUI and PTY push wrapper).
 
 The validator is one pytest test per check, marked by group (core, hooks, board,
 contract, prepass, engine: one `test_protocol` per `PROTOCOL_PARTS` part);
@@ -244,9 +244,9 @@ the validator's hooks group runs it in a fake home. It refuses symlinked targets
 over this machine's home-manager links. The `~/.agents/setup-state.json` it writes lists what it
 installed, which is how an upgrade or `--uninstall` finds what to remove.
 
-The installer pins the dispatcher and each top-level Python tool in `~/.agents/bin` to the `python3` it ran under. The
-nix build pins this machine's copies (`pinnedBin`, linked by `../agents.nix`) to `agentPackage.python` and the bundle ships
-`#!/usr/bin/env python3`. It also grants the write roots listed in `GRANT_ROOTS` in `install.py`
+The installer pins the dispatcher and each top-level Python tool in `~/.agents/bin` to the `python3` it ran under (and notes when `bun` is missing on `PATH`, needed by `agents console` and `agents send`). The
+nix build pins this machine's copies (`pinnedBin`, linked by `../agents.nix`) to `agentPackage.python` and `bun`, while the bundle ships
+`#!/usr/bin/env python3` and `#!/usr/bin/env bun`. It also grants the write roots listed in `GRANT_ROOTS` in `install.py`
 (the folders `bin/scratch` and `protocol_engine/cli.py` write; the validator checks them against
 those tools): a marked block in `~/.codex/config.toml` with the whole roots (found again by its marker), and in Claude's
 `permissions.allow` an `Edit(<part>/**)` rule per root covering only what the model edits (the state root's `scratch/`,
