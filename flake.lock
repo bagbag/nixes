@@ -57,11 +57,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796416249,
-        "narHash": "sha256-pIcHHuUH4WeVNGDLMA+l5DAyxAS9lemCBWYYBJYkij0=",
+        "lastModified": 1796419073,
+        "narHash": "sha256-09KAPAq51ZJuEeutG3G/qgWCyDnWmW4pQrgSrwuqwgU=",
         "ref": "refs/heads/main",
-        "rev": "945cd566474d10ea0ee0a7f089a0f9714c136528",
-        "revCount": 4,
+        "rev": "58824351a4e618834654037593e610364850cef8",
+        "revCount": 5,
         "type": "git",
         "url": "ssh://forgejo@forge.cloudful.de/patrick/agents.git"
       },

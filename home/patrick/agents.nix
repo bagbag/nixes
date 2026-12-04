@@ -74,7 +74,6 @@
       approvals_reviewer = "auto_review";
       model_reasoning_effort = "medium";
       service_tier = "default";
-      features.js_repl = false;
       notice.hide_rate_limit_model_nudge = true;
       tui = {
         status_line = [
