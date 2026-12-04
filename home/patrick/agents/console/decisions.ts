@@ -46,6 +46,8 @@ export type DecisionContextItem = {
   queue: string | null
   forPerson: string | null
   topics: string[]
+  wave: string | null
+  waveLabel: string | null
   milestoneId: string | null
   milestoneTitle: string | null
   inActiveRound: boolean
@@ -56,6 +58,7 @@ export type DecisionContextItem = {
   premises: string | null
   priorRulings: string | null
   recommendation: string | null
+  decisionText: string | null
   options: DecisionOption[]
   otherSections: DecisionSection[]
   rawDescription: string
@@ -67,11 +70,19 @@ export type DecisionContextItem = {
   commentCount: number
 }
 
+export type WaveSummary = {
+  key: string
+  label: string
+  count: number
+  openCount: number
+}
+
 export type DecisionsSnapshot = {
   updatedAt: string
   prefix: string | null
   decisions: DecisionContextItem[]
   queues: string[]
+  waves: WaveSummary[]
   counts: {
     total: number
     open: number
@@ -328,6 +339,17 @@ function extractLabelValues(labels: string[], prefix: string): string[] {
   return labels.filter(l => l.startsWith(prefix)).map(l => l.slice(prefix.length)).filter(Boolean)
 }
 
+export function resolveWaveFromTopics(topics: string[]): { key: string | null; label: string | null } {
+  for (const t of topics) {
+    const m = t.match(/^(?:welle|wave)-([a-z0-9_-]+)$/i)
+    if (m) {
+      const key = m[1]!.toUpperCase()
+      return { key, label: `Wave ${key}` }
+    }
+  }
+  return { key: null, label: null }
+}
+
 function statusSortRank(status: string): number {
   if (status === 'open') return 0
   if (status === 'decided') return 1
@@ -393,8 +415,9 @@ export function buildDecisionsSnapshot(opts: {
     const priorRulings = take([/^prior rulings?/i, /^geltende regeln?/i])
     const optionsRaw = take([/^options?$/i, /^alternatives?/i, /^optionen$/i])
     const recommendation = take([/^recommendation$/i, /^empfehlung$/i])
-    const decisionPlaceholder = findSection(sections, [/^decision$/i, /^entscheidung$/i])
-    if (decisionPlaceholder && raw.status === 'open') usedKeys.add(decisionPlaceholder.key)
+    const decisionSection = findSection(sections, [/^decision$/i, /^entscheidung$/i])
+    if (decisionSection) usedKeys.add(decisionSection.key)
+    const decisionText = decisionSection && decisionSection.value.trim() ? decisionSection.value.trim() : null
 
     const otherSections: DecisionSection[] = []
     for (const [heading, body] of sections) {
@@ -473,6 +496,7 @@ export function buildDecisionsSnapshot(opts: {
 
     const ms = raw.milestoneId ? byId.get(raw.milestoneId) ?? null : null
     const roundQId = roundQByBoard.get(raw.id) ?? null
+    const waveInfo = resolveWaveFromTopics(topics)
 
     decisions.push({
       id: raw.id,
@@ -485,6 +509,8 @@ export function buildDecisionsSnapshot(opts: {
       queue: queues[0] ?? null,
       forPerson: forPersons[0] ?? null,
       topics,
+      wave: waveInfo.key,
+      waveLabel: waveInfo.label,
       milestoneId: ms?.id ?? raw.milestoneId,
       milestoneTitle: ms?.title ?? null,
       inActiveRound: roundQId !== null,
@@ -495,6 +521,7 @@ export function buildDecisionsSnapshot(opts: {
       premises,
       priorRulings,
       recommendation,
+      decisionText,
       options,
       otherSections,
       rawDescription: desc,
@@ -516,11 +543,27 @@ export function buildDecisionsSnapshot(opts: {
     || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''),
   )
 
+  const waveBuckets = new Map<string, WaveSummary>()
+  for (const d of decisions) {
+    const k = d.wave ?? 'none'
+    const label = d.waveLabel ?? 'No Wave'
+    const cur = waveBuckets.get(k) ?? { key: k, label, count: 0, openCount: 0 }
+    cur.count++
+    if (d.status === 'open') cur.openCount++
+    waveBuckets.set(k, cur)
+  }
+  const waves = [...waveBuckets.values()].sort((a, b) => {
+    if (a.key === 'none') return 1
+    if (b.key === 'none') return -1
+    return a.key.localeCompare(b.key, undefined, { numeric: true })
+  })
+
   return {
     updatedAt: new Date().toISOString(),
     prefix,
     decisions,
     queues: [...queueSet].sort(),
+    waves,
     counts: {
       total: decisions.length,
       open: decisions.filter(d => d.status === 'open').length,
@@ -546,6 +589,7 @@ export async function fetchDecisionsSnapshot(opts: {
       prefix: opts.consoleBoard?.prefix ?? fullRes.board?.prefix ?? null,
       decisions: [],
       queues: [],
+      waves: [],
       counts: { total: 0, open: 0, decided: 0, inForce: 0, blocking: 0, inActiveRound: 0 },
       error: fullRes.error ?? 'Kein Board gefunden.',
     }

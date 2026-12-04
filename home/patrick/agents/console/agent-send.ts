@@ -2,6 +2,7 @@
 import {
   discoverPtys,
   matchPtysToSessions,
+  maybeRecordReviewDispatch,
   readRegistrySessions,
   resolveRepoRoot,
   sendToPty,
@@ -167,6 +168,16 @@ async function main(): Promise<number> {
 
   const target = resolved.match
   const res = await sendToPty(target.pty.socket, message, submit, paste)
+  if (res.ok && submit) {
+    maybeRecordReviewDispatch(repoRoot, {
+      text: message,
+      tool: target.session?.tool || target.pty.tool || '',
+      role: target.session?.role,
+      pulls: target.session?.pulls,
+      actor: target.session?.actor ?? null,
+      pid: target.pty.pid,
+    })
+  }
   if (jsonOut) {
     console.log(JSON.stringify({
       ok: res.ok,

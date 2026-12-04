@@ -1,4 +1,5 @@
-import { displayId, runBin, serialized } from './data.ts'
+import { displayId, readItemReviewActivity, runBin, serialized } from './data.ts'
+import type { ItemReviewActivity } from './data.ts'
 
 export type CrCommitInfo = {
   hash: string
@@ -46,6 +47,9 @@ export type CrReviewOverview = {
   checkKind: string | null
   checkAt: string | null
   checkCommand: string | null
+  checkNew: string | null
+  checkOutput: string | null
+  reviewActivity: ItemReviewActivity | null
   author: string | null
   branch: {
     hasBranch: boolean
@@ -316,7 +320,8 @@ export async function fetchCrReviewOverview(opts: {
     return {
       ok: false, error: `Ungültige CR-ID: ${id}`, id, displayId: id, title: '', status: '', priority: 2,
       labels: [], description: '', design: '', acceptance: '', notes: '',
-      look: null, view: null, checkResult: null, checkKind: null, checkAt: null, checkCommand: null, author: null,
+      look: null, view: null, checkResult: null, checkKind: null, checkAt: null, checkCommand: null,
+      checkNew: null, checkOutput: null, reviewActivity: null, author: null,
       branch: { hasBranch: false, headRef: null, headSha: null, baseRef: target, baseSha: null, aheadCount: 0, behindMainCount: 0, staleAgainstMain: false, activeCommit: null },
       stats: { fileCount: 0, additions: 0, deletions: 0, commitCount: 0 },
       summary: { commitBullets: [], reviewComments: [], childTasks: [] },
@@ -428,6 +433,11 @@ export async function fetchCrReviewOverview(opts: {
     checkKind: typeof meta.check_kind === 'string' ? meta.check_kind : null,
     checkAt: typeof meta.check_at === 'string' ? meta.check_at : null,
     checkCommand: typeof meta.check_command === 'string' ? meta.check_command : null,
+    checkNew: typeof meta.check_new === 'string' ? meta.check_new : null,
+    checkOutput: typeof meta.check_output === 'string' ? meta.check_output : null,
+    reviewActivity: item.status === 'in_review'
+      ? readItemReviewActivity(opts.repoRoot, id, typeof meta.check_at === 'string' ? meta.check_at : null)
+      : null,
     author: typeof meta.author === 'string' ? meta.author : null,
     branch: {
       ...branch,

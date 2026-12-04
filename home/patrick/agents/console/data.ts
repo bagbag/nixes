@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 import {
   isRoundOpen,
@@ -218,6 +218,31 @@ export type SyncStatus = {
   gitBehind: number
 }
 
+export type WorkingQueueJobKind = 'refresh' | 'sync' | 'open' | 'assign'
+export type WorkingQueueJobStatus = 'pending' | 'running' | 'done' | 'error'
+
+export type WorkingQueueJob = {
+  id: string
+  kind: WorkingQueueJobKind
+  itemId: string | null
+  label: string
+  actor: string
+  status: WorkingQueueJobStatus
+  position: number | null
+  waitingBehind: string | null
+  queuedAt: string
+  startedAt: string | null
+  finishedAt: string | null
+  output: string | null
+  error: string | null
+}
+
+export type WorkingQueueSnapshot = {
+  active: WorkingQueueJob | null
+  pending: WorkingQueueJob[]
+  recent: WorkingQueueJob[]
+}
+
 export type ConsoleSnapshot = {
   cwd: string
   repoRoot: string
@@ -234,18 +259,58 @@ export type ConsoleSnapshot = {
   allPtys: PtyMeta[]
   targetPty: PtyMeta | null
   syncStatus: SyncStatus
+  workingQueue: WorkingQueueSnapshot
   errors: string[]
+}
+
+export type ItemReviewReports = {
+  codex: {
+    stale: boolean
+    finishedAt: string | null
+    path: string
+    summary: string
+    fullText: string
+  } | null
+  lead: Array<{
+    kind: 'pass' | 'return'
+    author: string
+    createdAt: string
+    text: string
+  }>
 }
 
 export type ItemDetail = {
   id: string
   slot: ConsoleItemSlot | null
   plain: string
+  reviewReports: ItemReviewReports
   error: string | null
 }
 
+export type ItemReviewActivity = {
+  phase: 'running' | 'ready_for_lead' | 'stale' | 'abandoned'
+  tool: string
+  actor: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  reportPath: string | null
+  verdictSnippet: string | null
+  leadReview?: {
+    active: boolean
+    actor: string | null
+    tool: string
+    startedAt: string
+  } | null
+}
+
 const HOME = homedir()
-const STATE_BASE = process.env.XDG_STATE_HOME || join(HOME, '.local', 'state')
+
+function xdgStateHome(): string {
+  const xdg = process.env.XDG_STATE_HOME || ''
+  return xdg.startsWith('/') ? xdg : join(HOME, '.local', 'state')
+}
+
+const STATE_BASE = xdgStateHome()
 const PTY_DIR = join(STATE_BASE, 'agents', 'console-pty')
 const SESSION_STATE_DIR = join(STATE_BASE, 'agents', 'sessions')
 const CODEX_LOCKS_DIR = join(HOME, '.codex', 'thread-writer-locks')
@@ -277,10 +342,15 @@ export function binPath(tool: string): string {
   return join(HOME, '.agents', 'bin', tool)
 }
 
-export function envForSession(sessionId: string | null): Record<string, string | null> {
+export function envForSession(sessionId: string | null, tool?: string | null): Record<string, string | null> {
   const env: Record<string, string | null> = {}
   for (const key of SESSION_ENV_VARS) env[key] = null
-  if (sessionId) env.ANTIGRAVITY_CONVERSATION_ID = sessionId
+  if (sessionId) {
+    const t = (tool || '').toLowerCase()
+    if (t === 'claude') env.CLAUDE_CODE_SESSION_ID = sessionId
+    else if (t === 'codex') env.CODEX_SESSION_ID = sessionId
+    else env.ANTIGRAVITY_CONVERSATION_ID = sessionId
+  }
   return env
 }
 
@@ -306,10 +376,136 @@ export function isCodexSessionAlive(sessionId: string): boolean | null {
 // Single-flight queue for embedded board/protocol commands so they never overlap.
 let cliTail: Promise<void> = Promise.resolve()
 
+let jobSeq = 0
+let activeQueueJob: WorkingQueueJob | null = null
+const pendingQueueJobs: WorkingQueueJob[] = []
+const recentQueueJobs: WorkingQueueJob[] = []
+const MAX_RECENT_QUEUE_JOBS = 12
+let queueListener: ((snap: WorkingQueueSnapshot) => void) | null = null
+
+export function setWorkingQueueListener(fn: ((snap: WorkingQueueSnapshot) => void) | null): void {
+  queueListener = fn
+}
+
+export function getWorkingQueueSnapshot(): WorkingQueueSnapshot {
+  const behindLabel = activeQueueJob?.label ?? null
+  return {
+    active: activeQueueJob ? { ...activeQueueJob, position: 0, waitingBehind: null } : null,
+    pending: pendingQueueJobs.map((j, idx) => ({
+      ...j,
+      position: idx + 1,
+      waitingBehind: idx === 0 ? behindLabel : (pendingQueueJobs[idx - 1]?.label ?? behindLabel),
+    })),
+    recent: recentQueueJobs.map(j => ({ ...j, position: null, waitingBehind: null })),
+  }
+}
+
+function notifyWorkingQueue(): void {
+  if (!queueListener) return
+  try {
+    queueListener(getWorkingQueueSnapshot())
+  } catch {}
+}
+
 export function serialized<T>(fn: () => Promise<T>): Promise<T> {
   const next = cliTail.then(fn, fn)
   cliTail = next.then(() => undefined, () => undefined)
   return next
+}
+
+export function enqueueWorkingJob<T extends { ok: boolean; output?: string; error?: string }>(
+  spec: {
+    kind: WorkingQueueJobKind
+    itemId: string | null
+    label: string
+    actor?: string | null
+  },
+  work: () => Promise<T>,
+  onFinished?: (job: WorkingQueueJob, result: T) => void,
+): { job: WorkingQueueJob; promise: Promise<T>; deduplicated: boolean } {
+  // Deduplicate active or already-queued jobs of the same kind + itemId.
+  if (spec.itemId) {
+    if (activeQueueJob && activeQueueJob.kind === spec.kind && activeQueueJob.itemId === spec.itemId) {
+      return {
+        job: { ...activeQueueJob, position: 0, waitingBehind: null },
+        promise: Promise.resolve({ ok: true, output: 'already running' } as T),
+        deduplicated: true,
+      }
+    }
+    const existingIdx = pendingQueueJobs.findIndex(j => j.kind === spec.kind && j.itemId === spec.itemId)
+    if (existingIdx >= 0) {
+      const existing = pendingQueueJobs[existingIdx]!
+      return {
+        job: {
+          ...existing,
+          position: existingIdx + 1,
+          waitingBehind: existingIdx === 0 ? (activeQueueJob?.label ?? null) : (pendingQueueJobs[existingIdx - 1]?.label ?? null),
+        },
+        promise: Promise.resolve({ ok: true, output: 'already queued' } as T),
+        deduplicated: true,
+      }
+    }
+  }
+
+  const job: WorkingQueueJob = {
+    id: `job-${++jobSeq}`,
+    kind: spec.kind,
+    itemId: spec.itemId,
+    label: spec.label,
+    actor: spec.actor ? spec.actor.slice(-8) : 'console',
+    status: 'pending',
+    position: pendingQueueJobs.length + 1,
+    waitingBehind: activeQueueJob?.label ?? pendingQueueJobs[pendingQueueJobs.length - 1]?.label ?? null,
+    queuedAt: new Date().toISOString(),
+    startedAt: null,
+    finishedAt: null,
+    output: null,
+    error: null,
+  }
+  pendingQueueJobs.push(job)
+  notifyWorkingQueue()
+
+  const promise = serialized(async () => {
+    const idx = pendingQueueJobs.indexOf(job)
+    if (idx >= 0) pendingQueueJobs.splice(idx, 1)
+    job.status = 'running'
+    job.startedAt = new Date().toISOString()
+    job.position = 0
+    job.waitingBehind = null
+    activeQueueJob = job
+    notifyWorkingQueue()
+
+    let res: T
+    try {
+      res = await work()
+      job.status = res.ok ? 'done' : 'error'
+      job.output = res.output ? res.output.slice(0, 600) : null
+      job.error = res.ok ? null : (res.error ? res.error.slice(0, 600) : 'failed')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      job.status = 'error'
+      job.error = msg.slice(0, 600)
+      res = { ok: false, error: msg } as T
+    } finally {
+      job.finishedAt = new Date().toISOString()
+      job.position = null
+      job.waitingBehind = null
+      if (activeQueueJob === job) activeQueueJob = null
+      recentQueueJobs.unshift({ ...job })
+      if (recentQueueJobs.length > MAX_RECENT_QUEUE_JOBS) {
+        recentQueueJobs.length = MAX_RECENT_QUEUE_JOBS
+      }
+      notifyWorkingQueue()
+    }
+    if (onFinished) {
+      try {
+        onFinished(job, res)
+      } catch {}
+    }
+    return res
+  })
+
+  return { job: { ...job }, promise, deduplicated: false }
 }
 
 export type RunResult = { exitCode: number; stdout: string; stderr: string }
@@ -718,16 +914,16 @@ export async function fetchSnapshot(opts: {
     const allPtys = discoverPtys()
     const regSessions = await readRegistrySessions(cwd)
 
-    const preferredId = opts.preferredSession
-      ? regSessions.find(s => s.session === opts.preferredSession || s.actor === opts.preferredSession)?.session
-        ?? opts.preferredSession
+    const preferredReg = opts.preferredSession
+      ? regSessions.find(s => s.session === opts.preferredSession || s.actor === opts.preferredSession) ?? null
       : null
+    const preferredId = preferredReg?.session ?? opts.preferredSession ?? null
 
     let board: ConsoleBoard | null = null
     let full: FullBoardData | null = null
     let chosen: ConsoleSession | null = null
 
-    const firstBoard = await runBin('board', ['console', '--full'], cwd, envForSession(preferredId), 60_000)
+    const firstBoard = await runBin('board', ['console', '--full'], cwd, envForSession(preferredId, preferredReg?.tool), 60_000)
     if (firstBoard.exitCode === 0) {
       try {
         const raw = JSON.parse(firstBoard.stdout) as Record<string, unknown>
@@ -740,7 +936,7 @@ export async function fetchSnapshot(opts: {
         chosen = selectSession(board.sessions, opts.preferredSession ?? null)
         // If no explicit session was requested and the auto-selected one holds items, refresh its `items` slice.
         if (!preferredId && chosen && chosen.holds > 0) {
-          const second = await runBin('board', ['console'], cwd, envForSession(chosen.session), 60_000)
+          const second = await runBin('board', ['console'], cwd, envForSession(chosen.session, chosen.tool), 60_000)
           if (second.exitCode === 0) {
             const p2 = parseBoardConsole(JSON.parse(second.stdout))
             board = { ...p2, agents: [], scratch: null, error: null }
@@ -777,7 +973,7 @@ export async function fetchSnapshot(opts: {
         'protocol',
         ['--session', role.session, 'show', '--json'],
         cwd,
-        envForSession(role.session),
+        envForSession(role.session, role.tool),
         45_000,
       )
       if (protoRes.exitCode === 0) {
@@ -833,27 +1029,52 @@ export async function fetchSnapshot(opts: {
       allPtys,
       targetPty,
       syncStatus,
+      workingQueue: getWorkingQueueSnapshot(),
       errors,
     }
   })
 }
 
+function extractReviewHeadingLines(markdown: string): { lines: string[]; headingIdx: number } {
+  const lines = markdown.split(/\r?\n/)
+  const headingIdx = lines.findIndex(l => /^##\s+(?:urteil|verdict|fazit|ergebnis|zusammenfassung)\b/i.test(l.trim()))
+  return { lines, headingIdx }
+}
+
+function extractReviewSummaryBlock(markdown: string): string {
+  const { lines, headingIdx } = extractReviewHeadingLines(markdown)
+  if (headingIdx >= 0) {
+    const body: string[] = []
+    for (let i = headingIdx + 1; i < lines.length; i++) {
+      const line = lines[i]!
+      if (/^##\s+/.test(line.trim())) break
+      body.push(line)
+    }
+    const trimmed = body.join('\n').trim()
+    if (trimmed) return trimmed
+  }
+  return lines.slice(0, 20).join('\n').trim()
+}
+
 export async function fetchItemDetails(cwd: string, id: string, sessionId: string | null): Promise<ItemDetail> {
   return serialized(async () => {
-    const env = envForSession(sessionId)
-    const fields = ['description', 'dependencies', 'issue_type', 'priority', 'assignee', 'labels', 'comment_count']
+    const [repoRoot, regSessions] = await Promise.all([resolveRepoRoot(cwd), readRegistrySessions(cwd)])
+    const reg = sessionId ? regSessions.find(s => s.session === sessionId || s.actor === sessionId) ?? null : null
+    const env = envForSession(reg?.session ?? sessionId, reg?.tool)
     const [jsonRes, plainRes] = await Promise.all([
-      runBin('board', ['show', id, '--json', ...fields.flatMap(f => ['--field', f])], cwd, env, 30_000),
+      runBin('board', ['show', id, '--json'], cwd, env, 30_000),
       runBin('board', ['show', id], cwd, env, 30_000),
     ])
     let slot: ConsoleItemSlot | null = null
     let error: string | null = null
+    let rawEntry: Record<string, unknown> | null = null
     if (jsonRes.exitCode === 0) {
       try {
         const parsed = JSON.parse(jsonRes.stdout) as Record<string, unknown>
         const entry = parsed[id]
         if (entry && typeof entry === 'object') {
-          slot = itemSlot(id, entry as Record<string, unknown>)
+          rawEntry = entry as Record<string, unknown>
+          slot = itemSlot(id, rawEntry)
         }
       } catch (err) {
         error = err instanceof Error ? err.message : String(err)
@@ -861,31 +1082,106 @@ export async function fetchItemDetails(cwd: string, id: string, sessionId: strin
     } else {
       error = (jsonRes.stderr || jsonRes.stdout).trim() || `exit ${jsonRes.exitCode}`
     }
+
+    // Build structured review reports for both Codex (codex-review.md) and Lead (board pass / board return comments).
+    const lead: ItemReviewReports['lead'] = []
+    const comments = Array.isArray(rawEntry?.comments) ? (rawEntry.comments as Array<Record<string, unknown>>) : []
+    for (const cm of comments) {
+      const text = typeof cm.text === 'string' ? cm.text.trim() : ''
+      if (/^board pass:/i.test(text)) {
+        lead.push({
+          kind: 'pass',
+          author: typeof cm.author === 'string' ? cm.author : 'lead',
+          createdAt: typeof cm.created_at === 'string' ? cm.created_at : '',
+          text: text.replace(/^board pass:\s*/i, ''),
+        })
+      } else if (/^board return:/i.test(text)) {
+        lead.push({
+          kind: 'return',
+          author: typeof cm.author === 'string' ? cm.author : 'lead',
+          createdAt: typeof cm.created_at === 'string' ? cm.created_at : '',
+          text: text.replace(/^board return:\s*/i, ''),
+        })
+      }
+    }
+    lead.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+
+    let codex: ItemReviewReports['codex'] = null
+    try {
+      const reportPath = join(resolveItemScratchDir(repoRoot, id), 'codex-review.md')
+      if (existsSync(reportPath)) {
+        const fullText = readFileSync(reportPath, 'utf8').trim()
+        const mtimeMs = statSync(reportPath).mtimeMs
+        const metaObj = (rawEntry?.metadata && typeof rawEntry.metadata === 'object') ? (rawEntry.metadata as Record<string, unknown>) : null
+        const checkAtStr = typeof metaObj?.check_at === 'string' ? metaObj.check_at : null
+        const checkAtMs = checkAtStr ? Date.parse(checkAtStr) : 0
+        const isStale = rawEntry?.status === 'in_review' && Number.isFinite(checkAtMs) && checkAtMs > 0 && mtimeMs < checkAtMs
+        codex = {
+          stale: isStale,
+          finishedAt: mtimeMs ? new Date(mtimeMs).toISOString() : null,
+          path: reportPath,
+          summary: extractReviewSummaryBlock(fullText),
+          fullText,
+        }
+      }
+    } catch {}
+
     const plain = plainRes.exitCode === 0 ? plainRes.stdout.trim() : (plainRes.stderr || plainRes.stdout).trim()
-    return { id, slot, plain, error }
+    return { id, slot, plain, reviewReports: { codex, lead }, error }
   })
+}
+
+async function resolveSessionEnv(cwd: string, sessionId: string | null): Promise<Record<string, string | null>> {
+  if (!sessionId) return envForSession(null)
+  const regSessions = await readRegistrySessions(cwd)
+  const reg = regSessions.find(s => s.session === sessionId || s.actor === sessionId) ?? null
+  return envForSession(reg?.session ?? sessionId, reg?.tool)
 }
 
 export async function openCrReview(cwd: string, id: string, sessionId: string | null): Promise<{ ok: boolean; path?: string; error?: string }> {
-  return serialized(async () => {
-    const res = await runBin('board', ['review', 'open', id], cwd, envForSession(sessionId), 45_000)
-    const out = res.stdout.trim()
-    if (res.exitCode === 0 && out) {
-      const path = out.split('\n').pop()?.trim() ?? out
-      return { ok: true, path }
-    }
-    return { ok: false, error: (res.stderr || res.stdout).trim() || `exit ${res.exitCode}` }
-  })
+  const { promise } = enqueueWorkingJob(
+    { kind: 'open', itemId: id, label: `Open ${displayId(id, null)}`, actor: sessionId },
+    async () => {
+      const env = await resolveSessionEnv(cwd, sessionId)
+      const res = await runBin('board', ['review', 'open', id], cwd, env, 45_000)
+      const out = res.stdout.trim()
+      if (res.exitCode === 0 && out) {
+        const path = out.split('\n').pop()?.trim() ?? out
+        return { ok: true, path, output: path }
+      }
+      return { ok: false, error: (res.stderr || res.stdout).trim() || `exit ${res.exitCode}` }
+    },
+  )
+  return promise
+}
+
+export function enqueueRefreshCr(
+  cwd: string,
+  id: string,
+  sessionId: string | null,
+  onFinished?: (job: WorkingQueueJob, result: { ok: boolean; output?: string; error?: string }) => void,
+): { job: WorkingQueueJob; promise: Promise<{ ok: boolean; output?: string; error?: string }>; deduplicated: boolean } {
+  return enqueueWorkingJob(
+    { kind: 'refresh', itemId: id, label: `Refresh ${displayId(id, null)}`, actor: sessionId },
+    async () => {
+      const env = await resolveSessionEnv(cwd, sessionId)
+      const res = await runBin('board', ['cr', 'refresh', id], cwd, env, 300_000)
+      const combined = (res.stdout || res.stderr).trim()
+      if (res.exitCode === 0) {
+        const firstLine = combined.split('\n').find(l => l.trim().length > 0) ?? 'refreshed'
+        if (/\bcheck fail/i.test(firstLine)) {
+          return { ok: false, output: combined, error: firstLine }
+        }
+        return { ok: true, output: firstLine }
+      }
+      return { ok: false, error: (res.stderr || res.stdout).trim() || `exit ${res.exitCode}` }
+    },
+    onFinished,
+  )
 }
 
 export async function refreshCr(cwd: string, id: string, sessionId: string | null): Promise<{ ok: boolean; output?: string; error?: string }> {
-  return serialized(async () => {
-    const res = await runBin('board', ['cr', 'refresh', id], cwd, envForSession(sessionId), 120_000)
-    if (res.exitCode === 0) {
-      return { ok: true, output: res.stdout.trim() }
-    }
-    return { ok: false, error: (res.stderr || res.stdout).trim() || `exit ${res.exitCode}` }
-  })
+  return enqueueRefreshCr(cwd, id, sessionId).promise
 }
 
 export async function triggerBoardSync(
@@ -898,48 +1194,54 @@ export async function triggerBoardSync(
   syncStatus: SyncStatus
   error?: string
 }> {
-  return serialized(async () => {
-    const env = envForSession(sessionId)
-    const beforeRes = await runBin('board', ['console', '--full'], cwd, env, 30_000)
-    const beforeFull = beforeRes.exitCode === 0
-      ? (() => { try { return parseFullBoardData((JSON.parse(beforeRes.stdout) as Record<string, unknown>).full) } catch { return null } })()
-      : null
-    if (!beforeFull?.syncInfo.shared) {
-      const syncStatus = await readSyncStatus(cwd, beforeFull)
+  const { promise } = enqueueWorkingJob(
+    { kind: 'sync', itemId: null, label: 'Board & Git Sync', actor: sessionId },
+    async () => {
+      const env = await resolveSessionEnv(cwd, sessionId)
+      const beforeRes = await runBin('board', ['console', '--full'], cwd, env, 30_000)
+      const beforeFull = beforeRes.exitCode === 0
+        ? (() => { try { return parseFullBoardData((JSON.parse(beforeRes.stdout) as Record<string, unknown>).full) } catch { return null } })()
+        : null
+      if (!beforeFull?.syncInfo.shared) {
+        const syncStatus = await readSyncStatus(cwd, beforeFull)
+        return {
+          ok: false,
+          gitFetched: false,
+          syncStatus,
+          error: 'Board ist lokal (nicht geteilt) — Sync ist nur für geteilte Boards aktiv.',
+        }
+      }
+
+      const remote = beforeFull.syncInfo.remote || 'origin'
+      const targetBranch = beforeFull.target || 'main'
+      const boardRes = await runBin('board', ['bd', '--raw', '--yes', 'sync', '--remote', remote], cwd, env, 90_000)
+      const fetchRes = await runGitQuick(cwd, ['fetch', '--quiet', remote, targetBranch])
+
+      const afterRes = await runBin('board', ['console', '--full'], cwd, env, 30_000)
+      const afterFull = afterRes.exitCode === 0
+        ? (() => { try { return parseFullBoardData((JSON.parse(afterRes.stdout) as Record<string, unknown>).full) } catch { return null } })()
+        : beforeFull
+      const syncStatus = await readSyncStatus(cwd, afterFull)
+
+      if (boardRes.exitCode === 0) {
+        const out = boardRes.stdout.trim()
+        return {
+          ok: true,
+          output: out || 'Sync complete.',
+          boardOutput: out,
+          gitFetched: fetchRes.ok,
+          syncStatus,
+        }
+      }
       return {
         ok: false,
-        gitFetched: false,
-        syncStatus,
-        error: 'Board ist lokal (nicht geteilt) — Sync ist nur für geteilte Boards aktiv.',
-      }
-    }
-
-    const remote = beforeFull.syncInfo.remote || 'origin'
-    const targetBranch = beforeFull.target || 'main'
-    const boardRes = await runBin('board', ['bd', '--raw', '--yes', 'sync', '--remote', remote], cwd, env, 90_000)
-    const fetchRes = await runGitQuick(cwd, ['fetch', '--quiet', remote, targetBranch])
-
-    const afterRes = await runBin('board', ['console', '--full'], cwd, env, 30_000)
-    const afterFull = afterRes.exitCode === 0
-      ? (() => { try { return parseFullBoardData((JSON.parse(afterRes.stdout) as Record<string, unknown>).full) } catch { return null } })()
-      : beforeFull
-    const syncStatus = await readSyncStatus(cwd, afterFull)
-
-    if (boardRes.exitCode === 0) {
-      return {
-        ok: true,
-        boardOutput: boardRes.stdout.trim(),
         gitFetched: fetchRes.ok,
         syncStatus,
+        error: (boardRes.stderr || boardRes.stdout).trim() || `exit ${boardRes.exitCode}`,
       }
-    }
-    return {
-      ok: false,
-      gitFetched: fetchRes.ok,
-      syncStatus,
-      error: (boardRes.stderr || boardRes.stdout).trim() || `exit ${boardRes.exitCode}`,
-    }
-  })
+    },
+  )
+  return promise
 }
 
 export async function assignBoardItem(
@@ -953,13 +1255,18 @@ export async function assignBoardItem(
   if (!/^[A-Za-z][A-Za-z0-9._-]{0,31}$/.test(cleanPerson)) {
     return { ok: false, error: `Ungültiger Personenname: ${person}` }
   }
-  return serialized(async () => {
-    const res = await runBin('board', [mode, cleanPerson, id], cwd, envForSession(sessionId), 45_000)
-    if (res.exitCode === 0) {
-      return { ok: true, output: res.stdout.trim() }
-    }
-    return { ok: false, error: (res.stderr || res.stdout).trim() || `exit ${res.exitCode}` }
-  })
+  const { promise } = enqueueWorkingJob(
+    { kind: 'assign', itemId: id, label: `${mode === 'send' ? 'Inbox' : 'Queue'} → ${cleanPerson} (${displayId(id, null)})`, actor: sessionId },
+    async () => {
+      const env = await resolveSessionEnv(cwd, sessionId)
+      const res = await runBin('board', [mode, cleanPerson, id], cwd, env, 45_000)
+      if (res.exitCode === 0) {
+        return { ok: true, output: res.stdout.trim() }
+      }
+      return { ok: false, error: (res.stderr || res.stdout).trim() || `exit ${res.exitCode}` }
+    },
+  )
+  return promise
 }
 
 export function sendToPty(
@@ -1027,4 +1334,381 @@ export async function copyToClipboard(text: string): Promise<{ ok: boolean; erro
     }
   }
   return { ok: false, error: lastErr }
+}
+
+type StoredReviewDispatch = {
+  itemId: string
+  actor: string | null
+  tool: string
+  pid: number | null
+  startedAt: string
+  prompt: string
+}
+
+function canonicalPath(p: string): string {
+  try {
+    return realpathSync(p)
+  } catch {
+    return resolve(p)
+  }
+}
+
+/**
+ * Resolve the common repository root for a git checkout or worktree, matching
+ * `bin/scratch`'s `git rev-parse --path-format=absolute --git-common-dir` rule.
+ */
+function resolveCommonRepoPath(repoRoot: string): string {
+  const canonical = canonicalPath(repoRoot)
+  try {
+    const dotGit = join(canonical, '.git')
+    if (existsSync(dotGit) && statSync(dotGit).isFile()) {
+      const content = readFileSync(dotGit, 'utf8')
+      const m = content.match(/^gitdir:\s*(.+)$/m)
+      if (m?.[1]) {
+        const rawGitDir = m[1].trim()
+        const gitDir = canonicalPath(isAbsolute(rawGitDir) ? rawGitDir : resolve(canonical, rawGitDir))
+        const commonDirFile = join(gitDir, 'commondir')
+        let commonGitDir = gitDir
+        if (existsSync(commonDirFile)) {
+          const relCommon = readFileSync(commonDirFile, 'utf8').trim()
+          if (relCommon) {
+            commonGitDir = canonicalPath(isAbsolute(relCommon) ? relCommon : resolve(gitDir, relCommon))
+          }
+        }
+        return basename(commonGitDir) === '.git' ? dirname(commonGitDir) : commonGitDir
+      }
+    }
+  } catch {}
+  return canonical
+}
+
+/**
+ * Resolve this repository's scratch folder matching `bin/scratch`'s layout:
+ * `${XDG_STATE_HOME:-~/.local/state}/agents/scratch/<path-with-slashes-as-dashes>[-N]/`,
+ * disambiguated by `.repo` when multiple paths collide.
+ */
+export function scratchRepoFolder(repoRoot: string): { folder: string; canonicalRepo: string } {
+  const rawRoot = join(xdgStateHome(), 'agents', 'scratch')
+  const scratchRoot = existsSync(rawRoot) ? canonicalPath(rawRoot) : rawRoot
+  const canonicalRepo = resolveCommonRepoPath(repoRoot)
+  const base = join(scratchRoot, canonicalRepo.replaceAll('/', '-'))
+
+  for (let n = 1; n <= 32; n++) {
+    const candidate = n === 1 ? base : `${base}-${n}`
+    const repoMarker = join(candidate, '.repo')
+    if (existsSync(repoMarker)) {
+      try {
+        const held = readFileSync(repoMarker, 'utf8').trim()
+        if (held === canonicalRepo) return { folder: candidate, canonicalRepo }
+        continue
+      } catch {
+        continue
+      }
+    }
+    if (!existsSync(candidate)) {
+      return { folder: candidate, canonicalRepo }
+    }
+    // Existing folder without `.repo` (matches bin/scratch's takeover rule).
+    return { folder: candidate, canonicalRepo }
+  }
+  return { folder: base, canonicalRepo }
+}
+
+export function scratchItemsRoot(repoRoot: string): string {
+  return join(scratchRepoFolder(repoRoot).folder, 'items')
+}
+
+export function ensureScratchItemsRoot(repoRoot: string): string {
+  const { folder, canonicalRepo } = scratchRepoFolder(repoRoot)
+  mkdirSync(folder, { recursive: true })
+  const repoMarker = join(folder, '.repo')
+  if (!existsSync(repoMarker)) {
+    try {
+      writeFileSync(repoMarker, `${canonicalRepo}\n`, 'utf8')
+    } catch {}
+  }
+  const itemsDir = join(folder, 'items')
+  mkdirSync(itemsDir, { recursive: true })
+  return itemsDir
+}
+
+export function resolveItemScratchDir(repoRoot: string, itemId: string): string {
+  return join(scratchItemsRoot(repoRoot), itemId)
+}
+
+function latestDispatchByPidForFile(repoRoot: string, filename: string): Map<number, { itemId: string; startedAtMs: number }> {
+  const map = new Map<number, { itemId: string; startedAtMs: number }>()
+  try {
+    const root = scratchItemsRoot(repoRoot)
+    if (!existsSync(root)) return map
+    for (const ent of readdirSync(root, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue
+      const p = join(root, ent.name, filename)
+      if (!existsSync(p)) continue
+      try {
+        const d = JSON.parse(readFileSync(p, 'utf8')) as StoredReviewDispatch
+        const ms = d.startedAt ? Date.parse(d.startedAt) : 0
+        if (typeof d.pid === 'number' && Number.isFinite(ms) && ms > 0) {
+          const prev = map.get(d.pid)
+          if (!prev || ms > prev.startedAtMs) {
+            map.set(d.pid, { itemId: d.itemId || ent.name, startedAtMs: ms })
+          }
+        }
+      } catch {}
+    }
+  } catch {}
+  return map
+}
+
+export function latestReviewDispatchByPid(repoRoot: string): Map<number, { itemId: string; startedAtMs: number }> {
+  return latestDispatchByPidForFile(repoRoot, 'review-dispatch.json')
+}
+
+export function latestLeadDispatchByPid(repoRoot: string): Map<number, { itemId: string; startedAtMs: number }> {
+  return latestDispatchByPidForFile(repoRoot, 'lead-review-dispatch.json')
+}
+
+function readBoardPrefix(repoRoot?: string): string | null {
+  if (!repoRoot) return null
+  try {
+    const metaPath = join(repoRoot, '.beads', 'metadata.json')
+    if (existsSync(metaPath)) {
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as { dolt_database?: unknown; prefix?: unknown }
+      const raw = typeof meta.prefix === 'string' && meta.prefix.trim()
+        ? meta.prefix.trim()
+        : (typeof meta.dolt_database === 'string' ? meta.dolt_database.trim() : '')
+      if (raw && /^[a-z][a-z0-9_-]{0,20}$/i.test(raw)) return raw.toLowerCase()
+    }
+  } catch {}
+  return null
+}
+
+export function extractReviewItemId(text: string, opts?: { prefix?: string | null; repoRoot?: string }): string | null {
+  const prefix = (opts?.prefix && opts.prefix.trim()) || readBoardPrefix(opts?.repoRoot)
+  if (prefix) {
+    const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`(?:^|[^\\p{L}\\p{N}_-])(${escaped}-[a-z0-9]{4,8})(?=$|[^\\p{L}\\p{N}_-])`, 'iu')
+    const m = text.match(re)
+    if (m?.[1]) return m[1].toLowerCase()
+  }
+  // Fallback when prefix is unknown: require Unicode boundaries and at least one digit in the hash suffix.
+  const fallback = text.match(/(?:^|[^\p{L}\p{N}_-])([a-z][a-z0-9]{1,20}-(?=[a-z0-9]*[0-9])[a-z0-9]{4,8})(?=$|[^\p{L}\p{N}_-])/iu)
+  return fallback?.[1] ? fallback[1].toLowerCase() : null
+}
+
+const DECIDING_ROLES = new Set(['lead', 'solo', 'autopilot'])
+
+export function isReadOnlyReviewerTarget(
+  _tool: string | null | undefined,
+  role: string | null | undefined,
+  pulls: string[] | null | undefined,
+  text?: string | null,
+): boolean {
+  const r = (role || '').toLowerCase()
+  if (DECIDING_ROLES.has(r)) return false
+  const list = Array.isArray(pulls) ? pulls : []
+  // Dedicated review-only worker session.
+  if (list.includes('review') && !list.includes('implement')) return true
+  // Multi-pull or unregistered target: require explicit 1st-review / read-only prompt intent.
+  if (text && (/\b(?:read-only|codex-review\.md|review-protokoll)\b/i.test(text) || /^(?:prüfe|review|reviewe)\b/i.test(text.trim()))) {
+    return true
+  }
+  return false
+}
+
+export function isLeadReviewerTarget(role: string | null | undefined, text: string): boolean {
+  const r = (role || '').toLowerCase()
+  if (r !== 'lead' && r !== 'solo') return false
+  return /\b(?:lead-gegenprüfung|lead-review|lead verification|codex-review\.md|gegenprüfung)\b/i.test(text)
+}
+
+function recordDispatchFile(
+  repoRoot: string,
+  filename: string,
+  info: { itemId: string; actor: string | null; tool: string; pid: number | null; prompt: string; startedAt?: string },
+  defaultTool: string,
+): void {
+  try {
+    const dir = join(ensureScratchItemsRoot(repoRoot), info.itemId)
+    mkdirSync(dir, { recursive: true })
+    const payload: StoredReviewDispatch = {
+      itemId: info.itemId,
+      actor: info.actor,
+      tool: info.tool || defaultTool,
+      pid: info.pid,
+      startedAt: info.startedAt || new Date().toISOString(),
+      prompt: info.prompt.slice(0, 240),
+    }
+    writeFileSync(join(dir, filename), JSON.stringify(payload, null, 2) + '\n', 'utf8')
+  } catch {}
+}
+
+export function recordReviewDispatch(
+  repoRoot: string,
+  info: { itemId: string; actor: string | null; tool: string; pid: number | null; prompt: string; startedAt?: string },
+): void {
+  recordDispatchFile(repoRoot, 'review-dispatch.json', info, 'codex')
+}
+
+export function recordLeadReviewDispatch(
+  repoRoot: string,
+  info: { itemId: string; actor: string | null; tool: string; pid: number | null; prompt: string; startedAt?: string },
+): void {
+  recordDispatchFile(repoRoot, 'lead-review-dispatch.json', info, 'agy')
+}
+
+export function maybeRecordReviewDispatch(
+  repoRoot: string,
+  opts: {
+    text: string
+    prefix?: string | null
+    tool: string | null | undefined
+    role: string | null | undefined
+    pulls: string[] | null | undefined
+    actor: string | null
+    pid: number | null
+  },
+): { kind: 'lead-review-dispatch' | 'review-dispatch' | 'agent-dispatch'; itemId: string } | null {
+  const itemId = extractReviewItemId(opts.text, { prefix: opts.prefix, repoRoot })
+  if (!itemId) return null
+  if (isLeadReviewerTarget(opts.role, opts.text)) {
+    recordLeadReviewDispatch(repoRoot, {
+      itemId,
+      actor: opts.actor,
+      tool: opts.tool || 'agy',
+      pid: opts.pid,
+      prompt: opts.text,
+    })
+    return { kind: 'lead-review-dispatch', itemId }
+  }
+  if (isReadOnlyReviewerTarget(opts.tool, opts.role, opts.pulls, opts.text)) {
+    recordReviewDispatch(repoRoot, {
+      itemId,
+      actor: opts.actor,
+      tool: opts.tool || 'codex',
+      pid: opts.pid,
+      prompt: opts.text,
+    })
+    return { kind: 'review-dispatch', itemId }
+  }
+  return { kind: 'agent-dispatch', itemId }
+}
+
+function extractReviewVerdictSnippet(markdown: string): string | null {
+  const { lines, headingIdx } = extractReviewHeadingLines(markdown)
+  const slice = headingIdx >= 0 ? lines.slice(headingIdx + 1, headingIdx + 12) : lines.slice(0, 12)
+  for (const raw of slice) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#') || line.startsWith('---')) continue
+    const clean = line.replace(/\*\*/g, '').replace(/`/g, '')
+    return clean.length > 180 ? `${clean.slice(0, 179)}…` : clean
+  }
+  return null
+}
+
+export function readItemReviewActivity(
+  repoRoot: string,
+  itemId: string,
+  handoverOrCheckAt?: string | null,
+  latestByPid?: Map<number, { itemId: string; startedAtMs: number }>,
+  latestLeadByPid?: Map<number, { itemId: string; startedAtMs: number }>,
+): ItemReviewActivity | null {
+  try {
+    const dir = resolveItemScratchDir(repoRoot, itemId)
+    const dispatchPath = join(dir, 'review-dispatch.json')
+    const leadDispatchPath = join(dir, 'lead-review-dispatch.json')
+    const reportPath = join(dir, 'codex-review.md')
+
+    let dispatch: StoredReviewDispatch | null = null
+    if (existsSync(dispatchPath)) {
+      try {
+        dispatch = JSON.parse(readFileSync(dispatchPath, 'utf8')) as StoredReviewDispatch
+      } catch {}
+    }
+
+    const hasReport = existsSync(reportPath)
+    let reportMtimeMs = 0
+    if (hasReport) {
+      try {
+        reportMtimeMs = statSync(reportPath).mtimeMs
+      } catch {}
+    }
+
+    const dispatchStartMs = dispatch?.startedAt ? Date.parse(dispatch.startedAt) : 0
+    const checkAtMs = handoverOrCheckAt ? Date.parse(handoverOrCheckAt) : 0
+    const hasFreshDispatch = Boolean(dispatch && Number.isFinite(dispatchStartMs) && (!Number.isFinite(checkAtMs) || dispatchStartMs >= checkAtMs - 60_000))
+
+    if (hasFreshDispatch && dispatch && (!hasReport || reportMtimeMs < dispatchStartMs)) {
+      const ageMs = Date.now() - dispatchStartMs
+      const alive = dispatch.pid ? isPidAlive(dispatch.pid) : true
+      const pidMap = latestByPid ?? latestReviewDispatchByPid(repoRoot)
+      const newerOnSamePid = typeof dispatch.pid === 'number'
+        ? pidMap.get(dispatch.pid)
+        : undefined
+      const superseded = Boolean(newerOnSamePid && newerOnSamePid.itemId !== itemId && newerOnSamePid.startedAtMs > dispatchStartMs)
+      if (!superseded && alive && ageMs >= -60_000 && ageMs < 20 * 60_000) {
+        return {
+          phase: 'running',
+          tool: dispatch.tool || 'codex',
+          actor: dispatch.actor ?? null,
+          startedAt: dispatch.startedAt,
+          finishedAt: null,
+          reportPath: null,
+          verdictSnippet: null,
+        }
+      }
+      if (!hasReport) {
+        return {
+          phase: 'abandoned',
+          tool: dispatch.tool || 'codex',
+          actor: dispatch.actor ?? null,
+          startedAt: dispatch.startedAt,
+          finishedAt: null,
+          reportPath: null,
+          verdictSnippet: null,
+        }
+      }
+    }
+
+    if (hasReport) {
+      let snippet: string | null = null
+      try {
+        snippet = extractReviewVerdictSnippet(readFileSync(reportPath, 'utf8'))
+      } catch {}
+      const isStale = Number.isFinite(checkAtMs) && checkAtMs > 0 && reportMtimeMs < checkAtMs
+      let leadReview: ItemReviewActivity['leadReview'] = null
+      if (!isStale && existsSync(leadDispatchPath)) {
+        try {
+          const ld = JSON.parse(readFileSync(leadDispatchPath, 'utf8')) as StoredReviewDispatch
+          const ldStartMs = ld?.startedAt ? Date.parse(ld.startedAt) : 0
+          const ldAgeMs = Date.now() - ldStartMs
+          const ldAlive = ld.pid ? isPidAlive(ld.pid) : true
+          const leadPidMap = latestLeadByPid ?? latestLeadDispatchByPid(repoRoot)
+          const newerLeadOnPid = typeof ld.pid === 'number' ? leadPidMap.get(ld.pid) : undefined
+          const ldSuperseded = Boolean(newerLeadOnPid && newerLeadOnPid.itemId !== itemId && newerLeadOnPid.startedAtMs > ldStartMs)
+          const fresherThanReport = !reportMtimeMs || ldStartMs >= reportMtimeMs - 60_000
+          const fresherThanCheck = !Number.isFinite(checkAtMs) || checkAtMs <= 0 || ldStartMs >= checkAtMs - 60_000
+          if (Number.isFinite(ldStartMs) && !ldSuperseded && ldAlive && fresherThanReport && fresherThanCheck && ldAgeMs >= -60_000 && ldAgeMs < 20 * 60_000) {
+            leadReview = {
+              active: true,
+              actor: ld.actor ?? null,
+              tool: ld.tool || 'agy',
+              startedAt: ld.startedAt,
+            }
+          }
+        } catch {}
+      }
+      return {
+        phase: isStale ? 'stale' : 'ready_for_lead',
+        tool: dispatch?.tool || 'codex',
+        actor: dispatch?.actor ?? null,
+        startedAt: dispatch?.startedAt ?? null,
+        finishedAt: reportMtimeMs ? new Date(reportMtimeMs).toISOString() : null,
+        reportPath,
+        verdictSnippet: snippet,
+        leadReview,
+      }
+    }
+  } catch {}
+  return null
 }

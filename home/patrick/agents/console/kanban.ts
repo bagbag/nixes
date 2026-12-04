@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
 import {
   acceptText,
   canAcceptCr,
@@ -5,8 +8,12 @@ import {
   displayId,
   fetchFullBoard,
   isCrAccepting,
+  latestLeadDispatchByPid,
+  latestReviewDispatchByPid,
+  readItemReviewActivity,
   readRegistrySessions,
   requestReviewText,
+  resolveRepoRoot,
   returnText,
   reviewEditsRef,
   updateText,
@@ -17,8 +24,11 @@ import type {
   ConsoleSession,
   FullBoardData,
   FullBoardItem,
+  ItemReviewActivity,
   RegistrySession,
 } from './data.ts'
+
+const execFileAsync = promisify(execFile)
 
 export type KanbanColumn =
   | 'ready'
@@ -65,6 +75,17 @@ export type KanbanZoneConflict = {
   sharedPaths: string[]
 }
 
+export type KanbanZoneSource = 'git-diff' | 'explicit' | 'inferred' | 'none'
+
+export type KanbanReturnState = {
+  phase: 'pending' | 'in_progress' | 'blocked'
+  returnedBy: string | null
+  returnedAt: string | null
+  openFindings: Array<{ id: string; displayId: string; title: string }>
+  totalFindings: number
+  resolvedFindings: number
+}
+
 export type KanbanCard = {
   id: string
   displayId: string
@@ -84,18 +105,25 @@ export type KanbanCard = {
   milestoneTitle: string | null
   topics: string[]
   queue: string | null
+  queueInherited: boolean
   forPerson: string | null
   planFirst: boolean
   base: string | null
   checkResult: string | null
+  checkAt: string | null
+  checkNew: string | null
+  checkOutput: string | null
   resume: string | null
   holder: KanbanHolder | null
+  returnState: KanbanReturnState | null
+  reviewActivity: ItemReviewActivity | null
   children: KanbanRef[]
   childrenDone: number
   childrenTotal: number
   openBlockers: KanbanRef[]
   unblocks: KanbanRef[]
   zonePaths: string[]
+  zoneSource: KanbanZoneSource
   zoneConflicts: KanbanZoneConflict[]
   updatedAt: string | null
   commentCount: number
@@ -134,6 +162,7 @@ export type KanbanSnapshot = {
   queues: string[]
   counts: Record<KanbanColumn, number>
   conflictPairs: number
+  uncheckedZoneCount: number
   totals: {
     all: number
     deferredShown: number
@@ -160,7 +189,7 @@ function expandBraces(token: string): string[] {
   return m[2]!.split(',').map(part => `${m[1]}${part.trim()}${m[3]}`).filter(Boolean)
 }
 
-export function extractZonePaths(texts: Array<string | undefined>): string[] {
+export function extractZonePathsWithSource(texts: Array<string | undefined>): { paths: string[]; source: KanbanZoneSource } {
   const explicit = new Set<string>()
   const fallback = new Set<string>()
   const filePathRe = /(?<![A-Za-z0-9_/:.-])([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@{},-]+)+\.[a-z][a-z0-9]{0,5})(?::\d+(?:-\d+)?)?/gi
@@ -194,7 +223,74 @@ export function extractZonePaths(texts: Array<string | undefined>): string[] {
     }
   }
   // Prefer explicit Zone declarations when present so prose citations don't cause false overlaps.
-  return [...(explicit.size > 0 ? explicit : fallback)].sort()
+  if (explicit.size > 0) return { paths: [...explicit].sort(), source: 'explicit' }
+  if (fallback.size > 0) return { paths: [...fallback].sort(), source: 'inferred' }
+  return { paths: [], source: 'none' }
+}
+
+export function extractZonePaths(texts: Array<string | undefined>): string[] {
+  return extractZonePathsWithSource(texts).paths
+}
+
+export async function collectCrGitDiffZones(
+  cwd: string,
+  crIds: string[],
+  refsById: Map<string, { baseTip: string | null; tip: string | null; base: string | null }>,
+  targetBranch = 'main',
+): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>()
+  if (crIds.length === 0) return result
+  const target = targetBranch.trim() || 'main'
+  const branchRefById = new Map<string, string>()
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['for-each-ref', '--format=%(refname)', 'refs/heads/cr/', 'refs/remotes/board/cr/'],
+      { cwd, timeout: 4000 },
+    )
+    for (const rawRef of stdout.split('\n').map(s => s.trim()).filter(Boolean)) {
+      if (rawRef.startsWith('refs/heads/cr/')) {
+        const id = rawRef.slice('refs/heads/cr/'.length)
+        branchRefById.set(id, `cr/${id}`)
+      } else if (rawRef.startsWith('refs/remotes/board/cr/')) {
+        const id = rawRef.slice('refs/remotes/board/cr/'.length)
+        if (!branchRefById.has(id)) branchRefById.set(id, rawRef)
+      }
+    }
+  } catch {
+    return result
+  }
+
+  const matched = crIds.filter(id => branchRefById.has(id))
+  if (matched.length === 0) return result
+
+  await Promise.all(matched.map(async id => {
+    const branchRef = branchRefById.get(id)!
+    const meta = refsById.get(id)
+    const tipRef = meta?.tip || branchRef
+    const ranges: string[] = []
+    // Use three-dot merge-base diff so stale CRs never inherit unrelated target-branch commits.
+    if (meta?.baseTip) ranges.push(`${meta.baseTip}...${tipRef}`)
+    if (meta?.base && meta.base !== target) {
+      const baseCrRef = branchRefById.get(meta.base)
+      if (baseCrRef) ranges.push(`${baseCrRef}...${branchRef}`)
+    }
+    ranges.push(`${target}...${branchRef}`)
+
+    for (const range of ranges) {
+      try {
+        const { stdout } = await execFileAsync('git', ['diff', '--name-only', range], { cwd, timeout: 3000 })
+        const files = stdout.split('\n').map(s => s.trim()).filter(Boolean).sort()
+        if (files.length > 0) {
+          result.set(id, files)
+          return
+        }
+      } catch {
+        // Try next range.
+      }
+    }
+  }))
+  return result
 }
 
 export function pathsOverlap(a: string, b: string): boolean {
@@ -326,6 +422,8 @@ export function buildKanbanSnapshot(opts: {
   consoleBoard?: ConsoleBoard | null
   isRoundRole?: boolean
   selectedSessionPulls?: string[]
+  gitDiffZonesByCr?: Map<string, string[]>
+  reviewActivityById?: Map<string, ItemReviewActivity | null>
 }): KanbanSnapshot {
   const emptyCounts: Record<KanbanColumn, number> = {
     ready: 0, in_progress: 0, review: 0, accept: 0, blocked: 0, deferred: 0, done: 0,
@@ -393,6 +491,18 @@ export function buildKanbanSnapshot(opts: {
   const doneShown = closedItems.slice(0, 40)
   const selectedRaw = [...activeItems, ...deferredShown, ...doneShown]
 
+  // Match `agents board` CLI queue resolution: walk up parent chain (including closed ancestors)
+  // until a `queue:<Person>` label is found.
+  const resolveEffectiveQueue = (item: FullBoardItem): { queue: string | null; inherited: boolean } => {
+    let cur: FullBoardItem | undefined = item
+    for (let depth = 0; depth < 8 && cur; depth++) {
+      const qs = extractLabelValues(cur.labels ?? [], 'queue:')
+      if (qs.length > 0) return { queue: qs[0]!, inherited: depth > 0 }
+      cur = cur.parent ? byId.get(cur.parent) : undefined
+    }
+    return { queue: null, inherited: false }
+  }
+
   const topicSet = new Set<string>()
   const queueSet = new Set<string>()
   const counts: Record<KanbanColumn, number> = { ...emptyCounts }
@@ -401,10 +511,10 @@ export function buildKanbanSnapshot(opts: {
   for (const raw of selectedRaw) {
     const labels = raw.labels ?? []
     const topics = extractLabelValues(labels, 'topic:')
-    const queues = extractLabelValues(labels, 'queue:')
+    const resolvedQ = resolveEffectiveQueue(raw)
     const forPersons = extractLabelValues(labels, 'for:')
     for (const t of topics) topicSet.add(t)
-    for (const q of queues) queueSet.add(q)
+    if (resolvedQ.queue) queueSet.add(resolvedQ.queue)
 
     const parent = raw.parent ? byId.get(raw.parent) : undefined
     const isChildOfCr = Boolean(parent && parent.issue_type === 'change-request')
@@ -452,13 +562,57 @@ export function buildKanbanSnapshot(opts: {
       }
       : null
 
-    const zonePaths = raw.issue_type === 'change-request' && isActiveItem
-      ? extractZonePaths([
-        raw.description,
-        raw.design,
-        ...childrenRaw.filter(c => ACTIVE_STATUSES.has(c.status)).flatMap(c => [c.design, c.description]),
-      ])
-      : []
+    let zonePaths: string[] = []
+    let zoneSource: KanbanZoneSource = 'none'
+    if (raw.issue_type === 'change-request' && isActiveItem) {
+      const gitFiles = opts.gitDiffZonesByCr?.get(raw.id)
+      if (gitFiles && gitFiles.length > 0) {
+        zonePaths = gitFiles
+        zoneSource = 'git-diff'
+      } else {
+        const extracted = extractZonePathsWithSource([
+          raw.description,
+          raw.design,
+          ...childrenRaw.filter(c => ACTIVE_STATUSES.has(c.status)).flatMap(c => [c.design, c.description]),
+        ])
+        zonePaths = extracted.paths
+        zoneSource = extracted.source
+      }
+    }
+
+    let returnState: KanbanReturnState | null = null
+    if (raw.issue_type === 'change-request' && (raw.status === 'open' || raw.status === 'in_progress')) {
+      const findingRe = /^Finding on [^\s]+ \(returned by ([^)]+)\):/i
+      const findingChildren = childrenRaw.filter(c => typeof c.description === 'string' && findingRe.test(c.description))
+      if (findingChildren.length > 0) {
+        const openFindings = findingChildren
+          .filter(c => c.status !== 'closed')
+          .map(c => ({ id: c.id, displayId: shown(c.id), title: c.title }))
+        const resolvedFindings = findingChildren.length - openFindings.length
+        const sortedFindings = [...findingChildren].sort((a, b) =>
+          String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')),
+        )
+        const newest = sortedFindings[0]
+        const byMatch = typeof newest?.description === 'string' ? newest.description.match(findingRe) : null
+        const phase: KanbanReturnState['phase'] = holder !== null
+          ? 'in_progress'
+          : openBlockers.length > 0
+            ? 'blocked'
+            : 'pending'
+        returnState = {
+          phase,
+          returnedBy: byMatch?.[1] ?? null,
+          returnedAt: newest?.created_at ?? newest?.updated_at ?? null,
+          openFindings,
+          totalFindings: findingChildren.length,
+          resolvedFindings,
+        }
+      }
+    }
+
+    const reviewActivity = raw.issue_type === 'change-request' && raw.status === 'in_review'
+      ? (opts.reviewActivityById?.get(raw.id) ?? null)
+      : null
 
     cards.push({
       id: raw.id,
@@ -478,19 +632,26 @@ export function buildKanbanSnapshot(opts: {
       milestoneId: milestone?.id ?? raw.milestoneId,
       milestoneTitle: milestone?.title ?? null,
       topics,
-      queue: queues[0] ?? null,
+      queue: resolvedQ.queue,
+      queueInherited: resolvedQ.inherited,
       forPerson: forPersons[0] ?? null,
       planFirst: Boolean(raw.metadata?.plan_first),
       base: typeof raw.metadata?.base === 'string' ? raw.metadata.base : null,
       checkResult: typeof raw.metadata?.check_result === 'string' ? raw.metadata.check_result : null,
+      checkAt: typeof raw.metadata?.check_at === 'string' ? raw.metadata.check_at : null,
+      checkNew: typeof raw.metadata?.check_new === 'string' ? raw.metadata.check_new : null,
+      checkOutput: typeof raw.metadata?.check_output === 'string' ? raw.metadata.check_output : null,
       resume: typeof raw.metadata?.resume === 'string' ? raw.metadata.resume : null,
       holder,
+      returnState,
+      reviewActivity,
       children,
       childrenDone,
       childrenTotal: children.length,
       openBlockers,
       unblocks,
       zonePaths,
+      zoneSource,
       zoneConflicts: [],
       updatedAt: raw.updated_at,
       commentCount: raw.comment_count,
@@ -499,7 +660,9 @@ export function buildKanbanSnapshot(opts: {
   }
 
   // Compute cross-CR file-zone overlaps for active CRs NOT already serialized by a transitive waits-on edge.
-  const activeCrCards = cards.filter(c => c.type === 'change-request' && c.column !== 'done' && c.column !== 'deferred' && c.zonePaths.length > 0)
+  const allActiveCrCards = cards.filter(c => c.type === 'change-request' && c.column !== 'done' && c.column !== 'deferred')
+  const uncheckedZoneCount = allActiveCrCards.filter(c => c.zoneSource === 'none').length
+  const activeCrCards = allActiveCrCards.filter(c => c.zonePaths.length > 0)
   const transitiveWaitsCache = new Map<string, Set<string>>()
   const getTransitiveWaits = (id: string): Set<string> => {
     const cached = transitiveWaitsCache.get(id)
@@ -591,6 +754,7 @@ export function buildKanbanSnapshot(opts: {
     queues: [...queueSet].sort(),
     counts,
     conflictPairs,
+    uncheckedZoneCount,
     totals: {
       all: items.length,
       deferredShown: deferredShown.length,
@@ -612,9 +776,10 @@ export async function fetchKanbanSnapshot(opts: {
   const emptyCounts: Record<KanbanColumn, number> = {
     ready: 0, in_progress: 0, review: 0, accept: 0, blocked: 0, deferred: 0, done: 0,
   }
-  const [fullRes, regSessions] = await Promise.all([
+  const [fullRes, regSessions, repoRoot] = await Promise.all([
     fetchFullBoard(opts.cwd),
     readRegistrySessions(opts.cwd),
+    resolveRepoRoot(opts.cwd),
   ])
   if (fullRes.error || !fullRes.full) {
     return {
@@ -626,15 +791,53 @@ export async function fetchKanbanSnapshot(opts: {
       queues: [],
       counts: emptyCounts,
       conflictPairs: 0,
+      uncheckedZoneCount: 0,
       totals: { all: 0, deferredShown: 0, deferredTotal: 0, doneShown: 0, doneTotal: 0 },
       error: fullRes.error ?? 'Kein Board gefunden.',
     }
   }
+  const board = fullRes.board ?? opts.consoleBoard
+  const consoleCrById = new Map<string, ConsoleCr>((board?.crs ?? []).map(cr => [cr.id, cr]))
+  const activeCrs = fullRes.full.items.filter(
+    it => it.issue_type === 'change-request' && it.status !== 'closed' && it.status !== 'deferred',
+  )
+  const crRefsById = new Map<string, { baseTip: string | null; tip: string | null; base: string | null }>(
+    activeCrs.map(it => {
+      const ccr = consoleCrById.get(it.id)
+      const metaBaseTip = typeof it.metadata?.check_base_tip === 'string'
+        ? it.metadata.check_base_tip
+        : (typeof it.metadata?.base_sha === 'string' ? it.metadata.base_sha : null)
+      return [it.id, {
+        baseTip: ccr?.baseTip ?? metaBaseTip,
+        tip: ccr?.tip ?? null,
+        base: ccr?.base ?? (typeof it.metadata?.base === 'string' ? it.metadata.base : null),
+      }]
+    }),
+  )
+  const gitDiffZonesByCr = await collectCrGitDiffZones(
+    opts.cwd,
+    activeCrs.map(it => it.id),
+    crRefsById,
+    fullRes.full.target || 'main',
+  )
+  const latestDispatchesByPid = latestReviewDispatchByPid(repoRoot)
+  const latestLeadDispatchesByPid = latestLeadDispatchByPid(repoRoot)
+  const reviewActivityById = new Map<string, ItemReviewActivity | null>()
+  for (const it of activeCrs) {
+    if (it.status !== 'in_review') continue
+    const checkAtStr = typeof it.metadata?.check_at === 'string' ? it.metadata.check_at : null
+    reviewActivityById.set(
+      it.id,
+      readItemReviewActivity(repoRoot, it.id, checkAtStr, latestDispatchesByPid, latestLeadDispatchesByPid),
+    )
+  }
   return buildKanbanSnapshot({
     items: fullRes.full.items,
     regSessions,
-    consoleBoard: fullRes.board ?? opts.consoleBoard,
+    consoleBoard: board,
     isRoundRole: opts.isRoundRole,
     selectedSessionPulls: opts.selectedSessionPulls,
+    gitDiffZonesByCr,
+    reviewActivityById,
   })
 }

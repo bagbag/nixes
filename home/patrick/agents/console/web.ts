@@ -21,18 +21,22 @@ import {
   crSummaryText,
   crUnblocksText,
   displayId,
+  enqueueRefreshCr,
+  ensureScratchItemsRoot,
   fetchItemDetails,
   fetchSnapshot,
   discoverPtys,
   getWatchPaths,
+  getWorkingQueueSnapshot,
   isCrAccepting,
   isRoundOpen,
+  maybeRecordReviewDispatch,
   openCrReview,
   pullsText,
   recommendationMark,
-  refreshCr,
   RELEASE_COMMAND,
   requestReviewText,
+  resolveItemScratchDir,
   resolveRepoRoot,
   returnText,
   reviewEditsRef,
@@ -40,6 +44,7 @@ import {
   roundWords,
   runNoun,
   sendToPty,
+  setWorkingQueueListener,
   skillPrefixForTool,
   staleHolds,
   staleSessions,
@@ -64,6 +69,9 @@ import type { ConsolidatePreviewResult, ConsolidationAction } from './consolidat
 import { fetchDecisionsSnapshot, readSourceSnippet } from './decisions.ts'
 import { fetchCrFileDiff, fetchCrReviewOverview } from './cr-review.ts'
 import { fetchKanbanSnapshot } from './kanban.ts'
+import { getTranslationStatus, translateBatch } from './translate.ts'
+import { loadWorkflows, saveWorkflows } from './workflows.ts'
+import type { TargetLang } from './translate.ts'
 
 export function enrichSnapshot(snap: ConsoleSnapshot) {
   const prefix = snap.board?.prefix ?? null
@@ -132,6 +140,37 @@ export function enrichSnapshot(snap: ConsoleSnapshot) {
 
   const staleHoldList = board ? staleHolds(board, stale).map(h => ({ ...h, displayId: shown(h.id) })) : []
 
+  const crById = new Map(crs.map(c => [c.id, c]))
+  const sessionByActor = new Map(sessions.map(s => [s.actor, s]))
+  const allHeld = (board?.held ?? []).map(h => {
+    const [sessionActor, workerId] = String(h.holder || '').split('/')
+    const sess = sessionByActor.get(sessionActor ?? '') ?? null
+    const cr = crById.get(h.id) ?? null
+    const workKind = h.status === 'in_review' ? 'review'
+      : h.status === 'passed' ? 'refresh'
+      : sess?.role === 'lead' ? 'plan' : 'implement'
+    const workKindLabel = workKind === 'review' ? 'Review'
+      : workKind === 'refresh' ? 'Refresh'
+      : workKind === 'plan' ? 'Planung' : 'Implementierung'
+    return {
+      id: h.id,
+      displayId: shown(h.id),
+      title: cr?.title ?? '',
+      status: h.status,
+      holder: h.holder,
+      actor: sessionActor || h.holder,
+      workerId: workerId || null,
+      executorMode: workerId ? 'worker' : 'agent',
+      executorLabel: workerId ? 'Worker' : 'Agent',
+      tool: sess?.tool || '?',
+      role: sess?.roleShort || sess?.role || '',
+      sessionState: sess?.state || (h.mark || 'active'),
+      mark: h.mark || null,
+      workKind,
+      workKindLabel,
+    }
+  })
+
   const round = snap.round
   const roundView = round && isRoundOpen(round)
     ? {
@@ -179,6 +218,7 @@ export function enrichSnapshot(snap: ConsoleSnapshot) {
     targetPty: snap.targetPty,
     allPtys: snap.allPtys,
     syncStatus: snap.syncStatus,
+    workingQueue: snap.workingQueue,
     errors: snap.errors,
     roundError: snap.roundError,
     board: board
@@ -193,6 +233,7 @@ export function enrichSnapshot(snap: ConsoleSnapshot) {
         sessions,
         staleHolds: staleHoldList,
         heldItems,
+        allHeld,
         crs,
         forYou,
       }
@@ -273,6 +314,8 @@ const HTML = `<!doctype html>
   button.primary:hover { background: #e2ff72; border-color: #e2ff72; }
   button.warn { border-color: rgba(251,191,36,0.45); color: var(--yellow); }
   button.sm { padding: 3px 8px; font-size: 11px; }
+  button.err { border-color: rgba(248,113,113,0.45); color: var(--red); }
+  button.err:hover { border-color: var(--red); background: rgba(248,113,113,0.12); }
   button:disabled { opacity: 0.5; cursor: wait; }
 
   .wrap { max-width: 1440px; margin: 0 auto; padding: 14px 16px 40px; display: grid; gap: 14px; }
@@ -442,7 +485,7 @@ const HTML = `<!doctype html>
     font-size: 10.5px; font-weight: 700; font-family: var(--mono);
     background: rgba(56,189,248,0.12); color: var(--cyan);
   }
-  .person-tag.patrick { background: rgba(167,139,250,0.16); color: #c4b5fd; }
+  .person-tag.other { background: rgba(167,139,250,0.16); color: #c4b5fd; }
   .person-tag.inbox { background: rgba(251,191,36,0.16); color: var(--yellow); }
 
   .k-card-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -457,7 +500,24 @@ const HTML = `<!doctype html>
   .k-agent-box.kind-review { background: rgba(251,191,36,0.09); border-color: rgba(251,191,36,0.35); }
   .k-agent-box.kind-plan { background: rgba(167,139,250,0.1); border-color: rgba(167,139,250,0.35); }
   .k-agent-box.kind-refresh { background: rgba(56,189,248,0.09); border-color: rgba(56,189,248,0.35); }
+  .k-agent-box.kind-refresh.pending { background: rgba(251,191,36,0.09); border-color: rgba(251,191,36,0.4); }
+  .k-agent-box.kind-refresh.done { background: rgba(74,222,128,0.09); border-color: rgba(74,222,128,0.4); }
+  .k-agent-box.kind-refresh.error { background: rgba(248,113,113,0.1); border-color: rgba(248,113,113,0.45); }
   .k-agent-box.stale { background: rgba(248,113,113,0.1); border-color: rgba(248,113,113,0.4); }
+  .wq-group { display: grid; gap: 6px; margin-bottom: 10px; }
+  .wq-group:last-child { margin-bottom: 0; }
+  .wq-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .wq-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    padding: 7px 9px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--panel-alt); font-size: 12px;
+  }
+  .wq-row.running { border-color: rgba(56,189,248,0.45); background: rgba(56,189,248,0.08); }
+  .wq-row.pending { border-color: rgba(251,191,36,0.4); background: rgba(251,191,36,0.07); }
+  .wq-row.agent { border-color: rgba(74,222,128,0.35); background: rgba(74,222,128,0.06); }
+  .wq-row.error { border-color: rgba(248,113,113,0.45); background: rgba(248,113,113,0.07); }
+  .wq-spin { display: inline-block; animation: wq-rot 1.4s linear infinite; }
+  @keyframes wq-rot { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
   .badge.purple { color: #c4b5fd; background: rgba(167,139,250,0.14); }
   .k-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px; }
@@ -574,6 +634,30 @@ const HTML = `<!doctype html>
   .dec-section.rec-box {
     background: rgba(212,255,58,0.06); border-color: rgba(212,255,58,0.35);
   }
+  .dec-section.decided-box {
+    background: rgba(52,211,153,0.08); border-color: rgba(52,211,153,0.45);
+  }
+  .dec-wave-bar {
+    display: flex; flex-wrap: wrap; gap: 4px; padding-top: 2px;
+  }
+  .dec-wave-chip {
+    font-size: 11px; padding: 3px 7px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--panel-alt); color: var(--muted);
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+    transition: border-color 0.14s, color 0.14s, background 0.14s;
+  }
+  .dec-wave-chip:hover { border-color: #46536b; color: var(--text); }
+  .dec-wave-chip.active {
+    border-color: var(--lime); background: rgba(212,255,58,0.12); color: var(--lime); font-weight: 600;
+  }
+  .dec-wave-group-head {
+    position: sticky; top: 0; z-index: 2;
+    padding: 5px 8px; margin-top: 4px; border-radius: 6px;
+    background: #131823; border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 11px; font-weight: 700; color: var(--cyan); letter-spacing: 0.02em;
+  }
+  .dec-wave-group-head:first-child { margin-top: 0; }
   .dec-options-grid {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px;
   }
@@ -865,6 +949,97 @@ const HTML = `<!doctype html>
   .tok-num { color: #b5cea8; }
   .tok-tag { color: #569cd6; }
   .tok-attr { color: #9cdcfe; }
+  .lang-switch {
+    display: inline-flex; align-items: center; gap: 2px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 2px;
+  }
+  .lang-btn {
+    border: 0; background: transparent; color: var(--muted);
+    padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer;
+  }
+  .lang-btn:hover { color: var(--text); }
+  .lang-btn.active { background: rgba(212,255,58,0.16); color: var(--lime); }
+  .tx-pill {
+    display: none; align-items: center; gap: 4px;
+    padding: 3px 8px; border-radius: 999px; font-size: 11px;
+    background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.4); color: var(--cyan);
+  }
+  .tx-pill.busy { display: inline-flex; }
+
+  /* ==================== Visual Workflow Builder ==================== */
+  .wf-wrap { padding: 14px 16px; display: grid; gap: 12px; }
+  .wf-toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+  }
+  .wf-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .wf-layout {
+    display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 14px; align-items: start;
+  }
+  @media (max-width: 1120px) { .wf-layout { grid-template-columns: 1fr; } }
+  .wf-canvas-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 16px 18px; display: grid; gap: 12px; min-height: 520px;
+  }
+  .wf-canvas-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; justify-content: space-between; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+  .wf-flow-stage {
+    position: relative; padding: 12px 180px 16px 12px; min-height: 360px; overflow-x: auto;
+  }
+  .wf-svg-overlay {
+    position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible;
+  }
+  .wf-nodes-col { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: stretch; max-width: 540px; }
+  .wf-node {
+    background: var(--panel-alt); border: 1.5px solid var(--border); border-radius: 11px;
+    padding: 12px 14px; cursor: pointer; display: grid; gap: 7px;
+    transition: border-color 0.14s, box-shadow 0.14s, transform 0.12s;
+  }
+  .wf-node:hover { border-color: #4b5a75; }
+  .wf-node.active { border-color: var(--lime); box-shadow: 0 0 0 2px rgba(212,255,58,0.22); }
+  .wf-node-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .wf-step-num {
+    width: 22px; height: 22px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 800; font-family: var(--mono);
+    background: rgba(255,255,255,0.08); color: var(--text); flex-shrink: 0;
+  }
+  .wf-node-title { font-weight: 700; font-size: 13.5px; color: var(--text); }
+  .wf-node-rule { font-size: 12px; color: var(--muted); line-height: 1.45; }
+  .wf-node-badges { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .wf-role { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .wf-role.lead { background: rgba(212,255,58,0.16); color: var(--lime); }
+  .wf-role.implementer { background: rgba(56,189,248,0.16); color: var(--cyan); }
+  .wf-role.reviewer { background: rgba(167,139,250,0.18); color: #c4b5fd; }
+  .wf-role.verifier { background: rgba(96,165,250,0.18); color: #93c5fd; }
+  .wf-role.planner { background: rgba(251,191,36,0.18); color: var(--yellow); }
+  .wf-role.human { background: rgba(74,222,128,0.18); color: var(--green); }
+  .wf-access-ro { background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.4); color: var(--yellow); }
+  .wf-access-rw { background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.35); color: var(--cyan); }
+  .wf-access-gate { background: rgba(74,222,128,0.12); border: 1px solid rgba(74,222,128,0.4); color: var(--green); }
+  .wf-live-pill { font-family: var(--mono); font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: rgba(74,222,128,0.1); color: var(--green); border: 1px solid rgba(74,222,128,0.3); }
+  .wf-conn {
+    height: 44px; display: flex; align-items: center; justify-content: center; gap: 10px; position: relative;
+  }
+  .wf-conn-line { width: 2px; height: 100%; background: linear-gradient(180deg, rgba(212,255,58,0.55), rgba(56,189,248,0.65)); position: relative; }
+  .wf-conn-line::after {
+    content: ''; position: absolute; bottom: -1px; left: -4px;
+    border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 7px solid var(--cyan);
+  }
+  .wf-insert-btn {
+    position: absolute; left: calc(50% + 14px);
+    padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    background: var(--panel); border: 1px dashed var(--border); color: var(--muted); cursor: pointer;
+  }
+  .wf-insert-btn:hover { border-color: var(--lime); color: var(--lime); }
+  .wf-editor-col { display: grid; gap: 12px; position: sticky; top: 62px; }
+  .wf-form-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: grid; gap: 10px; }
+  .wf-field { display: grid; gap: 4px; }
+  .wf-field label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  .wf-field input, .wf-field select, .wf-field textarea {
+    width: 100%; background: var(--panel-alt); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 9px; font-size: 12.5px; font-family: inherit;
+  }
+  .wf-field textarea { min-height: 76px; resize: vertical; line-height: 1.45; }
+  .wf-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 </style>
 </head>
 <body>
@@ -876,8 +1051,9 @@ const HTML = `<!doctype html>
     <nav class="nav-tabs" aria-label="Ansichten">
       <button id="tab-dashboard" class="nav-tab active" onclick="setTab('dashboard')">Dashboard</button>
       <button id="tab-board" class="nav-tab" onclick="setTab('board')">Board <span id="boardTabBadge" class="tab-pill">·</span></button>
-      <button id="tab-decisions" class="nav-tab" onclick="setTab('decisions')">Entscheidungen <span id="decTabBadge" class="tab-pill">·</span></button>
-      <button id="tab-consolidate" class="nav-tab" onclick="setTab('consolidate')">Konsolidierung <span id="conTabBadge" class="tab-pill">·</span></button>
+      <button id="tab-decisions" class="nav-tab" onclick="setTab('decisions')"><span id="tabDecLbl">Entscheidungen</span> <span id="decTabBadge" class="tab-pill">·</span></button>
+      <button id="tab-consolidate" class="nav-tab" onclick="setTab('consolidate')"><span id="tabConLbl">Konsolidierung</span> <span id="conTabBadge" class="tab-pill">·</span></button>
+      <button id="tab-workflows" class="nav-tab" onclick="setTab('workflows')"><span id="tabWfLbl">Workflows</span> <span id="wfTabBadge" class="tab-pill">·</span></button>
     </nav>
     <span id="ptyBadge" class="pill">Checking…</span>
     <span id="syncBadge" class="pill" title="GitHub Board-Sync Status" style="display:none;"></span>
@@ -885,6 +1061,12 @@ const HTML = `<!doctype html>
     <button id="syncNowBtn" class="sm" onclick="doBoardSync()" title="Sofort-Sync mit geteiltem Board + git fetch" style="display:none;">⇅ Sync</button>
     <select id="sessionSelect" title="Active session"></select>
     <span class="spacer"></span>
+    <span id="txSpinBadge" class="tx-pill">🌐 …</span>
+    <div class="lang-switch" title="Sprache der Oberfläche & automatische Item-Übersetzung / UI language & auto-translation">
+      <button id="langBtn-de" class="lang-btn active" onclick="setUiLang('de')">DE</button>
+      <button id="langBtn-en" class="lang-btn" onclick="setUiLang('en')">EN</button>
+      <button id="autoTxBtn" class="lang-btn active" onclick="toggleAutoTranslate()" title="Fremdsprachige Items automatisch übersetzen / Auto-translate items">🌐</button>
+    </div>
     <span id="liveBadge" class="live-pill off" title="Automatische Live-Updates">● Connecting</span>
     <span id="updatedAt" class="muted" style="font-family:var(--mono);font-size:11.5px;"></span>
     <button id="refreshBtn" onclick="refreshActive()">↻ Refresh</button>
@@ -930,14 +1112,23 @@ const HTML = `<!doctype html>
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
               <span class="muted" style="font-size:11.5px;font-weight:600;text-transform:uppercase;">Agent-Push:</span>
               <select id="pushTargetSelect" style="min-width:220px;"></select>
+              <span id="pushRoleMatchBadge"></span>
               <button class="sm" type="button" onclick="pushQuick('watch')">Watch-Loop starten</button>
               <button class="sm" type="button" onclick="pushQuick('next')">Next prüfen</button>
             </div>
             <form class="quick-send" onsubmit="sendToAgent(event)">
-              <input id="agentPushInput" type="text" placeholder="Auftrag / Start- oder Review-Befehl gezielt an den gewählten Agent senden…" />
+              <input id="agentPushInput" type="text" oninput="renderPushMatchBadge()" placeholder="Auftrag / Start- oder Review-Befehl gezielt an den gewählten Agent senden…" />
               <button class="primary" type="submit">Push ↵</button>
             </form>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title" id="wqTitle">Working Queue</span>
+            <span id="wqMeta" class="card-meta"></span>
+          </div>
+          <div id="workingQueueBox"></div>
         </div>
 
         <div class="card">
@@ -1007,11 +1198,15 @@ const HTML = `<!doctype html>
     <section class="dec-sidebar">
       <div class="dec-sidebar-head">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <span class="card-title">Offene Entscheidungen</span>
-          <span id="decCountMeta" class="muted" style="font-family:var(--mono);font-size:11px;"></span>
+          <span id="decSidebarTitle" class="card-title">Entscheidungen</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span id="decCountMeta" class="muted" style="font-family:var(--mono);font-size:11px;"></span>
+            <button id="decGroupWaveBtn" class="sm primary" title="Nach Welle gruppieren" onclick="decFilter.groupByWave=!decFilter.groupByWave;renderDecisions()">⊞ Wellen</button>
+          </div>
         </div>
         <div id="decFilterBar" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
-        <input id="decSearch" type="text" placeholder="Suche Frage, ID, CR, Datei…" oninput="decFilter.q=this.value;renderDecisions()" />
+        <div id="decWaveBar" class="dec-wave-bar"></div>
+        <input id="decSearch" type="text" placeholder="Suche Frage, ID, Welle, CR, Datei…" oninput="decFilter.q=this.value;renderDecisions()" />
         <div id="decBatchBanner"></div>
       </div>
       <div id="decList" class="dec-list"></div>
@@ -1028,6 +1223,17 @@ const HTML = `<!doctype html>
     </div>
   </div>
   <div id="conStickyFooter" class="con-footer" style="display:none;"></div>
+
+  <!-- Visueller Workflow-Builder View -->
+  <div id="view-workflows" class="wf-wrap" style="display:none;">
+    <div id="wfToolbar" class="wf-toolbar"></div>
+    <div class="wf-layout">
+      <section id="wfCanvasCard" class="wf-canvas-card">
+        <div class="muted">Lade Workflows…</div>
+      </section>
+      <aside id="wfEditorPane" class="wf-editor-col"></aside>
+    </div>
+  </div>
 
   <!-- Slide-over Detail Drawer for Board Cards -->
   <div id="drawerBackdrop" class="drawer-backdrop" onclick="closeDrawer()"></div>
@@ -1165,9 +1371,17 @@ let conPollTimer = null;
 let activeTab = (location.hash === '#board') ? 'board'
   : (location.hash === '#decisions') ? 'decisions'
   : (location.hash === '#consolidate') ? 'consolidate'
+  : (location.hash === '#workflows') ? 'workflows'
   : 'dashboard';
+let wfResp = null;
+let wfDoc = null;
+let wfDirty = false;
+let selectedWfId = null;
+let selectedWfStepId = null;
 let selectedSession = null;
 let selectedPushTarget = null;
+let pendingPushContext = null;
+const dispatchedReturns = new Map();
 let showAllForYou = false;
 const boardFilter = {
   milestone: 'all',
@@ -1180,14 +1394,16 @@ const boardFilter = {
   showDone: false,
   onlyConflicts: false,
 };
-const decFilter = { scope: 'all', q: '' };
+const decFilter = { scope: 'open', wave: 'all', groupByWave: true, q: '' };
 let selectedDecisionId = null;
 const pickedOptionByDec = new Map(); // decId -> { key, label }
 const noteByDec = new Map(); // decId -> string
 const stagedAnswers = new Map(); // decId -> { id, displayId, title, optionKey, optionLabel, note }
+const lastSentByDec = new Map(); // decId -> { ok, mode, label, text, at, error }
 const openSourceSnippets = new Set(); // key: containerId::path:start-end
 const sourceCache = new Map(); // key: path:start-end -> SourceSnippetResult
 let highlightedCardId = null;
+let hoveredCardId = null;
 let drawerCardId = null;
 const detailCache = new Map();
 const openDetails = new Set();
@@ -1197,6 +1413,223 @@ let refreshQueued = false;
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+/* ==================== Language Switch (DE | EN) & Cached Auto-Translation ==================== */
+
+let uiLang = 'de';
+let autoTranslate = true;
+try {
+  const savedLang = localStorage.getItem('agentsConsole.lang');
+  if (savedLang === 'en' || savedLang === 'de') uiLang = savedLang;
+  const savedAuto = localStorage.getItem('agentsConsole.autoTranslate');
+  if (savedAuto === '0') autoTranslate = false;
+} catch {}
+
+const showOriginalIds = new Set();
+const txCache = { de: new Map(), en: new Map() };
+const txPending = { de: new Set(), en: new Set() };
+const txHighQueue = new Set();
+const txLowQueue = new Set();
+let txFlushTimer = null;
+let txInFlight = 0;
+let txDisabledWarningShown = false;
+
+function L(de, en) {
+  return uiLang === 'en' ? en : de;
+}
+
+function waveLabelLoc(key, fallback) {
+  if (!key || key === 'none') return L('Ohne Welle', 'No Wave');
+  return L('Welle ', 'Wave ') + key;
+}
+
+function waveChipLoc(key) {
+  if (!key || key === 'none') return L('Ohne Welle', 'No Wave');
+  return L('Welle ', 'Wave ') + key;
+}
+
+function updateTxSpinner() {
+  const el = document.getElementById('txSpinBadge');
+  if (!el) return;
+  const busy = txInFlight > 0 || txHighQueue.size > 0 || txLowQueue.size > 0;
+  el.classList.toggle('busy', busy);
+  if (busy) el.textContent = L('🌐 Übersetze…', '🌐 Translating…');
+}
+
+function rerenderActiveForTx() {
+  if (activeTab === 'dashboard' && state) render();
+  if (activeTab === 'board' && boardState) renderBoard();
+  if (activeTab === 'decisions' && decisionsState) renderDecisions();
+  if (activeTab === 'consolidate' && conState) renderConsolidation();
+  if (activeTab === 'workflows' && wfDoc) renderWorkflows(true);
+  if (drawerCardId && boardState) renderDrawer();
+  if (crRev.open && crRev.overview) {
+    renderCrHeader();
+    renderCrSummary();
+  }
+}
+
+function scheduleTxFlush() {
+  updateTxSpinner();
+  if (txFlushTimer) return;
+  txFlushTimer = setTimeout(() => {
+    txFlushTimer = null;
+    void flushTxQueue();
+  }, 75);
+}
+
+async function flushTxQueue() {
+  if (!autoTranslate) {
+    txHighQueue.clear();
+    txLowQueue.clear();
+    updateTxSpinner();
+    return;
+  }
+  const lang = uiLang;
+  const batch = [];
+  let charBudget = 0;
+  const takeFrom = (q) => {
+    for (const txt of [...q]) {
+      if (batch.length >= 24 || (batch.length > 0 && charBudget + txt.length > 11000)) break;
+      q.delete(txt);
+      if (txCache[lang].has(txt) || txPending[lang].has(txt)) continue;
+      txPending[lang].add(txt);
+      batch.push(txt);
+      charBudget += txt.length;
+    }
+  };
+  takeFrom(txHighQueue);
+  takeFrom(txLowQueue);
+
+  if (batch.length === 0) {
+    updateTxSpinner();
+    return;
+  }
+
+  txInFlight++;
+  updateTxSpinner();
+  try {
+    const res = await api('/api/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetLang: lang, texts: batch }),
+    });
+    if (res && res.translations && typeof res.translations === 'object') {
+      let changed = false;
+      for (const [orig, translated] of Object.entries(res.translations)) {
+        if (typeof translated === 'string') {
+          if (txCache[lang].get(orig) !== translated) changed = true;
+          txCache[lang].set(orig, translated);
+        }
+      }
+      if (changed && uiLang === lang) rerenderActiveForTx();
+    }
+    if (res && res.configured === false && !txDisabledWarningShown) {
+      txDisabledWarningShown = true;
+      showToast(L('Übersetzung: kein lokaler Agent (agy / claude / codex) gefunden — zeige Originaltexte.', 'Translation: no local agent CLI (agy / claude / codex) found — showing originals.'));
+    }
+  } catch {
+    // Keep originals silently on transient network error
+  } finally {
+    for (const txt of batch) txPending[lang].delete(txt);
+    txInFlight = Math.max(0, txInFlight - 1);
+    updateTxSpinner();
+    if (txHighQueue.size > 0 || txLowQueue.size > 0) {
+      scheduleTxFlush();
+    }
+  }
+}
+
+/**
+ * Return text translated into the viewer's chosen uiLang (or original if autoTranslate is off
+ * or showOriginalIds contains itemId). Uncached strings are queued in batches automatically.
+ */
+function tx(raw, itemId = null, highPrio = false) {
+  if (raw === null || raw === undefined) return '';
+  const str = String(raw);
+  if (!str.trim()) return str;
+  if (!autoTranslate) return str;
+  if (itemId && showOriginalIds.has(itemId)) return str;
+  const cache = txCache[uiLang];
+  if (cache.has(str)) return cache.get(str);
+  const trimmed = str.trim();
+  if (trimmed.length >= 4 && !/^[a-z0-9_./:#-]+$/i.test(trimmed) && !txPending[uiLang].has(str)) {
+    if (highPrio) txHighQueue.add(str);
+    else txLowQueue.add(str);
+    scheduleTxFlush();
+  }
+  return str;
+}
+
+function toggleShowOriginal(itemId) {
+  if (!itemId) return;
+  if (showOriginalIds.has(itemId)) showOriginalIds.delete(itemId);
+  else showOriginalIds.add(itemId);
+  rerenderActiveForTx();
+}
+
+function origToggleBtnHtml(itemId) {
+  if (!autoTranslate || !itemId) return '';
+  const isOrig = showOriginalIds.has(itemId);
+  return '<button class="sm' + (isOrig ? ' warn' : '') + '" onclick="toggleShowOriginal(\\'' + esc(itemId) + '\\')" title="' +
+    esc(L('Zwischen Übersetzung und Originaltext wechseln', 'Toggle between translation and original text')) + '">' +
+    (isOrig ? L('🌐 Übersetzt', '🌐 Translated') : '🌐 Original') +
+  '</button>';
+}
+
+function applyUiChrome() {
+  document.documentElement.lang = uiLang;
+  const bDe = document.getElementById('langBtn-de');
+  const bEn = document.getElementById('langBtn-en');
+  const bAuto = document.getElementById('autoTxBtn');
+  if (bDe) bDe.classList.toggle('active', uiLang === 'de');
+  if (bEn) bEn.classList.toggle('active', uiLang === 'en');
+  if (bAuto) {
+    bAuto.classList.toggle('active', autoTranslate);
+    bAuto.title = autoTranslate
+      ? L('Auto-Übersetzung aktiv (Klick zum Ausschalten)', 'Auto-translation ON (click to disable)')
+      : L('Auto-Übersetzung aus (Klick zum Einschalten)', 'Auto-translation OFF (click to enable)');
+  }
+  const tabDec = document.getElementById('tabDecLbl');
+  if (tabDec) tabDec.textContent = L('Entscheidungen', 'Decisions');
+  const tabCon = document.getElementById('tabConLbl');
+  if (tabCon) tabCon.textContent = L('Konsolidierung', 'Consolidation');
+  const decTitle = document.getElementById('decSidebarTitle');
+  if (decTitle) decTitle.textContent = L('Entscheidungen', 'Decisions');
+  const decGrp = document.getElementById('decGroupWaveBtn');
+  if (decGrp) decGrp.textContent = L('⊞ Wellen', '⊞ Waves');
+  const decSearch = document.getElementById('decSearch');
+  if (decSearch) decSearch.placeholder = L('Suche Frage, ID, Welle, CR, Datei…', 'Search question, ID, wave, CR, file…');
+  const boardSearch = document.getElementById('boardSearch');
+  if (boardSearch) boardSearch.placeholder = L('Suche Titel, ID, Topic…', 'Search title, ID, topic…');
+}
+
+function setUiLang(lang) {
+  if (lang !== 'de' && lang !== 'en') return;
+  uiLang = lang;
+  try { localStorage.setItem('agentsConsole.lang', lang); } catch {}
+  txHighQueue.clear();
+  txLowQueue.clear();
+  applyUiChrome();
+  rerenderActiveForTx();
+  showToast(lang === 'en'
+    ? '🌐 Switched to English (auto-translating non-English items)'
+    : '🌐 Auf Deutsch umgestellt (fremdsprachige Items werden automatisch übersetzt)');
+}
+
+function toggleAutoTranslate() {
+  autoTranslate = !autoTranslate;
+  try { localStorage.setItem('agentsConsole.autoTranslate', autoTranslate ? '1' : '0'); } catch {}
+  if (!autoTranslate) {
+    txHighQueue.clear();
+    txLowQueue.clear();
+  }
+  applyUiChrome();
+  rerenderActiveForTx();
+  showToast(autoTranslate
+    ? L('🌐 Automatische Übersetzung eingeschaltet', '🌐 Auto-translation enabled')
+    : L('Originaltexte ohne Übersetzung aktiv', 'Showing original texts without translation'));
 }
 
 function showToast(msg) {
@@ -1219,6 +1652,7 @@ async function loadState(silent = false) {
     const q = selectedSession ? '?session=' + encodeURIComponent(selectedSession) : '';
     state = await api('/api/state' + q);
     render();
+    if (activeTab === 'workflows' && wfDoc) renderWorkflows(true);
   } catch (err) {
     if (!silent) showToast('Refresh error: ' + err.message);
   } finally {
@@ -1231,9 +1665,25 @@ async function loadBoard(silent = false) {
   if (!silent) { btn.disabled = true; btn.textContent = '↻ Board…'; }
   try {
     boardState = await api('/api/board');
+    pruneDispatchedReturns();
     renderBoard();
     updateBoardBadge();
-    if (drawerCardId) renderDrawer();
+    renderWorkingQueue();
+    if (state) renderCrsOnly();
+    if (drawerCardId) {
+      renderDrawer();
+      const cached = detailCache.get(drawerCardId);
+      if (cached && !cached.loading && (!cached._fetchedAt || (Date.now() - cached._fetchedAt) > 8_000)) {
+        const refreshId = drawerCardId;
+        void api('/api/item/' + encodeURIComponent(refreshId) + (selectedSession ? '?session=' + encodeURIComponent(selectedSession) : ''))
+          .then(res => {
+            res._fetchedAt = Date.now();
+            detailCache.set(refreshId, res);
+            if (drawerCardId === refreshId) renderDrawer();
+          })
+          .catch(() => {});
+      }
+    }
   } catch (err) {
     if (!silent) showToast('Board-Fehler: ' + err.message);
   } finally {
@@ -1293,6 +1743,7 @@ async function refreshActive(silent = false) {
     else if (activeTab === 'decisions') await loadDecisions(silent);
     else if (activeTab === 'consolidate') await loadConsolidation(silent);
     else {
+      await loadBoard(true);
       if (decisionsState) await loadDecisions(true);
       await loadConsolidation(true);
     }
@@ -1306,17 +1757,19 @@ async function refreshActive(silent = false) {
 }
 
 function setTab(tab) {
-  activeTab = (tab === 'board' || tab === 'decisions' || tab === 'consolidate') ? tab : 'dashboard';
+  activeTab = (tab === 'board' || tab === 'decisions' || tab === 'consolidate' || tab === 'workflows') ? tab : 'dashboard';
   if (location.hash !== '#' + activeTab) history.replaceState(null, '', '#' + activeTab);
   document.getElementById('view-dashboard').style.display = activeTab === 'dashboard' ? 'grid' : 'none';
   document.getElementById('view-board').style.display = activeTab === 'board' ? 'grid' : 'none';
   document.getElementById('view-decisions').style.display = activeTab === 'decisions' ? 'grid' : 'none';
   document.getElementById('view-consolidate').style.display = activeTab === 'consolidate' ? 'grid' : 'none';
+  document.getElementById('view-workflows').style.display = activeTab === 'workflows' ? 'grid' : 'none';
   document.getElementById('conStickyFooter').style.display = (activeTab === 'consolidate' && conState?.activeRun) ? 'flex' : 'none';
   document.getElementById('tab-dashboard').classList.toggle('active', activeTab === 'dashboard');
   document.getElementById('tab-board').classList.toggle('active', activeTab === 'board');
   document.getElementById('tab-decisions').classList.toggle('active', activeTab === 'decisions');
   document.getElementById('tab-consolidate').classList.toggle('active', activeTab === 'consolidate');
+  document.getElementById('tab-workflows').classList.toggle('active', activeTab === 'workflows');
   if (activeTab === 'board') {
     if (!boardState) void loadBoard();
     else renderBoard();
@@ -1325,6 +1778,9 @@ function setTab(tab) {
     else renderDecisions();
   } else if (activeTab === 'consolidate') {
     void loadConsolidation();
+  } else if (activeTab === 'workflows') {
+    if (!wfDoc) void loadWorkflowsView();
+    else renderWorkflows();
   }
 }
 
@@ -1359,8 +1815,9 @@ function updateDecisionsBadge() {
   const el = document.getElementById('decTabBadge');
   if (!el) return;
   if (decisionsState?.counts) {
-    el.textContent = String(decisionsState.counts.total);
-    el.title = decisionsState.counts.blocking + ' blockieren Arbeit';
+    const openCnt = typeof decisionsState.counts.open === 'number' ? decisionsState.counts.open : decisionsState.counts.total;
+    el.textContent = String(openCnt);
+    el.title = openCnt + ' offen · ' + (decisionsState.counts.decided || 0) + ' beschlossen · ' + decisionsState.counts.blocking + ' blockieren Arbeit';
   } else {
     const qGroup = (state?.board?.counts || []).flatMap(g => g.items || []).find(i => i.key === 'questions');
     if (qGroup) el.textContent = String(qGroup.ready || 0);
@@ -1427,18 +1884,35 @@ async function sendCmd(text, confirmFirst = false, targetOpts = null, extraOpts 
   } else {
     payload.session = state?.selectedSessionId ?? null;
   }
-  const res = await api('/api/send', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  if (res.mode === 'pty') {
-    const label = res.name || res.tool || 'PTY';
-    showToast('✓ An ' + label + ' (PID ' + res.pid + ') gesendet: ' + text);
-  } else if (res.mode === 'clipboard') {
-    showToast('📋 In Zwischenablage kopiert (Ziel nicht via agents wrap gestartet): ' + text);
-  } else {
-    showToast('Fehler: ' + (res.error || 'unbekannt'));
+  try {
+    const res = await api('/api/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.mode === 'pty') {
+      const label = res.name || res.tool || 'PTY';
+      showToast('✓ An ' + label + ' (PID ' + res.pid + ') gesendet: ' + text);
+      void loadBoard(true);
+      return { ok: true, mode: 'pty', label: label + ' (PID ' + res.pid + ')', text };
+    }
+    if (res.mode === 'clipboard') {
+      const preview = text.length > 140 ? (text.slice(0, 140) + '…') : text;
+      showToast('📋 Kopiert (⌘V ins Terminal — Ziel nicht via agents wrap gestartet): ' + preview);
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          void navigator.clipboard.writeText(text).catch(() => {});
+        }
+      } catch {}
+      return { ok: true, mode: 'clipboard', label: 'Zwischenablage', text };
+    }
+    const errMsg = res.error || 'unbekannt';
+    showToast('Fehler beim Senden: ' + errMsg);
+    return { ok: false, mode: 'error', error: errMsg, text };
+  } catch (err) {
+    const errMsg = err?.message || String(err);
+    showToast('Fehler beim Senden: ' + errMsg);
+    return { ok: false, mode: 'error', error: errMsg, text };
   }
 }
 
@@ -1457,6 +1931,8 @@ function getPushTargets() {
       ptyPid: s.pty?.pid ?? null,
       pty: s.pty ?? null,
       role: s.role,
+      tool: s.tool || null,
+      holds: Number(s.holds || 0),
       pulls: s.pulls ?? [],
       hasPty: Boolean(s.pty),
     });
@@ -1470,6 +1946,8 @@ function getPushTargets() {
       ptyPid: p.pid,
       pty: p,
       role: null,
+      tool: p.tool || null,
+      holds: 0,
       pulls: [],
       hasPty: true,
     });
@@ -1477,10 +1955,123 @@ function getPushTargets() {
   return list;
 }
 
-function selectPushTarget(key, focusInput = true) {
-  selectedPushTarget = key;
+function getWorkflowStepForPush(kind) {
+  const workflows = wfDoc?.workflows || [];
+  const std = workflows.find(w => w.id === 'cr-review-standard') || workflows[0];
+  const steps = std?.steps || [];
+  if (kind === 'lead-review') {
+    const step = steps.find(s => s.role === 'lead' && /review|gegenprüfung|verify/i.test((s.id || '') + ' ' + (s.title || '')))
+      || steps.find(s => s.role === 'lead');
+    return step
+      ? { title: step.title || 'Lead-Gegenprüfung', role: 'lead', engine: step.engine || 'any', access: step.access || 'read-write', pull: 'review' }
+      : { title: 'Lead-Gegenprüfung', role: 'lead', engine: 'any', access: 'read-write', pull: 'review' };
+  }
+  if (kind === 'review') {
+    const step = steps.find(s => s.role === 'reviewer') || steps.find(s => s.role === 'lead');
+    return step
+      ? { title: step.title || '1. Review (Codex)', role: step.role, engine: step.engine || 'any', access: step.access || 'read-only', pull: 'review' }
+      : { title: '1. Review (Codex)', role: 'reviewer', engine: 'any', access: 'read-only', pull: 'review' };
+  }
+  const step = steps.find(s => s.role === 'implementer');
+  return step
+    ? { title: step.title || 'Implementierung', role: step.role, engine: step.engine || 'any', access: step.access || 'read-write', pull: 'implement' }
+    : { title: 'Implementierung', role: 'implementer', engine: 'any', access: 'read-write', pull: 'implement' };
+}
+
+function pickWorkflowPushTarget(kind, targets) {
+  const step = getWorkflowStepForPush(kind);
+  const wantPull = step.pull;
+  const wantEngine = step.engine && step.engine !== 'any' ? String(step.engine).toLowerCase() : null;
+  const matching = kind === 'lead-review'
+    ? targets.filter(t => t.role === 'lead')
+    : targets.filter(t => Array.isArray(t.pulls) && t.pulls.includes(wantPull));
+  if (matching.length === 0) return { target: null, step };
+
+  const score = (t) => {
+    let s = 0;
+    if (t.hasPty) s += 100;
+    if (kind === 'lead-review') {
+      if (t.role === 'lead') s += 60;
+      if (Array.isArray(t.pulls) && t.pulls.includes('review')) s += 20;
+    } else if (wantPull === 'review') {
+      if (step.role === 'reviewer' && t.role !== 'lead') s += 40;
+      if (step.role === 'lead' && t.role === 'lead') s += 40;
+    } else if (t.role !== 'lead') {
+      s += 20;
+    }
+    if (wantEngine && String(t.tool || '').toLowerCase() === wantEngine) s += 30;
+    s -= Math.min(15, Number(t.holds || 0) * 3);
+    return s;
+  };
+  const ranked = [...matching].sort((a, b) => score(b) - score(a));
+  return { target: ranked[0], step };
+}
+
+function inferExpectedPushKind() {
+  const inp = document.getElementById('agentPushInput');
+  const text = (inp?.value || '').trim();
+  if (!text) return pendingPushContext?.kind || null;
+  if (pendingPushContext?.kind && (!pendingPushContext.crId || text.includes(pendingPushContext.crId))) {
+    return pendingPushContext.kind;
+  }
+  if (/\b(?:lead-gegenprüfung|lead-review|anhand codex-review\.md)\b/i.test(text)) {
+    return 'lead-review';
+  }
+  if (/^(?:prüfe|review|reviewe)\b/i.test(text) || /\b(?:review-protokoll|read-only-review|gegenprüfung)\b/i.test(text)) {
+    return 'review';
+  }
+  if (/^(?:claim und implementiere|implementiere)\b/i.test(text)) {
+    return 'implement';
+  }
+  return null;
+}
+
+function targetFitsPushKind(target, kind) {
+  if (!target) return false;
+  if (kind === 'lead-review') return target.role === 'lead';
+  if (kind === 'review') return Array.isArray(target.pulls) && target.pulls.includes('review');
+  if (kind === 'implement') return Array.isArray(target.pulls) && target.pulls.includes('implement');
+  return true;
+}
+
+function renderPushMatchBadge() {
+  const badgeEl = document.getElementById('pushRoleMatchBadge');
   const sel = document.getElementById('pushTargetSelect');
-  if (sel) sel.value = key;
+  if (!badgeEl) return;
+  const expectedKind = inferExpectedPushKind();
+  if (!expectedKind) {
+    badgeEl.innerHTML = '';
+    if (sel) sel.style.borderColor = '';
+    return;
+  }
+  const targets = getPushTargets();
+  const target = targets.find(t => t.key === selectedPushTarget) || null;
+  const step = getWorkflowStepForPush(expectedKind);
+  const needLabel = expectedKind === 'lead-review' ? 'lead' : step.pull;
+  const fits = targetFitsPushKind(target, expectedKind);
+  if (!target) {
+    badgeEl.innerHTML = '<span class="badge err">⚠ Kein registrierter [' + esc(needLabel) + ']-Agent aktiv</span>';
+    if (sel) sel.style.borderColor = 'var(--red)';
+    return;
+  }
+  if (fits) {
+    const wfLabel = step.title + (step.engine && step.engine !== 'any' ? ' · ' + step.engine : '');
+    badgeEl.innerHTML = '<span class="badge ok">✓ Workflow: ' + esc(wfLabel) + '</span>';
+    if (sel) sel.style.borderColor = 'rgba(74,222,128,0.55)';
+  } else {
+    const have = target.role
+      ? (target.role + (target.pulls && target.pulls.length ? (' · ' + target.pulls.join(', ')) : ''))
+      : 'unregistriert';
+    badgeEl.innerHTML = '<span class="badge err">⚠ Rolle passt nicht: braucht [' + esc(needLabel) + '], Agent ist [' + esc(have) + ']</span>';
+    if (sel) sel.style.borderColor = 'var(--red)';
+  }
+}
+
+function selectPushTarget(key, focusInput = true) {
+  selectedPushTarget = key || null;
+  const sel = document.getElementById('pushTargetSelect');
+  if (sel) sel.value = key || '';
+  renderPushMatchBadge();
   if (focusInput) {
     const inp = document.getElementById('agentPushInput');
     if (inp) inp.focus();
@@ -1489,21 +2080,35 @@ function selectPushTarget(key, focusInput = true) {
 
 function prefillPushForCr(crId, kind) {
   const targets = getPushTargets();
-  const wantPull = kind === 'review' ? 'review' : 'implement';
-  const match = targets.find(t => t.hasPty && t.pulls.includes(wantPull))
-    || targets.find(t => t.pulls.includes(wantPull))
-    || targets.find(t => t.hasPty)
-    || targets[0];
-  if (match) selectPushTarget(match.key, false);
+  const { target: match, step } = pickWorkflowPushTarget(kind, targets);
+  pendingPushContext = { kind, crId, pull: step.pull, stepTitle: step.title };
+  if (match) {
+    selectPushTarget(match.key, false);
+  } else {
+    selectPushTarget('', false);
+  }
   const inp = document.getElementById('agentPushInput');
-  const prompt = kind === 'review'
-    ? 'Prüfe ' + crId + ' nach dem Review-Protokoll (Diff gegen Plan, Gate, Befunde).'
-    : 'Claim und implementiere ' + crId + ' exakt nach dem aktuellen Design-Feld auf dem Board.';
+  const prompt = kind === 'lead-review'
+    ? 'Führe die Lead-Gegenprüfung für ' + crId + ' anhand codex-review.md durch (Befunde gegen Quellcode verifizieren, entscheidenden Test reproduzieren, dann handover oder return).'
+    : kind === 'review'
+      ? 'Prüfe ' + crId + ' read-only nach dem Review-Protokoll (Diff gegen Plan, Gate, Befunde; KEIN claim/unclaim/handover/return, keine Worktree-Änderungen) und schreibe deinen Bericht nach $(agents scratch dir --for ' + crId + ')/codex-review.md.'
+      : 'Claim und implementiere ' + crId + ' exakt nach dem aktuellen Design-Feld auf dem Board.';
   if (inp) {
     inp.value = prompt;
     inp.focus();
   }
-  showToast('Auftrag für ' + crId + ' vorbereitet — prüfe das Ziel und drücke Push ↵');
+  renderPushMatchBadge();
+  const panel = document.getElementById('agentPushPanel');
+  if (panel) {
+    panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    panel.style.boxShadow = '0 0 0 2px rgba(212,255,58,0.55)';
+    setTimeout(() => { panel.style.boxShadow = ''; }, 1400);
+  }
+  if (match) {
+    showToast('✓ Ziel für ' + step.title + ' vorausgewählt: ' + match.label);
+  } else {
+    showToast('⚠ Kein registrierter [' + step.pull + ']-Agent für ' + crId + ' gefunden — bitte Ziel prüfen!');
+  }
 }
 
 function pushQuick(kind) {
@@ -1516,15 +2121,38 @@ function pushQuick(kind) {
   void sendCmd(text, false, target);
 }
 
-function sendToAgent(ev) {
+async function sendToAgent(ev) {
   ev.preventDefault();
   const inp = document.getElementById('agentPushInput');
   const text = inp.value.trim();
   if (!text) return;
   const targets = getPushTargets();
-  const target = targets.find(t => t.key === selectedPushTarget) || targets[0];
-  if (!target) { showToast('Kein Ziel-Agent gefunden.'); return; }
+  const target = targets.find(t => t.key === selectedPushTarget) || null;
+  if (!target) { showToast('Kein passender Ziel-Agent ausgewählt.'); return; }
+  const expectedKind = inferExpectedPushKind();
+  if (expectedKind && !targetFitsPushKind(target, expectedKind)) {
+    const { target: suggested, step } = pickWorkflowPushTarget(expectedKind, targets);
+    const needLabel = expectedKind === 'lead-review' ? 'lead' : step.pull;
+    const have = target.role
+      ? (target.role + (target.pulls && target.pulls.length ? (' · ' + target.pulls.join(', ')) : ''))
+      : 'unregistriert';
+    const ok = await openConfirmDialog({
+      title: 'Rollen-Konflikt beim Agent-Push',
+      bodyHtml:
+        '<div class="err-banner">⚠ Dieser Auftrag benötigt <strong>[' + esc(needLabel) + ']</strong> (' + esc(step.title) + '), aber der gewählte Agent <code>' + esc(target.label) + '</code> ist <strong>[' + esc(have) + ']</strong>.</div>' +
+        (suggested ? '<div style="font-size:12px;">Passender registrierter Agent laut Workflow: <strong>' + esc(suggested.label) + '</strong></div>' : '') +
+        '<div class="muted" style="font-size:11.5px;">Trotzdem an den aktuell gewählten Agent senden?</div>',
+      confirmLabel: 'Trotzdem senden',
+      tone: 'warn',
+    });
+    if (!ok) {
+      if (suggested) selectPushTarget(suggested.key, true);
+      return;
+    }
+  }
   inp.value = '';
+  pendingPushContext = null;
+  renderPushMatchBadge();
   void sendCmd(text, false, target);
 }
 
@@ -1552,18 +2180,510 @@ async function openCrWorktree(id) {
   else showToast('Open fehlgeschlagen: ' + res.error);
 }
 
+let workingQueue = { active: null, pending: [], recent: [] };
+
+function elapsedSecText(isoStart, isoEnd) {
+  if (!isoStart) return '';
+  const start = Date.parse(isoStart);
+  const end = isoEnd ? Date.parse(isoEnd) : Date.now();
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return '';
+  const sec = Math.max(0, Math.round((end - start) / 1000));
+  if (sec < 60) return sec + 's';
+  return Math.floor(sec / 60) + 'm ' + (sec % 60) + 's';
+}
+
+function queueJobForItem(itemId, kind) {
+  if (!itemId || !workingQueue) return null;
+  if (workingQueue.active && workingQueue.active.itemId === itemId && (!kind || workingQueue.active.kind === kind)) {
+    return workingQueue.active;
+  }
+  const pend = (workingQueue.pending || []).find(j => j.itemId === itemId && (!kind || j.kind === kind));
+  if (pend) return pend;
+  const now = Date.now();
+  const rec = (workingQueue.recent || []).find(j =>
+    j.itemId === itemId
+    && (!kind || j.kind === kind)
+    && j.finishedAt
+    && (now - Date.parse(j.finishedAt)) < 180_000,
+  );
+  return rec || null;
+}
+
+function queueKindLabel(kind) {
+  if (kind === 'refresh') return 'Refresh';
+  if (kind === 'sync') return 'Sync';
+  if (kind === 'open') return 'Open';
+  if (kind === 'assign') return L('Zuweisung', 'Assign');
+  return kind || 'Job';
+}
+
+function pruneDispatchedReturns() {
+  if (dispatchedReturns.size === 0) return;
+  const cards = boardState?.cards || [];
+  const crs = state?.board?.crs || [];
+  const now = Date.now();
+  for (const [id, info] of dispatchedReturns.entries()) {
+    const card = cards.find(x => x.id === id);
+    const cr = crs.find(x => x.id === id);
+    const curStatus = card?.status || cr?.stage || null;
+    if (card?.returnState) {
+      dispatchedReturns.delete(id);
+      continue;
+    }
+    if (curStatus && info.statusAtSend && curStatus !== info.statusAtSend) {
+      dispatchedReturns.delete(id);
+      continue;
+    }
+    if ((now - Date.parse(info.at)) > 900_000) {
+      dispatchedReturns.delete(id);
+    }
+  }
+}
+
+async function sendReturnCmd(crId, cmdText, currentStatus, reasonText, extraOpts = null) {
+  dispatchedReturns.set(crId, {
+    at: new Date().toISOString(),
+    statusAtSend: currentStatus || 'passed',
+    reason: String(reasonText || '').trim().slice(0, 140),
+  });
+  renderWorkingQueue();
+  if (state) renderCrsOnly();
+  if (boardState && activeTab === 'board') renderBoard();
+  if (drawerCardId === crId && boardState) renderDrawer();
+  await sendCmd(cmdText, false, null, extraOpts);
+}
+
+function returnStatusBoxHtml(cardOrId, opts = {}) {
+  const id = typeof cardOrId === 'string' ? cardOrId : cardOrId?.id;
+  if (!id) return '';
+  const card = typeof cardOrId === 'string'
+    ? (boardState?.cards || []).find(x => x.id === id)
+    : cardOrId;
+  const rs = card?.returnState || null;
+  const detailed = Boolean(opts.detailed);
+
+  if (rs) {
+    const openCnt = rs.openFindings?.length ?? 0;
+    const totalCnt = rs.totalFindings ?? openCnt;
+    const doneCnt = rs.resolvedFindings ?? 0;
+    const findingsSummary = openCnt > 0
+      ? (openCnt + ' ' + L('offener Befund', 'open finding') + (openCnt === 1 ? '' : L('e', 's')) + (doneCnt > 0 ? (' · ' + doneCnt + '/' + totalCnt + ' ' + L('erledigt', 'done')) : ''))
+      : (totalCnt + '/' + totalCnt + ' ' + L('Befunde erledigt', 'findings resolved'));
+
+    const findingsListHtml = detailed && openCnt > 0
+      ? '<div style="width:100%;margin-top:6px;display:grid;gap:4px;">' +
+          rs.openFindings.map(f =>
+            '<div style="display:flex;align-items:center;gap:6px;padding:4px 7px;border-radius:5px;background:rgba(11,14,20,0.65);border:1px solid var(--border);cursor:pointer;font-size:11.5px;" onclick="event.stopPropagation();openDrawer(\\'' + esc(f.id) + '\\')">' +
+              '<span class="id-tag">' + esc(f.displayId) + '</span>' +
+              '<span style="color:var(--text);">' + esc(tx(f.title, id)) + '</span>' +
+            '</div>'
+          ).join('') +
+        '</div>'
+      : '';
+
+    const metaLine = detailed && (rs.returnedBy || rs.returnedAt)
+      ? '<div class="muted" style="width:100%;font-size:11px;margin-top:3px;">' +
+          (rs.returnedBy ? (L('Zurückgegeben von ', 'Returned by ') + esc(rs.returnedBy)) : L('Zurückgegeben', 'Returned')) +
+          (rs.returnedAt ? (' · ' + esc(relTime(rs.returnedAt))) : '') +
+        '</div>'
+      : '';
+
+    if (rs.phase === 'in_progress') {
+      const holderTxt = card?.holder ? (card.holder.tool + ' · ' + card.holder.actor) : L('Agent aktiv', 'agent active');
+      return '<div class="k-agent-box kind-implement" style="flex-wrap:wrap;">' +
+        '<span class="badge ok">↩ Return</span>' +
+        '<span><strong style="color:var(--text)">' + L('Nachbesserung läuft', 'Repair in progress') + '</strong> · ' + esc(holderTxt) + '</span>' +
+        '<span class="badge ok">' + L('in Bearbeitung', 'active') + '</span>' +
+        '<span class="muted" style="margin-left:auto;">' + esc(findingsSummary) + '</span>' +
+        metaLine +
+        findingsListHtml +
+      '</div>';
+    }
+    if (rs.phase === 'blocked') {
+      return '<div class="k-agent-box kind-refresh error" style="flex-wrap:wrap;">' +
+        '<span class="badge err">↩ Return</span>' +
+        '<span><strong style="color:var(--text)">' + L('Nachbesserung blockiert', 'Repair blocked') + '</strong></span>' +
+        '<span class="badge err">' + L('blockiert', 'blocked') + '</span>' +
+        '<span class="muted" style="margin-left:auto;">' + esc(findingsSummary) + '</span>' +
+        metaLine +
+        findingsListHtml +
+      '</div>';
+    }
+    return '<div class="k-agent-box kind-refresh pending" style="flex-wrap:wrap;">' +
+      '<span class="badge warn">↩ Return</span>' +
+      '<span><strong style="color:var(--text)">' + L('Wartet auf Übernahme', 'Waiting for pickup') + '</strong></span>' +
+      '<span class="badge warn">pending</span>' +
+      '<span class="muted" style="margin-left:auto;">' + esc(findingsSummary) + '</span>' +
+      metaLine +
+      findingsListHtml +
+    '</div>';
+  }
+
+  const disp = dispatchedReturns.get(id);
+  if (disp) {
+    return '<div class="k-agent-box kind-refresh pending" style="flex-wrap:wrap;">' +
+      '<span class="badge warn">↩ Return</span>' +
+      '<span><strong style="color:var(--text)">' + L('An Lead gesendet · wartet auf Rückgabe', 'Sent to Lead · awaiting return') + '</strong></span>' +
+      '<span class="badge warn">pending</span>' +
+      '<span class="muted" style="margin-left:auto;">' + esc(elapsedSecText(disp.at)) + '</span>' +
+      (detailed && disp.reason ? '<div class="muted" style="width:100%;font-size:11px;margin-top:3px;">' + esc(disp.reason) + '</div>' : '') +
+    '</div>';
+  }
+  return '';
+}
+
+function reviewActivityBoxHtml(cardOrId, opts = {}) {
+  const id = typeof cardOrId === 'string' ? cardOrId : cardOrId?.id;
+  if (!id) return '';
+  const card = typeof cardOrId === 'string'
+    ? (boardState?.cards || []).find(x => x.id === id)
+    : cardOrId;
+  const ra = card?.reviewActivity || null;
+  if (!ra) return '';
+  const detailed = Boolean(opts.detailed);
+  const who = (ra.tool || 'codex') + (ra.actor ? (' · ' + ra.actor) : '');
+
+  if (ra.phase === 'running') {
+    const dur = elapsedSecText(ra.startedAt);
+    return '<div class="k-agent-box kind-review" style="flex-wrap:wrap;">' +
+      '<span class="badge warn"><span class="wq-spin">⟳</span> ' + L('1. Review (Codex)', '1st Review (Codex)') + '</span>' +
+      '<span><strong style="color:var(--text)">' + esc(who) + '</strong> · ' + L('prüft gerade (read-only)', 'reviewing (read-only)') + '</span>' +
+      '<span class="badge warn">' + L('läuft', 'running') + '</span>' +
+      '<span class="muted" style="margin-left:auto;">' + (dur ? L('seit ', 'for ') + esc(dur) : L('gestartet', 'started')) + '</span>' +
+    '</div>';
+  }
+
+  if (ra.phase === 'ready_for_lead') {
+    const when = ra.finishedAt ? relTime(ra.finishedAt) : '';
+    const leadActive = Boolean(ra.leadReview?.active);
+    const leadWho = ra.leadReview?.active
+      ? ((ra.leadReview.tool || 'agy') + (ra.leadReview.actor ? (' · ' + ra.leadReview.actor) : ''))
+      : 'lead';
+    const leadStarted = ra.leadReview?.startedAt || null;
+    const leadDur = leadStarted ? elapsedSecText(leadStarted) : '';
+    const nextBadge = leadActive
+      ? '<span class="badge cyan"><span class="wq-spin">⟳</span> ' + L('Lead-Review läuft', 'Lead reviewing') + '</span>'
+      : '<span class="badge cyan">' + L('bereit für Lead-Review', 'ready for Lead review') + '</span>';
+    return '<div class="k-agent-box kind-refresh done" style="flex-wrap:wrap;border-color:' + (leadActive ? 'rgba(56,189,248,0.65)' : 'rgba(56,189,248,0.45)') + ';">' +
+      '<span class="badge ok">✓ ' + L('1. Review erledigt', '1st review done') + '</span>' +
+      '<span><strong style="color:var(--text)">' + esc(who) + '</strong>' + (when ? (' · ' + esc(when)) : '') + '</span>' +
+      nextBadge +
+      (leadActive ? ('<span class="muted" style="margin-left:auto;font-family:var(--mono);font-size:11px;">' + esc(leadWho) + (leadDur ? (' · ' + L('seit ', 'for ') + esc(leadDur)) : '') + '</span>') : '') +
+      (detailed && ra.verdictSnippet ? '<div style="width:100%;margin-top:4px;font-size:11.5px;color:#dbe4f0;line-height:1.45;">' + esc(ra.verdictSnippet) + '</div>' : '') +
+      (detailed ? '<div style="width:100%;margin-top:5px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
+        (ra.reportPath ? '<button class="sm" type="button" onclick="event.stopPropagation();openReviewReportModal(\\'' + esc(id) + '\\')">📄 ' + L('1. Review-Bericht lesen', 'Read 1st review report') + '</button>' : '') +
+        (!leadActive ? '<button class="sm primary" type="button" onclick="event.stopPropagation();pushFromBoard(\\'' + esc(id) + '\\', \\'lead-review\\')">Push → Lead-Review</button>' : '') +
+      '</div>' : '') +
+    '</div>';
+  }
+
+  if (ra.phase === 'stale') {
+    const when = ra.finishedAt ? relTime(ra.finishedAt) : '';
+    return '<div class="k-agent-box kind-refresh pending" style="flex-wrap:wrap;">' +
+      '<span class="badge warn">↺ ' + L('1. Review veraltet', '1st review stale') + '</span>' +
+      '<span><strong style="color:var(--text)">' + L('Vor letztem Handover', 'Before last handover') + '</strong>' + (when ? (' · ' + esc(when)) : '') + '</span>' +
+      '<span class="badge warn">' + L('neues 1. Review nötig', 'needs new 1st review') + '</span>' +
+      (detailed && ra.reportPath ? '<div style="width:100%;margin-top:5px;display:flex;gap:6px;align-items:center;"><button class="sm" type="button" onclick="event.stopPropagation();openReviewReportModal(\\'' + esc(id) + '\\')">📄 ' + L('Vorherigen Bericht ansehen', 'View previous report') + '</button></div>' : '') +
+    '</div>';
+  }
+  if (ra.phase === 'abandoned') {
+    const when = ra.startedAt ? relTime(ra.startedAt) : '';
+    return '<div class="k-agent-box kind-refresh error" style="flex-wrap:wrap;">' +
+      '<span class="badge err">⚠ ' + L('1. Review ohne Bericht', '1st review incomplete') + '</span>' +
+      '<span><strong style="color:var(--text)">' + esc(who) + '</strong>' + (when ? (' · ' + L('gestartet ', 'started ') + esc(when)) : '') + '</span>' +
+      '<span class="badge warn">' + L('neu anstoßen', 'retry review') + '</span>' +
+    '</div>';
+  }
+  return '';
+}
+
+async function openReviewReportModal(crId) {
+  try {
+    const res = await api('/api/review-report?id=' + encodeURIComponent(crId));
+    if (!res.ok) { showToast(res.error || 'Bericht nicht gefunden'); return; }
+    await openConfirmDialog({
+      title: 'Codex Read-Only-Review · ' + crId,
+      bodyHtml:
+        '<div class="muted" style="font-family:var(--mono);font-size:11px;">' + esc(res.path || '') + '</div>' +
+        '<pre style="margin:0;max-height:60vh;overflow:auto;padding:10px;border-radius:8px;background:#0b0e14;border:1px solid var(--border);color:#dbe4f0;font-family:var(--mono);font-size:11.5px;white-space:pre-wrap;">' + esc(res.content || '') + '</pre>',
+      confirmLabel: 'Schließen',
+    });
+  } catch (err) {
+    showToast('Fehler beim Laden des Berichts: ' + err.message);
+  }
+}
+
+function queueBoxHtml(itemId) {
+  const job = queueJobForItem(itemId);
+  if (!job) return '';
+  const kindLbl = queueKindLabel(job.kind);
+  if (job.status === 'running') {
+    const dur = elapsedSecText(job.startedAt);
+    return '<div class="k-agent-box kind-refresh">' +
+      '<span class="badge cyan"><span class="wq-spin">⟳</span> ' + esc(kindLbl) + '</span>' +
+      '<span><strong style="color:var(--text)">' + L('Läuft gerade', 'Running') + '</strong> · ' + esc(job.actor || 'console') + '</span>' +
+      '<span class="badge cyan">' + L('in Arbeit', 'running') + '</span>' +
+      '<span class="muted" style="margin-left:auto;">' + (dur ? L('seit ', 'for ') + esc(dur) : L('gestartet', 'started')) + '</span>' +
+    '</div>';
+  }
+  if (job.status === 'pending') {
+    const behind = job.waitingBehind ? (' · ' + L('hinter: ', 'behind: ') + job.waitingBehind) : '';
+    return '<div class="k-agent-box kind-refresh pending">' +
+      '<span class="badge warn">⏳ ' + esc(kindLbl) + '</span>' +
+      '<span><strong style="color:var(--text)">' + L('Wartet in Queue', 'Queued') + ' (#' + esc(job.position) + ')</strong>' + esc(behind) + '</span>' +
+      '<span class="badge warn">pending</span>' +
+      '<span class="muted" style="margin-left:auto;">' + esc(elapsedSecText(job.queuedAt)) + '</span>' +
+    '</div>';
+  }
+  if (job.status === 'done') {
+    const dur = elapsedSecText(job.startedAt || job.queuedAt, job.finishedAt);
+    return '<div class="k-agent-box kind-refresh done">' +
+      '<span class="badge ok">✓ ' + esc(kindLbl) + '</span>' +
+      '<span>' + esc(job.output || L('Abgeschlossen', 'Completed')) + '</span>' +
+      '<span class="muted" style="margin-left:auto;">' + esc(dur) + '</span>' +
+    '</div>';
+  }
+  if (job.status === 'error') {
+    const dur = elapsedSecText(job.startedAt || job.queuedAt, job.finishedAt);
+    return '<div class="k-agent-box kind-refresh error">' +
+      '<span class="badge err">✕ ' + esc(kindLbl) + '</span>' +
+      '<span style="color:var(--red)">' + esc(job.error || L('Fehlgeschlagen', 'Failed')) + '</span>' +
+      '<span class="muted" style="margin-left:auto;">' + esc(dur) + '</span>' +
+    '</div>';
+  }
+  return '';
+}
+
+function refreshBtnHtml(id, opts = {}) {
+  const job = queueJobForItem(id, 'refresh');
+  const stop = opts.stopProp ? 'event.stopPropagation();' : '';
+  const extraCls = opts.cls ? (' ' + opts.cls) : '';
+  if (job && job.status === 'running') {
+    return '<button class="sm' + extraCls + '" disabled title="' + esc(L('Refresh läuft gerade', 'Refresh running')) + '"><span class="wq-spin">⟳</span> ' + L('Läuft…', 'Running…') + '</button>';
+  }
+  if (job && job.status === 'pending') {
+    return '<button class="sm warn" disabled title="' + esc(L('Wartet in der Working Queue', 'Waiting in Working Queue')) + '">⏳ #' + esc(job.position) + '</button>';
+  }
+  return '<button class="sm' + extraCls + '" onclick="' + stop + 'doRefreshCr(' + esc(JSON.stringify(id)) + ')">' + (opts.icon ? '↻ ' : '') + 'Refresh</button>';
+}
+
+function renderWorkingQueue() {
+  const box = document.getElementById('workingQueueBox');
+  const meta = document.getElementById('wqMeta');
+  if (!box) return;
+  const held = state?.board?.allHeld ?? [];
+  const activeJob = workingQueue?.active ?? null;
+  const pendingJobs = workingQueue?.pending ?? [];
+  const recentJobs = (workingQueue?.recent ?? []).slice(0, 5);
+
+  const activeCount = held.length + (activeJob ? 1 : 0);
+  pruneDispatchedReturns();
+  const returnCards = (boardState?.cards || []).filter(c => c.returnState);
+  const runningReviews = (boardState?.cards || []).filter(c => c.reviewActivity?.phase === 'running');
+  const readyReviews = (boardState?.cards || []).filter(c => c.reviewActivity?.phase === 'ready_for_lead');
+  const totalActiveCount = activeCount + runningReviews.length;
+  const pendingReturnsCount = returnCards.filter(c => c.returnState?.phase !== 'in_progress').length + dispatchedReturns.size;
+  if (meta) {
+    meta.textContent = totalActiveCount + ' ' + L('aktiv', 'active') + ' · ' + pendingJobs.length + ' ' + L('wartend', 'pending') +
+      (readyReviews.length > 0 ? (' · ' + readyReviews.length + ' bereit für Lead') : '') +
+      (returnCards.length + dispatchedReturns.size > 0 ? (' · ' + (returnCards.length + dispatchedReturns.size) + ' Return') : '');
+  }
+
+  const parts = [];
+  if (activeJob || held.length > 0 || runningReviews.length > 0) {
+    const rows = [];
+    if (activeJob) {
+      const clickAttr = activeJob.itemId ? (' style="cursor:pointer" onclick="openCardInBoard(\\'' + esc(activeJob.itemId) + '\\')"') : '';
+      rows.push(
+        '<div class="wq-row running"' + clickAttr + '>' +
+          '<span class="badge cyan"><span class="wq-spin">⟳</span> ' + esc(queueKindLabel(activeJob.kind)) + '</span>' +
+          (activeJob.itemId ? '<span class="id-tag">' + esc(activeJob.itemId) + '</span>' : '') +
+          '<strong>' + esc(activeJob.label) + '</strong>' +
+          '<span class="badge cyan">' + L('läuft', 'running') + '</span>' +
+          '<span class="muted" style="margin-left:auto;font-family:var(--mono);font-size:11px;">' + esc(activeJob.actor || 'console') + ' · ' + esc(elapsedSecText(activeJob.startedAt)) + '</span>' +
+        '</div>'
+      );
+    }
+    for (const c of runningReviews) {
+      const ra = c.reviewActivity;
+      rows.push(
+        '<div class="wq-row running" style="cursor:pointer" onclick="openCardInBoard(\\'' + esc(c.id) + '\\')">' +
+          '<span class="badge warn"><span class="wq-spin">⟳</span> Review (read-only)</span>' +
+          '<span class="id-tag">' + esc(c.displayId) + '</span>' +
+          '<span style="flex:1;min-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(tx(c.title)) + '</span>' +
+          '<span style="font-family:var(--mono);font-size:11px;color:var(--cyan);">' + esc(ra.tool || 'codex') + (ra.actor ? (' · ' + esc(ra.actor)) : '') + '</span>' +
+          '<span class="badge warn">' + L('prüft', 'reviewing') + '</span>' +
+          '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + esc(elapsedSecText(ra.startedAt)) + '</span>' +
+        '</div>'
+      );
+    }
+    for (const h of held) {
+      const cardMatch = (boardState?.cards || []).find(x => x.id === h.id) || null;
+      const ra = cardMatch?.reviewActivity || null;
+      const isPassiveLeadHold = Boolean(cardMatch?.column === 'review' && h.role === 'lead' && !ra?.leadReview?.active);
+      const kindCls = h.workKind === 'review' ? 'warn' : h.workKind === 'plan' ? 'purple' : h.workKind === 'refresh' ? 'cyan' : 'ok';
+      const stale = h.sessionState === 'gone' || h.sessionState === 'stopped';
+      const statusBadgeCls = stale ? 'err' : isPassiveLeadHold ? 'cyan' : 'ok';
+      const statusBadgeTxt = stale
+        ? ('⚠ ' + h.sessionState)
+        : isPassiveLeadHold
+          ? (ra?.phase === 'running' ? L('Claim (1. Review läuft)', 'Claim (1st review running)') : ra?.phase === 'ready_for_lead' ? L('Claim · wartet auf Lead', 'Claim · awaiting Lead') : L('Claim gehalten', 'Claim held'))
+          : L('in Arbeit', 'active');
+      rows.push(
+        '<div class="wq-row agent' + (stale ? ' error' : '') + '" style="cursor:pointer" onclick="openCardInBoard(\\'' + esc(h.id) + '\\')">' +
+          '<span class="badge ' + kindCls + '">' + esc(isPassiveLeadHold ? L('Claim', 'Claim') : h.workKindLabel) + '</span>' +
+          '<span class="id-tag">' + esc(h.displayId) + '</span>' +
+          '<span style="flex:1;min-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(tx(h.title || h.id)) + '</span>' +
+          '<span style="font-family:var(--mono);font-size:11px;color:var(--cyan);">' + esc(h.tool) + ' · ' + esc(h.actor) + '</span>' +
+          '<span class="badge ' + (h.executorMode === 'worker' ? 'cyan' : '') + '">' + esc(h.executorLabel) + '</span>' +
+          '<span class="badge ' + statusBadgeCls + '">' + esc(statusBadgeTxt) + '</span>' +
+        '</div>'
+      );
+    }
+    parts.push('<div class="wq-group"><div class="wq-label">' + L('Gerade in Arbeit', 'In progress') + ' (' + totalActiveCount + ')</div>' + rows.join('') + '</div>');
+  }
+
+  if (readyReviews.length > 0) {
+    parts.push(
+      '<div class="wq-group"><div class="wq-label">' + L('1. Review (Codex) erledigt · bereit für Lead-Review', '1st review (Codex) done · ready for Lead review') + ' (' + readyReviews.length + ')</div>' +
+      readyReviews.map(c => {
+        const ra = c.reviewActivity;
+        const leadActive = Boolean(ra.leadReview?.active);
+        return '<div class="wq-row done" style="cursor:pointer" onclick="openCardInBoard(\\'' + esc(c.id) + '\\')">' +
+          '<span class="badge ok">✓ 1. Review</span>' +
+          '<span class="id-tag">' + esc(c.displayId) + '</span>' +
+          '<span style="flex:1;min-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(tx(c.title)) + '</span>' +
+          '<span class="badge ' + (leadActive ? 'ok' : 'cyan') + '">' + (leadActive ? L('Lead prüft', 'Lead reviewing') : L('bereit für Lead', 'ready for Lead')) + '</span>' +
+          '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + esc(ra.finishedAt ? relTime(ra.finishedAt) : '') + '</span>' +
+        '</div>';
+      }).join('') +
+      '</div>'
+    );
+  }
+
+  if (pendingJobs.length > 0) {
+    parts.push(
+      '<div class="wq-group"><div class="wq-label">' + L('Wartend in Queue', 'Pending in queue') + ' (' + pendingJobs.length + ')</div>' +
+      pendingJobs.map(j => {
+        const clickAttr = j.itemId ? (' style="cursor:pointer" onclick="openCardInBoard(\\'' + esc(j.itemId) + '\\')"') : '';
+        return '<div class="wq-row pending"' + clickAttr + '>' +
+          '<span class="badge warn">⏳ #' + esc(j.position) + '</span>' +
+          '<span class="badge">' + esc(queueKindLabel(j.kind)) + '</span>' +
+          (j.itemId ? '<span class="id-tag">' + esc(j.itemId) + '</span>' : '') +
+          '<strong>' + esc(j.label) + '</strong>' +
+          (j.waitingBehind ? '<span class="muted" style="font-size:11px;">' + L('wartet hinter: ', 'waiting behind: ') + esc(j.waitingBehind) + '</span>' : '') +
+          '<span class="muted" style="margin-left:auto;font-family:var(--mono);font-size:11px;">' + esc(elapsedSecText(j.queuedAt)) + '</span>' +
+        '</div>';
+      }).join('') +
+      '</div>'
+    );
+  }
+
+  if (returnCards.length > 0 || dispatchedReturns.size > 0) {
+    const rRows = [];
+    for (const [id, disp] of dispatchedReturns.entries()) {
+      if (returnCards.some(c => c.id === id)) continue;
+      rRows.push(
+        '<div class="wq-row pending" style="cursor:pointer" onclick="openCardInBoard(\\'' + esc(id) + '\\')">' +
+          '<span class="badge warn">↩ Return</span>' +
+          '<span class="id-tag">' + esc(id) + '</span>' +
+          '<span style="flex:1;min-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(disp.reason || L('Rückgabe an Lead gesendet', 'Return sent to Lead')) + '</span>' +
+          '<span class="badge warn">pending</span>' +
+          '<span class="muted" style="margin-left:auto;font-family:var(--mono);font-size:11px;">' + esc(elapsedSecText(disp.at)) + '</span>' +
+        '</div>'
+      );
+    }
+    for (const c of returnCards) {
+      const rs = c.returnState;
+      const isActive = rs.phase === 'in_progress';
+      const isBlocked = rs.phase === 'blocked';
+      const rowCls = isActive ? 'agent' : isBlocked ? 'error' : 'pending';
+      const statusBadge = isActive
+        ? '<span class="badge ok">' + L('in Bearbeitung', 'active') + '</span>'
+        : isBlocked
+          ? '<span class="badge err">' + L('blockiert', 'blocked') + '</span>'
+          : '<span class="badge warn">pending</span>';
+      const who = isActive && c.holder
+        ? (c.holder.tool + ' · ' + c.holder.actor)
+        : (rs.openFindings.length + ' ' + L('Befund(e)', 'finding(s)'));
+      rRows.push(
+        '<div class="wq-row ' + rowCls + '" style="cursor:pointer" onclick="openCardInBoard(\\'' + esc(c.id) + '\\')">' +
+          '<span class="badge ' + (isActive ? 'ok' : isBlocked ? 'err' : 'warn') + '">↩ Return</span>' +
+          '<span class="id-tag">' + esc(c.displayId) + '</span>' +
+          '<span style="flex:1;min-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(tx(c.title)) + '</span>' +
+          '<span style="font-family:var(--mono);font-size:11px;color:' + (isActive ? 'var(--cyan)' : 'var(--muted)') + ';">' + esc(who) + '</span>' +
+          statusBadge +
+        '</div>'
+      );
+    }
+    if (rRows.length > 0) {
+      parts.push('<div class="wq-group"><div class="wq-label">' + L('Rückgaben / Nachbesserungen (Returns)', 'Returns / Repairs') + ' (' + rRows.length + (pendingReturnsCount > 0 ? (', ' + pendingReturnsCount + ' pending') : '') + ')</div>' + rRows.join('') + '</div>');
+    }
+  }
+
+  if (recentJobs.length > 0) {
+    parts.push(
+      '<div class="wq-group"><div class="wq-label">' + L('Kürzlich abgeschlossen', 'Recently finished') + '</div>' +
+      recentJobs.map(j => {
+        const isErr = j.status === 'error';
+        const dur = elapsedSecText(j.startedAt || j.queuedAt, j.finishedAt);
+        const clickAttr = j.itemId ? (' style="cursor:pointer" onclick="openCardInBoard(\\'' + esc(j.itemId) + '\\')"') : '';
+        return '<div class="wq-row' + (isErr ? ' error' : '') + '"' + clickAttr + '>' +
+          '<span class="badge ' + (isErr ? 'err' : 'ok') + '">' + (isErr ? '✕' : '✓') + ' ' + esc(queueKindLabel(j.kind)) + '</span>' +
+          (j.itemId ? '<span class="id-tag">' + esc(j.itemId) + '</span>' : '') +
+          '<span style="flex:1;min-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' + (isErr ? 'color:var(--red);' : '') + '">' + esc(isErr ? (j.error || j.label) : (j.output || j.label)) + '</span>' +
+          '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + esc(dur) + '</span>' +
+        '</div>';
+      }).join('') +
+      '</div>'
+    );
+  }
+
+  setHtmlIfChanged(box, parts.length > 0
+    ? parts.join('')
+    : '<div class="muted">' + L('Keine laufenden Jobs oder gehaltenen Items in der Queue.', 'No active jobs or held items in the queue.') + '</div>',
+    { keepScroll: true }
+  );
+}
+
+function applyWorkingQueueUpdate(nextQueue) {
+  if (!nextQueue) return;
+  workingQueue = nextQueue;
+  renderWorkingQueue();
+  if (state) renderCrsOnly();
+  if (boardState && activeTab === 'board') renderBoard();
+  if (drawerCardId && boardState) renderDrawer();
+  if (crRev.open && crRev.overview) {
+    renderCrHeader();
+    renderCrSummary();
+    const doneJob = (nextQueue.recent || []).find(j =>
+      j.itemId === crRev.overview.id && j.kind === 'refresh' && j.finishedAt && j.id !== crRev._lastReloadedRefreshId
+    );
+    if (doneJob) {
+      crRev._lastReloadedRefreshId = doneJob.id;
+      void loadCrOverview(crRev.overview.id, crRev.activeCommit || null);
+    }
+  }
+}
+
 async function doRefreshCr(id) {
-  showToast('Refresh läuft für ' + id + '…');
   const res = await api('/api/cr/refresh', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id, session: state?.selectedSessionId ?? null }),
   });
+  if (res.queue) applyWorkingQueueUpdate(res.queue);
   if (res.ok) {
-    showToast('✓ CR aktualisiert: ' + id);
-    void loadState();
+    const job = res.job;
+    if (job && job.status === 'pending') {
+      showToast('⏳ Refresh eingereiht (#' + job.position + '): ' + id);
+    } else if (res.deduplicated) {
+      showToast('⟳ Refresh für ' + id + ' läuft bereits');
+    } else {
+      showToast('⟳ Refresh gestartet für ' + id);
+    }
   } else {
-    showToast('Refresh fehlgeschlagen: ' + res.error);
+    showToast('Refresh fehlgeschlagen: ' + (res.error || 'unbekannt'));
   }
 }
 
@@ -1632,13 +2752,78 @@ function toggleForYou() {
   render();
 }
 
+function reviewReportsSectionHtml(d, card) {
+  const rr = d?.reviewReports;
+  if (!rr) return '';
+  const hasCodex = Boolean(rr.codex);
+  const hasLead = Array.isArray(rr.lead) && rr.lead.length > 0;
+  const isInReview = card?.status === 'in_review';
+  if (!hasCodex && !hasLead && !isInReview) return '';
+
+  const blocks = [];
+  if (rr.codex) {
+    const cx = rr.codex;
+    const when = cx.finishedAt ? relTime(cx.finishedAt) : '';
+    const statusPill = cx.stale
+      ? '<span class="badge warn">↺ ' + L('Veraltet (vor letztem Handover)', 'Stale (before last handover)') + '</span>'
+      : '<span class="badge ok">✓ ' + L('1. Review (Codex) abgeschlossen', '1st review (Codex) completed') + '</span>';
+    blocks.push(
+      '<div class="dec-section" style="border-color:' + (cx.stale ? 'rgba(251,191,36,0.45)' : 'rgba(56,189,248,0.45)') + ';display:grid;gap:7px;">' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+          statusPill +
+          (when ? '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + esc(when) + '</span>' : '') +
+          '<span class="muted" style="margin-left:auto;font-family:var(--mono);font-size:10.5px;">codex-review.md</span>' +
+        '</div>' +
+        '<div style="font-size:12px;line-height:1.5;color:#e2e8f0;white-space:pre-wrap;">' + formatProse(tx(cx.summary || '', card?.id || d.id, true)) + '</div>' +
+        '<details style="margin-top:2px;">' +
+          '<summary style="cursor:pointer;font-size:11.5px;color:var(--cyan);user-select:none;">📄 ' + L('Vollständigen Codex-Bericht aufklappen', 'Expand full Codex report') + '</summary>' +
+          '<pre style="margin:6px 0 0;max-height:360px;overflow:auto;padding:9px;border-radius:6px;background:#0b0e14;border:1px solid var(--border);color:#dbe4f0;font-family:var(--mono);font-size:11px;white-space:pre-wrap;">' + esc(cx.fullText || '') + '</pre>' +
+        '</details>' +
+      '</div>'
+    );
+  }
+
+  if (hasLead) {
+    for (const lv of rr.lead) {
+      const isPass = lv.kind === 'pass';
+      const when = lv.createdAt ? relTime(lv.createdAt) : '';
+      blocks.push(
+        '<div class="dec-section" style="border-color:' + (isPass ? 'rgba(74,222,128,0.45)' : 'rgba(251,191,36,0.5)') + ';display:grid;gap:6px;">' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+            '<span class="badge ' + (isPass ? 'ok' : 'warn') + '">' + (isPass ? '✓ Lead-Review: PASS' : '↩ Lead-Review: RETURN') + '</span>' +
+            '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + esc(lv.author) + (when ? (' · ' + esc(when)) : '') + '</span>' +
+          '</div>' +
+          '<div style="font-size:12px;line-height:1.5;color:#e2e8f0;white-space:pre-wrap;">' + formatProse(tx(lv.text || '', card?.id || d.id, true)) + '</div>' +
+        '</div>'
+      );
+    }
+  } else if (isInReview && rr.codex && !rr.codex.stale) {
+    const leadActive = Boolean(card?.reviewActivity?.leadReview?.active);
+    const leadStarted = card?.reviewActivity?.leadReview?.startedAt || null;
+    const leadDur = leadStarted ? elapsedSecText(leadStarted) : '';
+    blocks.push(
+      '<div class="dec-section" style="border-color:' + (leadActive ? 'rgba(56,189,248,0.65)' : 'rgba(56,189,248,0.35)') + ';display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+        '<span class="badge cyan">' + (leadActive ? ('<span class="wq-spin">⟳</span> ' + L('Lead-Review läuft', 'Lead review active')) : L('⏳ Bereit für Lead-Review', '⏳ Ready for Lead review')) + '</span>' +
+        '<span class="muted" style="font-size:11.5px;">' + (leadActive ? (L('Lead führt die Gegenprüfung durch', 'Lead is verifying the 1st review') + (leadDur ? (' · ' + L('seit ', 'for ') + esc(leadDur)) : '')) : L('1. Review liegt vor — Lead-Gegenprüfung steht noch aus.', '1st review complete — awaiting Lead verification.')) + '</span>' +
+        (!leadActive && card?.id ? '<button class="sm primary" style="margin-left:auto;" onclick="pushFromBoard(\\'' + esc(card.id) + '\\', \\'lead-review\\')">Push → Lead-Review</button>' : '') +
+      '</div>'
+    );
+  }
+
+  if (blocks.length === 0) return '';
+  return '<div style="display:grid;gap:8px;">' + blocks.join('') + '</div>';
+}
+
 function detailHtml(id) {
   if (!openDetails.has(id)) return '';
   const d = detailCache.get(id);
-  if (!d || d.loading) return '<div class="detail-box">Lade Details…</div>';
+  if (!d || d.loading) return '<div class="detail-box">' + L('Lade Details…', 'Loading details…') + '</div>';
   if (d.error && !d.slot) return '<div class="detail-box" style="color:var(--red)">' + esc(d.error) + '</div>';
+  const card = (boardState?.cards || []).find(x => x.id === id) || null;
+  const revHtml = reviewReportsSectionHtml(d, card);
   const lines = d.slot ? [...d.slot.lines, '', d.slot.facts, d.slot.linked].filter(Boolean).join('\\n') : (d.plain || '');
-  return '<div class="detail-box">' + esc(lines) + '</div>';
+  return (revHtml ? '<div style="margin-top:8px;">' + revHtml + '</div>' : '') +
+    '<div class="detail-box">' + esc(tx(lines, id, true)) + '</div>';
 }
 
 function render() {
@@ -1761,52 +2946,33 @@ function render() {
   const pushSel = document.getElementById('pushTargetSelect');
   if (pushSel) {
     if (!selectedPushTarget || !pushTargets.some(t => t.key === selectedPushTarget)) {
-      const def = pushTargets.find(t => t.hasPty && t.role !== 'lead')
-        || pushTargets.find(t => t.hasPty)
-        || pushTargets.find(t => t.role !== 'lead')
-        || pushTargets[0];
-      selectedPushTarget = def ? def.key : null;
+      if (pendingPushContext?.kind) {
+        const { target: wfMatch } = pickWorkflowPushTarget(pendingPushContext.kind, pushTargets);
+        selectedPushTarget = wfMatch ? wfMatch.key : null;
+      } else {
+        const def = pushTargets.find(t => t.hasPty && t.role !== 'lead')
+          || pushTargets.find(t => t.hasPty)
+          || pushTargets.find(t => t.role !== 'lead')
+          || pushTargets[0];
+        selectedPushTarget = def ? def.key : null;
+      }
     }
     pushSel.innerHTML = pushTargets.length === 0
       ? '<option value="">Keine Agents verbunden</option>'
-      : pushTargets.map(t =>
-        '<option value="' + esc(t.key) + '"' + (t.key === selectedPushTarget ? ' selected' : '') + '>' + esc(t.label) + '</option>'
-      ).join('');
-    pushSel.onchange = () => { selectedPushTarget = pushSel.value; };
+      : '<option value=""' + (!selectedPushTarget ? ' selected' : '') + '>— Agent wählen —</option>' +
+        pushTargets.map(t =>
+          '<option value="' + esc(t.key) + '"' + (t.key === selectedPushTarget ? ' selected' : '') + '>' + esc(t.label) + '</option>'
+        ).join('');
+    pushSel.onchange = () => { selectedPushTarget = pushSel.value || null; renderPushMatchBadge(); };
+    renderPushMatchBadge();
   }
 
+  // Sync working queue snapshot from /api/state
+  if (state.workingQueue) workingQueue = state.workingQueue;
+  renderWorkingQueue();
+
   // Change Requests
-  document.getElementById('crMeta').textContent = b?.crSummary || '';
-  const crs = b?.crs ?? [];
-  document.getElementById('crsBox').innerHTML = crs.length === 0
-    ? '<div class="muted">Keine aktiven Change Requests in Arbeit oder Review.</div>'
-    : crs.map(cr => {
-      const kindCls = 'kind-' + String(cr.kind).replace(/\\s+/g, '-');
-      const btns = [];
-      if (cr.open) btns.push('<button class="sm" onclick="openCr(\\'' + esc(cr.id) + '\\')">Open</button>');
-      if (cr.canUpdate) btns.push('<button class="sm" onclick="doRefreshCr(\\'' + esc(cr.id) + '\\')">Refresh</button>');
-      if (cr.stage === 'open') btns.push('<button class="sm" onclick="prefillPushForCr(\\'' + esc(cr.id) + '\\', \\'implement\\')">Push → Impl</button>');
-      if (cr.stage === 'in_review') btns.push('<button class="sm" onclick="prefillPushForCr(\\'' + esc(cr.id) + '\\', \\'review\\')">Push → Review</button>');
-      if (cr.canAccept) btns.push('<button class="sm primary" onclick="sendCmd(' + esc(JSON.stringify(cr.commands.accept)) + ', true)">Accept</button>');
-      if (cr.accepting) btns.push('<button class="sm warn" onclick="sendCmd(' + esc(JSON.stringify(cr.commands.return)) + ')">Return</button>');
-      return '<div class="cr-row ' + kindCls + '" style="margin-left:' + (cr.depth * 14) + 'px">' +
-        '<div class="cr-top">' +
-          '<span class="id-tag" onclick="toggleDetail(\\'' + esc(cr.id) + '\\')" style="cursor:pointer">' + esc(cr.displayId) + '</span>' +
-          '<span class="cr-title" onclick="toggleDetail(\\'' + esc(cr.id) + '\\')">' + esc(cr.title) + '</span>' +
-          '<div style="display:flex;gap:5px;">' + btns.join('') + '</div>' +
-        '</div>' +
-        '<div class="cr-meta">' +
-          '<span class="badge ' + (cr.accepting ? 'lime' : 'warn') + '">' + esc(cr.stageText) + '</span>' +
-          '<span class="badge">' + esc(cr.priorityText) + '</span>' +
-          (cr.unblocksText ? '<span class="badge cyan">' + esc(cr.unblocksText) + '</span>' : '') +
-          (cr.milestone ? '<span class="badge">' + esc(cr.milestone) + '</span>' : '') +
-          (cr.checkText ? '<span class="badge ' + (cr.checkText.includes('fail') || cr.checkText.includes('conflict') ? 'err' : 'ok') + '">' + esc(cr.checkText) + '</span>' : '') +
-          (cr.holder ? '<span class="badge">held:' + esc(cr.holder) + '</span>' : '') +
-          cr.marks.map(m => '<span class="badge ' + (m.isProblem ? 'err' : 'warn') + '">' + esc(m.text) + '</span>').join('') +
-        '</div>' +
-        detailHtml(cr.id) +
-      '</div>';
-    }).join('');
+  renderCrsOnly();
 
   // Round / Proposals
   const r = state.round;
@@ -1870,8 +3036,8 @@ function render() {
     : fy.slice(0, cap).map(item =>
       '<div class="item-row" onclick="toggleDetail(\\'' + esc(item.id) + '\\')">' +
         '<span class="id-tag">' + esc(item.displayId) + '</span>' +
-        '<span class="badge">' + esc(item.type) + '</span>' +
-        '<span style="flex:1">' + esc(item.title) + '</span>' +
+        '<span class="badge">' + esc(typeLabel(item.type)) + '</span>' +
+        '<span style="flex:1">' + esc(tx(item.title)) + '</span>' +
       '</div>' + detailHtml(item.id)
     ).join('');
 
@@ -1882,63 +3048,199 @@ function render() {
 /* ==================== Board (Kanban) View ==================== */
 
 const KANBAN_COLUMNS = [
-  { key: 'ready', label: 'Bereit', color: 'var(--cyan)' },
-  { key: 'in_progress', label: 'In Arbeit', color: 'var(--green)' },
-  { key: 'review', label: 'In Review', color: 'var(--yellow)' },
-  { key: 'accept', label: 'Abnahme', color: 'var(--lime)' },
-  { key: 'blocked', label: 'Blockiert', color: 'var(--red)' },
-  { key: 'deferred', label: 'Zurückgestellt', color: 'var(--muted)', optional: 'showDeferred' },
-  { key: 'done', label: 'Erledigt', color: '#64748b', optional: 'showDone' },
+  { key: 'ready', labelDe: 'Bereit', labelEn: 'Ready', color: 'var(--cyan)' },
+  { key: 'in_progress', labelDe: 'In Arbeit', labelEn: 'In Progress', color: 'var(--green)' },
+  { key: 'review', labelDe: 'In Review', labelEn: 'In Review', color: 'var(--yellow)' },
+  { key: 'accept', labelDe: 'Abnahme', labelEn: 'Accept', color: 'var(--lime)' },
+  { key: 'blocked', labelDe: 'Blockiert', labelEn: 'Blocked', color: 'var(--red)' },
+  { key: 'deferred', labelDe: 'Zurückgestellt', labelEn: 'Deferred', color: 'var(--muted)', optional: 'showDeferred' },
+  { key: 'done', labelDe: 'Erledigt', labelEn: 'Done', color: '#64748b', optional: 'showDone' },
 ];
 
 function relTime(iso) {
   if (!iso) return '';
   const diffMin = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
-  if (diffMin < 1) return 'gerade eben';
-  if (diffMin < 60) return 'vor ' + diffMin + ' Min.';
+  if (diffMin < 1) return L('gerade eben', 'just now');
+  if (diffMin < 60) return L('vor ' + diffMin + ' Min.', diffMin + 'm ago');
   const h = Math.round(diffMin / 60);
-  if (h < 48) return 'vor ' + h + ' Std.';
-  return 'vor ' + Math.round(h / 24) + ' T.';
+  if (h < 48) return L('vor ' + h + ' Std.', h + 'h ago');
+  return L('vor ' + Math.round(h / 24) + ' T.', Math.round(h / 24) + 'd ago');
 }
 
 function typeLabel(t) {
   if (t === 'change-request') return 'CR';
-  if (t === 'decision') return 'Entscheidung';
+  if (t === 'decision') return L('Entscheidung', 'Decision');
   if (t === 'gate') return 'Gate';
   return t;
 }
 
+function applyCardHighlights() {
+  const allCards = boardState?.cards || [];
+  const activeId = (!drawerCardId && hoveredCardId) ? hoveredCardId : highlightedCardId;
+  const hlCard = activeId ? allCards.find(c => c.id === activeId) : null;
+  const blockerSet = new Set((hlCard?.openBlockers || []).map(b => b.id));
+  const unblocksSet = new Set((hlCard?.unblocks || []).map(u => u.id));
+  const conflictSet = new Set((hlCard?.zoneConflicts || []).map(z => z.id));
+
+  const clearBtn = document.getElementById('clearHlBtn');
+  if (clearBtn) clearBtn.style.display = highlightedCardId ? 'inline-block' : 'none';
+
+  document.querySelectorAll('#kanbanGrid .k-card[data-card-id]').forEach(el => {
+    const id = el.getAttribute('data-card-id');
+    el.classList.remove('hl-selected', 'hl-blocker', 'hl-unblocks', 'hl-conflict', 'hl-dim');
+    if (!hlCard) return;
+    if (id === hlCard.id) el.classList.add('hl-selected');
+    else if (conflictSet.has(id)) el.classList.add('hl-conflict');
+    else if (blockerSet.has(id)) el.classList.add('hl-blocker');
+    else if (unblocksSet.has(id)) el.classList.add('hl-unblocks');
+    else el.classList.add('hl-dim');
+  });
+}
+
+function onCardHover(id) {
+  if (drawerCardId) return;
+  const card = (boardState?.cards || []).find(c => c.id === id);
+  const hasRelations = Boolean(
+    card && (
+      (card.openBlockers && card.openBlockers.length > 0) ||
+      (card.unblocks && card.unblocks.length > 0) ||
+      (card.zoneConflicts && card.zoneConflicts.length > 0)
+    )
+  );
+  if (hasRelations) {
+    if (hoveredCardId !== id) {
+      hoveredCardId = id;
+      applyCardHighlights();
+    }
+  } else if (hoveredCardId !== null) {
+    hoveredCardId = null;
+    applyCardHighlights();
+  }
+}
+
+function onCardHoverEnd(id) {
+  if (hoveredCardId === id) {
+    hoveredCardId = null;
+    applyCardHighlights();
+  }
+}
+
 function clearHighlight() {
   highlightedCardId = null;
-  renderBoard();
+  hoveredCardId = null;
+  applyCardHighlights();
 }
 
 function pushFromBoard(crId, kind) {
-  const targets = getPushTargets();
-  const wantPull = kind === 'review' ? 'review' : 'implement';
-  const liveMatch = targets.filter(t => t.hasPty && t.pulls.includes(wantPull));
-  const prompt = kind === 'review'
-    ? 'Prüfe ' + crId + ' nach dem Review-Protokoll (Diff gegen Plan, Gate, Befunde).'
-    : 'Claim und implementiere ' + crId + ' exakt nach dem aktuellen Design-Feld auf dem Board.';
-  if (liveMatch.length === 1) {
-    void sendCmd(prompt, true, liveMatch[0]);
-    return;
-  }
+  closeDrawer();
   setTab('dashboard');
   prefillPushForCr(crId, kind);
 }
 
-function holderHtml(holder) {
+function checkFailBoxHtml(item) {
+  if (!item || item.checkResult !== 'fail') return '';
+  const at = item.checkAt ? String(item.checkAt).slice(0, 19).replace('T', ' ') + ' UTC' : '';
+  const detail = item.checkOutput || item.checkNew || 'Gate-Check fehlgeschlagen (keine Detail-Ausgabe im Item gespeichert).';
+  return '<div class="dec-section" style="border-color:rgba(248,113,113,0.55);background:rgba(127,29,29,0.16);">' +
+    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">' +
+      '<strong style="color:var(--red);font-size:12px;">✕ ' + L('Letzter Gate-Check fehlgeschlagen', 'Last gate check failed') + '</strong>' +
+      (at ? '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + esc(at) + '</span>' : '') +
+    '</div>' +
+    (item.checkNew ? '<div style="font-family:var(--mono);font-size:11.5px;color:#fca5a5;margin-bottom:4px;">' + esc(item.checkNew) + '</div>' : '') +
+    '<pre style="margin:0;padding:8px;border-radius:6px;background:#0b0e14;border:1px solid rgba(248,113,113,0.3);color:#fecaca;font-family:var(--mono);font-size:11px;white-space:pre-wrap;overflow-x:auto;">' + esc(detail) + '</pre>' +
+  '</div>';
+}
+
+function setHtmlIfChanged(el, nextHtml, opts = {}) {
+  if (!el) return false;
+  if (el._lastHtml === nextHtml) return false;
+  const keepScroll = Boolean(opts.keepScroll);
+  const keepDetails = Boolean(opts.keepDetails);
+  const prevTop = keepScroll ? el.scrollTop : 0;
+  const prevLeft = keepScroll ? el.scrollLeft : 0;
+  const openDetailsIdx = [];
+  if (keepDetails) {
+    el.querySelectorAll('details').forEach((d, idx) => {
+      if (d.open) openDetailsIdx.push(idx);
+    });
+  }
+  el.innerHTML = nextHtml;
+  el._lastHtml = nextHtml;
+  if (keepDetails && openDetailsIdx.length > 0) {
+    const nextDetails = el.querySelectorAll('details');
+    for (const idx of openDetailsIdx) {
+      if (nextDetails[idx]) nextDetails[idx].open = true;
+    }
+  }
+  if (keepScroll) {
+    el.scrollTop = prevTop;
+    el.scrollLeft = prevLeft;
+  }
+  return true;
+}
+
+function renderCrsOnly() {
+  const b = state?.board;
+  const metaEl = document.getElementById('crMeta');
+  const boxEl = document.getElementById('crsBox');
+  if (!boxEl) return;
+  if (metaEl) metaEl.textContent = b?.crSummary || '';
+  const crs = b?.crs ?? [];
+  const nextHtml = crs.length === 0
+    ? '<div class="muted">Keine aktiven Change Requests in Arbeit oder Review.</div>'
+    : crs.map(cr => {
+      const kindCls = 'kind-' + String(cr.kind).replace(/\\s+/g, '-');
+      const btns = [];
+      if (cr.open) btns.push('<button class="sm" onclick="openCr(\\'' + esc(cr.id) + '\\')">Open</button>');
+      if (cr.canUpdate) btns.push(refreshBtnHtml(cr.id));
+      if (cr.stage === 'open') btns.push('<button class="sm" onclick="prefillPushForCr(\\'' + esc(cr.id) + '\\', \\'implement\\')">Push → Impl</button>');
+      if (cr.stage === 'in_review') btns.push('<button class="sm" onclick="prefillPushForCr(\\'' + esc(cr.id) + '\\', \\'review\\')">Push → Review</button>');
+      if (cr.canAccept) btns.push('<button class="sm primary" onclick="sendCmd(' + esc(JSON.stringify(cr.commands.accept)) + ', true)">Accept</button>');
+      if (cr.accepting) btns.push('<button class="sm warn" onclick="sendReturnCmd(' + esc(JSON.stringify(cr.id)) + ', ' + esc(JSON.stringify(cr.commands.return)) + ', ' + esc(JSON.stringify(cr.stage || 'passed')) + ', \\'\\')">Return</button>');
+      const qBox = queueBoxHtml(cr.id);
+      const revBox = reviewActivityBoxHtml(cr.id);
+      const rBox = returnStatusBoxHtml(cr.id);
+      return '<div class="cr-row ' + kindCls + '" style="margin-left:' + (cr.depth * 14) + 'px">' +
+        '<div class="cr-top">' +
+          '<span class="id-tag" onclick="toggleDetail(\\'' + esc(cr.id) + '\\')" style="cursor:pointer">' + esc(cr.displayId) + '</span>' +
+          '<span class="cr-title" onclick="toggleDetail(\\'' + esc(cr.id) + '\\')">' + esc(tx(cr.title)) + '</span>' +
+          '<div style="display:flex;gap:5px;">' + btns.join('') + '</div>' +
+        '</div>' +
+        '<div class="cr-meta">' +
+          '<span class="badge ' + (cr.accepting ? 'lime' : 'warn') + '">' + esc(cr.stageText) + '</span>' +
+          '<span class="badge">' + esc(cr.priorityText) + '</span>' +
+          (cr.unblocksText ? '<span class="badge cyan">' + esc(cr.unblocksText) + '</span>' : '') +
+          (cr.milestone ? '<span class="badge">' + esc(cr.milestone) + '</span>' : '') +
+          (cr.checkText ? '<span class="badge ' + (cr.checkText.includes('fail') || cr.checkText.includes('conflict') ? 'err' : 'ok') + '">' + esc(cr.checkText) + '</span>' : '') +
+          (cr.holder ? '<span class="badge">held:' + esc(cr.holder) + '</span>' : '') +
+          cr.marks.map(m => '<span class="badge ' + (m.isProblem ? 'err' : 'warn') + '">' + esc(m.text) + '</span>').join('') +
+        '</div>' +
+        (qBox ? '<div style="margin-top:6px;">' + qBox + '</div>' : '') +
+        (revBox ? '<div style="margin-top:6px;">' + revBox + '</div>' : '') +
+        (rBox ? '<div style="margin-top:6px;">' + rBox + '</div>' : '') +
+        detailHtml(cr.id) +
+      '</div>';
+    }).join('');
+  setHtmlIfChanged(boxEl, nextHtml, { keepScroll: true, keepDetails: true });
+}
+
+function holderHtml(holder, card) {
   if (!holder) return '';
   const stale = holder.sessionState === 'gone' || holder.sessionState === 'stopped';
-  const kindBadgeCls = holder.workKind === 'review' ? 'warn'
+  const ra = card?.reviewActivity || null;
+  const isPassiveLeadHold = Boolean(card?.column === 'review' && holder.role === 'lead' && !ra?.leadReview?.active);
+  const kindBadgeCls = isPassiveLeadHold ? 'cyan'
+    : holder.workKind === 'review' ? 'warn'
     : holder.workKind === 'plan' ? 'purple'
     : holder.workKind === 'refresh' ? 'cyan' : 'ok';
-  const stateTxt = stale ? ('⚠ ' + holder.sessionState) : (holder.activeAt ? relTime(holder.activeAt) : holder.sessionState);
+  const label = isPassiveLeadHold
+    ? (ra?.phase === 'running' ? L('Claim · wartet auf 1. Review', 'Claim · awaiting 1st review') : ra?.phase === 'ready_for_lead' ? L('Claim · wartet auf Lead-Review', 'Claim · awaiting Lead review') : L('Claim (Review)', 'Claim (review)'))
+    : holder.workKindLabel;
+  const stateTxt = stale ? ('⚠ ' + holder.sessionState) : isPassiveLeadHold ? L('gehalten', 'held') : (holder.activeAt ? relTime(holder.activeAt) : holder.sessionState);
   return '<div class="k-agent-box kind-' + esc(holder.workKind) + (stale ? ' stale' : '') + '">' +
-    '<span class="badge ' + kindBadgeCls + '">' + esc(holder.workKindLabel) + '</span>' +
+    '<span class="badge ' + kindBadgeCls + '">' + esc(label) + '</span>' +
     '<span>' + esc(holder.tool) + ' · <strong style="color:var(--text)">' + esc(holder.actor) + '</strong></span>' +
-    '<span class="badge ' + (holder.executorMode === 'worker' ? 'cyan' : '') + '">' + esc(holder.executorLabel) + '</span>' +
+    (!isPassiveLeadHold ? ('<span class="badge ' + (holder.executorMode === 'worker' ? 'cyan' : '') + '">' + esc(holder.executorLabel) + '</span>') : '') +
     '<span class="muted" style="margin-left:auto;">' + esc(stateTxt) + '</span>' +
   '</div>';
 }
@@ -1993,18 +3295,20 @@ function renderBoard() {
   }
   errBox.innerHTML = boardState.error ? '<div class="err-banner">' + esc(boardState.error) + '</div>' : '';
 
-  // Populate Queue and Topic filters (preserve selection)
+  // Populate Queue and Topic filters (only touch DOM when options actually changed)
   const qSel = document.getElementById('boardQueueFilter');
   const queues = boardState.queues || [];
-  qSel.innerHTML = '<option value="">Alle Queues</option>' + queues.map(q =>
+  setHtmlIfChanged(qSel, '<option value="">Alle Queues</option>' + queues.map(q =>
     '<option value="' + esc(q) + '"' + (boardFilter.queue === q ? ' selected' : '') + '>' + esc(q) + '</option>'
-  ).join('');
+  ).join(''));
+  if (qSel && qSel.value !== boardFilter.queue) qSel.value = boardFilter.queue;
 
   const tSel = document.getElementById('boardTopicFilter');
   const topics = boardState.topics || [];
-  tSel.innerHTML = '<option value="">Alle Topics (' + topics.length + ')</option>' + topics.map(t =>
+  setHtmlIfChanged(tSel, '<option value="">Alle Topics (' + topics.length + ')</option>' + topics.map(t =>
     '<option value="' + esc(t) + '"' + (boardFilter.topic === t ? ' selected' : '') + '>#' + esc(t) + '</option>'
-  ).join('');
+  ).join(''));
+  if (tSel && tSel.value !== boardFilter.topic) tSel.value = boardFilter.topic;
 
   // Milestone bar
   const msBar = document.getElementById('msFilterBar');
@@ -2022,7 +3326,7 @@ function renderBoard() {
     }),
     '<button class="ms-chip' + (boardFilter.milestone === 'none' ? ' active' : '') + '" onclick="boardFilter.milestone=\\'none\\';renderBoard()">Ohne Meilenstein</button>',
   ];
-  msBar.innerHTML = msChips.join('');
+  setHtmlIfChanged(msBar, msChips.join(''), { keepScroll: true });
 
   // Team quick-filter bar + Zone-conflict summary
   const me = state?.syncStatus?.person || null;
@@ -2031,25 +3335,31 @@ function renderBoard() {
   const allCards = boardState.cards || [];
   const inboxCount = allCards.filter(c => c.forPerson && c.column !== 'done' && c.column !== 'deferred').length;
   const conflictsCount = boardState.conflictPairs || 0;
-  document.getElementById('teamFilterBar').innerHTML =
+  const uncheckedZones = boardState.uncheckedZoneCount || 0;
+  setHtmlIfChanged(document.getElementById('teamFilterBar'),
     '<span class="muted" style="font-size:11px;font-weight:700;text-transform:uppercase;">Team:</span>' +
-    '<button class="sm' + (boardFilter.team === 'all' ? ' primary' : '') + '" onclick="boardFilter.team=\\'all\\';renderBoard()">Alle</button>' +
-    (me ? '<button class="sm' + (boardFilter.team === 'mine' ? ' primary' : '') + '" onclick="boardFilter.team=\\'mine\\';renderBoard()">Meine Queue (' + esc(me) + ')</button>' : '') +
+    '<button class="sm' + (boardFilter.team === 'all' ? ' primary' : '') + '" onclick="boardFilter.team=\\'all\\';renderBoard()">' + L('Alle', 'All') + '</button>' +
+    (me ? '<button class="sm' + (boardFilter.team === 'mine' ? ' primary' : '') + '" onclick="boardFilter.team=\\'mine\\';renderBoard()">' + L('Meine Queue', 'My Queue') + ' (' + esc(me) + ')</button>' : '') +
     others.map(p => '<button class="sm' + (boardFilter.team === ('person:' + p) ? ' primary' : '') + '" onclick="boardFilter.team=' + esc(JSON.stringify('person:' + p)) + ';renderBoard()">' + esc(p) + '</button>').join('') +
-    '<button class="sm' + (boardFilter.team === 'inbox' ? ' primary' : '') + '" onclick="boardFilter.team=\\'inbox\\';renderBoard()">Inbox / Übergaben (' + inboxCount + ')</button>' +
+    '<button class="sm' + (boardFilter.team === 'inbox' ? ' primary' : '') + '" onclick="boardFilter.team=\\'inbox\\';renderBoard()">' + L('Inbox / Übergaben', 'Inbox / Handovers') + ' (' + inboxCount + ')</button>' +
     (conflictsCount > 0
-      ? '<button class="sm ' + (boardFilter.onlyConflicts ? 'primary' : 'warn') + '" onclick="boardFilter.onlyConflicts=!boardFilter.onlyConflicts;renderBoard()">⚠ ' + conflictsCount + ' Zonen-Überschneidung' + (conflictsCount === 1 ? '' : 'en') + '</button>'
-      : '<span class="badge ok">✓ 0 Zonen-Überschneidungen</span>') +
-    '<button class="sm" onclick="openImportModal()" title="Neues Teammitglied einbinden oder getrenntes Board per JSONL abgleichen">⇪ Team &amp; Import</button>';
+      ? '<button class="sm ' + (boardFilter.onlyConflicts ? 'primary' : 'warn') + '" onclick="boardFilter.onlyConflicts=!boardFilter.onlyConflicts;renderBoard()">⚠ ' + conflictsCount + ' ' + L('Zonen-Überschneidung' + (conflictsCount === 1 ? '' : 'en'), 'zone overlap' + (conflictsCount === 1 ? '' : 's')) + '</button>'
+      : '<span class="badge ok">' + (uncheckedZones > 0 ? L('✓ 0 erkannte Überschneidungen', '✓ 0 detected overlaps') : L('✓ 0 Zonen-Überschneidungen', '✓ 0 zone overlaps')) + '</span>') +
+    (uncheckedZones > 0
+      ? '<span class="badge" title="' + esc(L('Aktive CRs ohne cr/<id>-Branch-Diff und ohne Zone:-Angabe im Text', 'Active CRs without a cr/<id> branch diff or Zone: declaration')) + '">? ' + uncheckedZones + ' ' + L('Zonen ungeprüft', 'zones unchecked') + '</span>'
+      : '') +
+    '<button class="sm" onclick="openImportModal()" title="' + esc(L('Neues Teammitglied einbinden oder getrenntes Board per JSONL abgleichen', 'Onboard a teammate or sync boards via JSONL')) + '">⇪ Team &amp; Import</button>'
+  );
 
   const visibleCols = KANBAN_COLUMNS.filter(col => !col.optional || boardFilter[col.optional]);
   const filtered = filterCards(allCards);
   const shownCards = filtered.filter(c => visibleCols.some(col => col.key === c.column));
-  document.getElementById('boardCountMeta').textContent = shownCards.length + ' Karten · Stand ' + new Date(boardState.updatedAt).toLocaleTimeString('de-DE');
+  document.getElementById('boardCountMeta').textContent = shownCards.length + L(' Karten · Stand ', ' cards · updated ') + new Date(boardState.updatedAt).toLocaleTimeString(uiLang === 'en' ? 'en-GB' : 'de-DE');
   document.getElementById('clearHlBtn').style.display = highlightedCardId ? 'inline-block' : 'none';
 
   // Dependency & conflict highlight sets
-  const hlCard = highlightedCardId ? allCards.find(c => c.id === highlightedCardId) : null;
+  const activeHlId = (!drawerCardId && hoveredCardId) ? hoveredCardId : highlightedCardId;
+  const hlCard = activeHlId ? allCards.find(c => c.id === activeHlId) : null;
   const blockerSet = new Set((hlCard?.openBlockers || []).map(b => b.id));
   const unblocksSet = new Set((hlCard?.unblocks || []).map(u => u.id));
   const conflictSet = new Set((hlCard?.zoneConflicts || []).map(z => z.id));
@@ -2060,99 +3370,224 @@ function renderBoard() {
     if (arr) arr.push(card);
   }
 
-  document.getElementById('kanbanGrid').innerHTML = visibleCols.map(col => {
+  // Incremental DOM reconciliation: keep .k-col, .k-col-body (and their scrollTop!), and unchanged .k-card nodes alive.
+  const gridEl = document.getElementById('kanbanGrid');
+  const prevGridScrollLeft = gridEl.scrollLeft;
+
+  const existingCols = new Map();
+  for (const ch of Array.from(gridEl.children)) {
+    const k = ch.getAttribute('data-col');
+    if (k) existingCols.set(k, ch);
+    else ch.remove();
+  }
+  const wantedColKeys = new Set(visibleCols.map(c => c.key));
+  for (const [k, colEl] of existingCols.entries()) {
+    if (!wantedColKeys.has(k)) {
+      colEl.remove();
+      existingCols.delete(k);
+    }
+  }
+
+  const buildCardInnerHtml = (c) => {
+    const prioCls = c.priority <= 1 ? 'err' : (c.priority === 2 ? 'warn' : '');
+    const acts = [];
+    if (c.type === 'change-request') {
+      if (c.column === 'ready') acts.push('<button class="sm" onclick="event.stopPropagation();pushFromBoard(\\'' + esc(c.id) + '\\', \\'implement\\')">Push → Impl</button>');
+      if (c.column === 'review') {
+        const leadBusy = Boolean(c.reviewActivity?.leadReview?.active);
+        if (c.reviewActivity?.phase === 'ready_for_lead' && !leadBusy) {
+          acts.push('<button class="sm primary" onclick="event.stopPropagation();pushFromBoard(\\'' + esc(c.id) + '\\', \\'lead-review\\')">Push → Lead-Review</button>');
+        }
+        acts.push('<button class="sm" onclick="event.stopPropagation();pushFromBoard(\\'' + esc(c.id) + '\\', \\'review\\')">Push → 1. Review</button>');
+      }
+      if (c.crActions?.open) acts.push('<button class="sm" onclick="event.stopPropagation();openCr(\\'' + esc(c.id) + '\\')">Open</button>');
+      if (c.crActions?.canUpdate) acts.push(refreshBtnHtml(c.id, { stopProp: true }));
+      if (c.crActions?.canAccept && c.crActions.acceptCmd) acts.push('<button class="sm primary" onclick="event.stopPropagation();sendCmd(' + esc(JSON.stringify(c.crActions.acceptCmd)) + ', true)">Accept</button>');
+      if (c.crActions?.accepting && c.crActions.returnCmd) acts.push('<button class="sm warn" onclick="event.stopPropagation();sendReturnCmd(' + esc(JSON.stringify(c.id)) + ', ' + esc(JSON.stringify(c.crActions.returnCmd)) + ', ' + esc(JSON.stringify(c.status)) + ', \\'\\')">Return</button>');
+    }
+    return '<div class="k-card-top">' +
+      '<span class="id-tag">' + esc(c.displayId) + '</span>' +
+      '<span class="badge ' + prioCls + '">P' + esc(c.priority) + '</span>' +
+      '<span class="badge">' + esc(typeLabel(c.type)) + '</span>' +
+      (c.queue ? '<span class="person-tag' + (c.queue !== me ? ' other' : '') + '"' + (c.queueInherited ? ' title="' + esc(L('Vom übergeordneten Epic/Meilenstein geerbt', 'Inherited from parent epic/milestone')) + '"' : '') + '>' + esc(c.queue) + '</span>' : '') +
+      (c.planFirst ? '<span class="badge purple">plan_first</span>' : '') +
+      (c.choiceAwaiting ? '<span class="badge warn">ratify</span>' : '') +
+      (c.after ? '<span class="badge warn">after:' + esc(c.after) + '</span>' : '') +
+      (c.landingPending ? '<span class="badge cyan">landing</span>' : '') +
+      (c.forPerson ? '<span class="person-tag inbox">Inbox:' + esc(c.forPerson) + '</span>' : '') +
+      (c.openBlockers.length || c.unblocks.length || (c.zoneConflicts && c.zoneConflicts.length)
+        ? '<button class="sm" style="margin-left:auto;padding:1px 6px;" title="' + esc(L('Abhängigkeiten & Zonen-Konflikte fixieren', 'Pin dependencies & zone overlaps')) + '" onclick="event.stopPropagation();highlightedCardId=(highlightedCardId===\\'' + esc(c.id) + '\\'?null:\\'' + esc(c.id) + '\\');hoveredCardId=null;applyCardHighlights()">⛓</button>'
+        : '') +
+    '</div>' +
+    '<div class="k-card-title">' + esc(tx(c.title)) + '</div>' +
+    holderHtml(c.holder, c) +
+    reviewActivityBoxHtml(c) +
+    queueBoxHtml(c.id) +
+    returnStatusBoxHtml(c) +
+    '<div class="k-card-meta">' +
+      (c.childrenTotal > 0 ? '<span class="badge">' + c.childrenDone + '/' + c.childrenTotal + ' Items</span>' : '') +
+      (c.zoneConflicts && c.zoneConflicts.length > 0 ? '<span class="badge warn" title="' + esc(c.zoneConflicts.map(z => z.displayId + ': ' + z.sharedPaths.join(', ')).join(' | ')) + '">⚠ ' + L('Zone mit ', 'Zone with ') + esc(c.zoneConflicts.map(z => z.displayId).join(', ')) + '</span>' : '') +
+      (c.type === 'change-request' && c.column !== 'done' && c.column !== 'deferred' && c.zoneSource === 'none' ? '<span class="badge" style="opacity:0.7;" title="' + esc(L('Kein Branch-Diff und keine Zone:-Angabe erkannt', 'No branch diff or Zone: declaration detected')) + '">? ' + L('Zonen ungeprüft', 'zones unchecked') + '</span>' : '') +
+      (c.openBlockers.length > 0 ? '<span class="badge err">' + L('wartet: ', 'waits: ') + esc(c.openBlockers.slice(0, 2).map(b => b.displayId).join(', ')) + (c.openBlockers.length > 2 ? ' +' + (c.openBlockers.length - 2) : '') + '</span>' : '') +
+      (c.unblocks.length > 0 ? '<span class="badge cyan">' + L('entsperrt ', 'unblocks ') + c.unblocks.length + '</span>' : '') +
+      (c.checkResult ? '<span class="badge ' + (c.checkResult === 'pass' ? 'ok' : 'err') + '">check:' + esc(c.checkResult) + '</span>' : '') +
+      c.topics.slice(0, 2).map(t => '<span class="badge">#' + esc(t) + '</span>').join('') +
+    '</div>' +
+    (acts.length ? '<div class="k-actions">' + acts.join('') + '</div>' : '');
+  };
+
+  visibleCols.forEach((col, colIdx) => {
     const list = byCol.get(col.key) || [];
-    const footerHint = col.key === 'deferred' && boardState.totals.deferredTotal > boardState.totals.deferredShown
-      ? '<div class="muted" style="font-size:11px;padding:4px 6px;">Zeige Top ' + boardState.totals.deferredShown + ' von ' + boardState.totals.deferredTotal + '</div>'
+    const colLabel = L(col.labelDe, col.labelEn);
+    const footerText = col.key === 'deferred' && boardState.totals.deferredTotal > boardState.totals.deferredShown
+      ? L('Zeige Top ', 'Showing top ') + boardState.totals.deferredShown + L(' von ', ' of ') + boardState.totals.deferredTotal
       : col.key === 'done' && boardState.totals.doneTotal > boardState.totals.doneShown
-      ? '<div class="muted" style="font-size:11px;padding:4px 6px;">Zeige neueste ' + boardState.totals.doneShown + ' von ' + boardState.totals.doneTotal + '</div>'
+      ? L('Zeige neueste ', 'Showing latest ') + boardState.totals.doneShown + L(' von ', ' of ') + boardState.totals.doneTotal
       : '';
-    return '<div class="k-col">' +
-      '<div class="k-col-head">' +
-        '<span class="k-col-title"><span class="k-dot" style="background:' + col.color + '"></span>' + esc(col.label) + '</span>' +
-        '<span class="badge">' + list.length + '</span>' +
-      '</div>' +
-      '<div class="k-col-body">' +
-        (list.length === 0 ? '<div class="muted" style="padding:8px 4px;font-size:12px;">Leer</div>' : list.map(c => {
-          let hlCls = '';
-          if (hlCard) {
-            if (c.id === hlCard.id) hlCls = ' hl-selected';
-            else if (conflictSet.has(c.id)) hlCls = ' hl-conflict';
-            else if (blockerSet.has(c.id)) hlCls = ' hl-blocker';
-            else if (unblocksSet.has(c.id)) hlCls = ' hl-unblocks';
-            else hlCls = ' hl-dim';
-          }
-          const prioCls = c.priority <= 1 ? 'err' : (c.priority === 2 ? 'warn' : '');
-          const acts = [];
-          if (c.type === 'change-request') {
-            if (c.column === 'ready') acts.push('<button class="sm" onclick="event.stopPropagation();pushFromBoard(\\'' + esc(c.id) + '\\', \\'implement\\')">Push → Impl</button>');
-            if (c.column === 'review') acts.push('<button class="sm" onclick="event.stopPropagation();pushFromBoard(\\'' + esc(c.id) + '\\', \\'review\\')">Push → Review</button>');
-            if (c.crActions?.open) acts.push('<button class="sm" onclick="event.stopPropagation();openCr(\\'' + esc(c.id) + '\\')">Open</button>');
-            if (c.crActions?.canAccept && c.crActions.acceptCmd) acts.push('<button class="sm primary" onclick="event.stopPropagation();sendCmd(' + esc(JSON.stringify(c.crActions.acceptCmd)) + ', true)">Accept</button>');
-            if (c.crActions?.accepting && c.crActions.returnCmd) acts.push('<button class="sm warn" onclick="event.stopPropagation();sendCmd(' + esc(JSON.stringify(c.crActions.returnCmd)) + ')">Return</button>');
-          }
-          return '<div class="k-card' + hlCls + '" onclick="openDrawer(\\'' + esc(c.id) + '\\')">' +
-            '<div class="k-card-top">' +
-              '<span class="id-tag">' + esc(c.displayId) + '</span>' +
-              '<span class="badge ' + prioCls + '">P' + esc(c.priority) + '</span>' +
-              '<span class="badge">' + esc(typeLabel(c.type)) + '</span>' +
-              (c.queue ? '<span class="person-tag' + (c.queue !== me ? ' patrick' : '') + '">' + esc(c.queue) + '</span>' : '') +
-              (c.planFirst ? '<span class="badge purple">plan_first</span>' : '') +
-              (c.choiceAwaiting ? '<span class="badge warn">ratify</span>' : '') +
-              (c.after ? '<span class="badge warn">after:' + esc(c.after) + '</span>' : '') +
-              (c.landingPending ? '<span class="badge cyan">landing</span>' : '') +
-              (c.forPerson ? '<span class="person-tag inbox">Inbox:' + esc(c.forPerson) + '</span>' : '') +
-              (c.openBlockers.length || c.unblocks.length || (c.zoneConflicts && c.zoneConflicts.length)
-                ? '<button class="sm" style="margin-left:auto;padding:1px 6px;" title="Abhängigkeiten & Zonen-Konflikte hervorheben" onclick="event.stopPropagation();highlightedCardId=(highlightedCardId===\\'' + esc(c.id) + '\\'?null:\\'' + esc(c.id) + '\\');renderBoard()">⛓</button>'
-                : '') +
-            '</div>' +
-            '<div class="k-card-title">' + esc(c.title) + '</div>' +
-            holderHtml(c.holder) +
-            '<div class="k-card-meta">' +
-              (c.childrenTotal > 0 ? '<span class="badge">' + c.childrenDone + '/' + c.childrenTotal + ' Items</span>' : '') +
-              (c.zoneConflicts && c.zoneConflicts.length > 0 ? '<span class="badge warn" title="' + esc(c.zoneConflicts.map(z => z.displayId + ': ' + z.sharedPaths.join(', ')).join(' | ')) + '">⚠ Zone mit ' + esc(c.zoneConflicts.map(z => z.displayId).join(', ')) + '</span>' : '') +
-              (c.openBlockers.length > 0 ? '<span class="badge err">wartet: ' + esc(c.openBlockers.slice(0, 2).map(b => b.displayId).join(', ')) + (c.openBlockers.length > 2 ? ' +' + (c.openBlockers.length - 2) : '') + '</span>' : '') +
-              (c.unblocks.length > 0 ? '<span class="badge cyan">entsperrt ' + c.unblocks.length + '</span>' : '') +
-              (c.checkResult ? '<span class="badge ' + (c.checkResult === 'pass' ? 'ok' : 'err') + '">check:' + esc(c.checkResult) + '</span>' : '') +
-              c.topics.slice(0, 2).map(t => '<span class="badge">#' + esc(t) + '</span>').join('') +
-            '</div>' +
-            (acts.length ? '<div class="k-actions">' + acts.join('') + '</div>' : '') +
-          '</div>';
-        }).join('')) +
-        footerHint +
-      '</div>' +
-    '</div>';
-  }).join('');
+    let colEl = existingCols.get(col.key);
+    if (!colEl) {
+      colEl = document.createElement('div');
+      colEl.className = 'k-col';
+      colEl.setAttribute('data-col', col.key);
+      colEl.innerHTML = '<div class="k-col-head"></div><div class="k-col-body"></div>';
+      existingCols.set(col.key, colEl);
+    }
+    if (gridEl.children[colIdx] !== colEl) {
+      gridEl.insertBefore(colEl, gridEl.children[colIdx] || null);
+    }
+
+    const headEl = colEl.querySelector('.k-col-head');
+    setHtmlIfChanged(headEl,
+      '<span class="k-col-title"><span class="k-dot" style="background:' + col.color + '"></span>' + esc(colLabel) + '</span>' +
+      '<span class="badge">' + list.length + '</span>'
+    );
+
+    const bodyEl = colEl.querySelector('.k-col-body');
+    const prevScrollTop = bodyEl.scrollTop;
+
+    const existingCards = new Map();
+    let emptyEl = null;
+    let footerEl = null;
+    for (const child of Array.from(bodyEl.children)) {
+      const cid = child.getAttribute('data-card-id');
+      if (cid) existingCards.set(cid, child);
+      else if (child.hasAttribute('data-k-empty')) emptyEl = child;
+      else if (child.hasAttribute('data-k-footer')) footerEl = child;
+      else child.remove();
+    }
+
+    const wantedIds = new Set(list.map(c => c.id));
+    for (const [cid, cardEl] of existingCards.entries()) {
+      if (!wantedIds.has(cid)) {
+        cardEl.remove();
+        existingCards.delete(cid);
+      }
+    }
+
+    if (list.length === 0) {
+      if (!emptyEl) {
+        emptyEl = document.createElement('div');
+        emptyEl.setAttribute('data-k-empty', '1');
+        emptyEl.className = 'muted';
+        emptyEl.style.cssText = 'padding:8px 4px;font-size:12px;';
+        bodyEl.insertBefore(emptyEl, bodyEl.firstChild);
+      }
+      const emptyTxt = L('Leer', 'Empty');
+      if (emptyEl.textContent !== emptyTxt) emptyEl.textContent = emptyTxt;
+    } else {
+      if (emptyEl) emptyEl.remove();
+      list.forEach((c, idx) => {
+        let hlCls = '';
+        if (hlCard) {
+          if (c.id === hlCard.id) hlCls = ' hl-selected';
+          else if (conflictSet.has(c.id)) hlCls = ' hl-conflict';
+          else if (blockerSet.has(c.id)) hlCls = ' hl-blocker';
+          else if (unblocksSet.has(c.id)) hlCls = ' hl-unblocks';
+          else hlCls = ' hl-dim';
+        }
+        const cls = 'k-card' + hlCls;
+        const innerHtml = buildCardInnerHtml(c);
+        let cardEl = existingCards.get(c.id);
+        if (!cardEl) {
+          cardEl = document.createElement('div');
+          cardEl.className = cls;
+          cardEl.setAttribute('data-card-id', c.id);
+          cardEl.onmouseenter = () => onCardHover(c.id);
+          cardEl.onmouseleave = () => onCardHoverEnd(c.id);
+          cardEl.onclick = () => openDrawer(c.id);
+          cardEl.innerHTML = innerHtml;
+          cardEl._lastHtml = innerHtml;
+          existingCards.set(c.id, cardEl);
+        } else {
+          if (cardEl.className !== cls) cardEl.className = cls;
+          setHtmlIfChanged(cardEl, innerHtml);
+        }
+        if (bodyEl.children[idx] !== cardEl) {
+          bodyEl.insertBefore(cardEl, bodyEl.children[idx] || null);
+        }
+      });
+    }
+
+    if (footerText) {
+      if (!footerEl) {
+        footerEl = document.createElement('div');
+        footerEl.setAttribute('data-k-footer', '1');
+        footerEl.className = 'muted';
+        footerEl.style.cssText = 'font-size:11px;padding:4px 6px;';
+        bodyEl.appendChild(footerEl);
+      }
+      if (footerEl.textContent !== footerText) footerEl.textContent = footerText;
+      if (bodyEl.lastElementChild !== footerEl) bodyEl.appendChild(footerEl);
+    } else if (footerEl) {
+      footerEl.remove();
+    }
+
+    if (bodyEl.scrollTop !== prevScrollTop) bodyEl.scrollTop = prevScrollTop;
+  });
+
+  if (gridEl.scrollLeft !== prevGridScrollLeft) gridEl.scrollLeft = prevGridScrollLeft;
 }
 
 async function openDrawer(id) {
+  const switchedCard = drawerCardId !== id;
   drawerCardId = id;
+  hoveredCardId = null;
   highlightedCardId = id;
-  renderBoard();
+  applyCardHighlights();
   document.getElementById('drawerBackdrop').classList.add('open');
   document.getElementById('detailDrawer').classList.add('open');
+  if (switchedCard) {
+    const body = document.getElementById('drawerBody');
+    if (body) { body.scrollTop = 0; body._lastHtml = null; }
+  }
   const card = (boardState?.cards || []).find(x => x.id === id);
   if (card?.type === 'decision' && !decisionsState) {
     void loadDecisions(true);
   }
   renderDrawer();
-  if (!detailCache.has(id)) {
-    detailCache.set(id, { loading: true });
+  const existing = detailCache.get(id);
+  const staleCache = !existing || (!existing.loading && (!existing._fetchedAt || (Date.now() - existing._fetchedAt) > 15_000));
+  if (staleCache) {
+    if (!existing) detailCache.set(id, { loading: true });
     renderDrawer();
     try {
       const res = await api('/api/item/' + encodeURIComponent(id) + (selectedSession ? '?session=' + encodeURIComponent(selectedSession) : ''));
+      res._fetchedAt = Date.now();
       detailCache.set(id, res);
     } catch (err) {
-      detailCache.set(id, { error: err.message });
+      if (!existing) detailCache.set(id, { error: err.message });
     }
     if (drawerCardId === id) renderDrawer();
   }
 }
 
 function closeDrawer() {
+  if (highlightedCardId === drawerCardId) highlightedCardId = null;
+  hoveredCardId = null;
   drawerCardId = null;
   document.getElementById('drawerBackdrop').classList.remove('open');
   document.getElementById('detailDrawer').classList.remove('open');
+  if (boardState) applyCardHighlights();
 }
 
 function renderDrawer() {
@@ -2167,22 +3602,23 @@ function renderDrawer() {
       : '<div class="muted">Lade Details…</div>';
     return;
   }
-  document.getElementById('drawerTitle').textContent = c.title;
+  document.getElementById('drawerTitle').textContent = tx(c.title, c.id, true);
   document.getElementById('drawerTopMeta').innerHTML =
     '<span class="id-tag">' + esc(c.id) + '</span>' +
     '<span class="badge">P' + esc(c.priority) + '</span>' +
     '<span class="badge">' + esc(typeLabel(c.type)) + '</span>' +
     '<span class="badge cyan">' + esc(c.status) + '</span>' +
     (c.queue ? '<span class="badge">queue:' + esc(c.queue) + '</span>' : '') +
-    (c.milestoneTitle ? '<span class="badge lime">' + esc(c.milestoneTitle.split(':')[0]) + '</span>' : '') +
-    c.topics.map(t => '<span class="badge">#' + esc(t) + '</span>').join('');
+    (c.milestoneTitle ? '<span class="badge lime">' + esc(tx(c.milestoneTitle.split(':')[0], c.id)) + '</span>' : '') +
+    c.topics.map(t => '<span class="badge">#' + esc(t) + '</span>').join('') +
+    origToggleBtnHtml(c.id);
 
   // For decisions, reuse the rich structured decision context renderer + link to full Entscheidungen tab.
   if (c.type === 'decision') {
     const dec = (decisionsState?.decisions || []).find(x => x.id === c.id);
     if (dec) {
       document.getElementById('drawerBody').innerHTML =
-        '<div class="k-actions"><button class="primary sm" onclick="openDecisionInTab(\\'' + esc(c.id) + '\\')">Im Tab „Entscheidungen“ öffnen →</button></div>' +
+        '<div class="k-actions"><button class="primary sm" onclick="openDecisionInTab(\\'' + esc(c.id) + '\\')">' + L('Im Tab „Entscheidungen“ öffnen →', 'Open in Decisions tab →') + '</button></div>' +
         renderDecisionBodyHtml(dec, 'drawer');
       return;
     }
@@ -2190,7 +3626,27 @@ function renderDrawer() {
 
   const sections = [];
   if (c.holder) {
-    sections.push('<div><div class="drawer-sec-title">Aktive Bearbeitung</div>' + holderHtml(c.holder) + '</div>');
+    const isPassiveLeadHold = Boolean(c.column === 'review' && c.holder.role === 'lead' && !c.reviewActivity?.leadReview?.active);
+    const secTitle = isPassiveLeadHold
+      ? L('Board-Claim (Review-Lifecycle)', 'Board claim (review lifecycle)')
+      : L('Aktive Bearbeitung', 'Active work');
+    sections.push('<div><div class="drawer-sec-title">' + secTitle + '</div>' + holderHtml(c.holder, c) + '</div>');
+  }
+  const drawerRevBox = reviewActivityBoxHtml(c, { detailed: true });
+  if (drawerRevBox) {
+    sections.push('<div><div class="drawer-sec-title">' + L('Read-Only-Review (Codex)', 'Read-only review (Codex)') + '</div>' + drawerRevBox + '</div>');
+  }
+  const drawerQBox = queueBoxHtml(c.id);
+  if (drawerQBox) {
+    sections.push('<div><div class="drawer-sec-title">' + L('Working Queue / Refresh-Status', 'Working Queue / Refresh status') + '</div>' + drawerQBox + '</div>');
+  }
+  const drawerReturnBox = returnStatusBoxHtml(c, { detailed: true });
+  if (drawerReturnBox) {
+    sections.push('<div><div class="drawer-sec-title">' + L('Return- / Nachbesserungs-Status', 'Return / Repair status') + '</div>' + drawerReturnBox + '</div>');
+  }
+  const drawerCheckFail = checkFailBoxHtml(c);
+  if (drawerCheckFail) {
+    sections.push('<div><div class="drawer-sec-title" style="color:var(--red);">' + L('Check-Fehler (checks:fail)', 'Check failure (checks:fail)') + '</div>' + drawerCheckFail + '</div>');
   }
   // 1-click Team assignment (route / send) for top-level open items on shared boards
   if (c.level === 'top' && c.column !== 'done' && c.column !== 'deferred') {
@@ -2198,26 +3654,26 @@ function renderDrawer() {
     const people = knownPeople();
     const btns = [];
     for (const p of people) {
-      if (c.queue !== p) btns.push('<button class="sm" onclick="assignItem(\\'' + esc(c.id) + '\\', \\'route\\', ' + esc(JSON.stringify(p)) + ')">→ In Queue ' + esc(p) + '</button>');
+      if (c.queue !== p) btns.push('<button class="sm" onclick="assignItem(\\'' + esc(c.id) + '\\', \\'route\\', ' + esc(JSON.stringify(p)) + ')">→ Queue ' + esc(p) + '</button>');
     }
     for (const p of people.filter(x => x !== me)) {
-      btns.push('<button class="sm warn" onclick="assignItem(\\'' + esc(c.id) + '\\', \\'send\\', ' + esc(JSON.stringify(p)) + ')">✉ In Inbox ' + esc(p) + ' senden</button>');
+      btns.push('<button class="sm warn" onclick="assignItem(\\'' + esc(c.id) + '\\', \\'send\\', ' + esc(JSON.stringify(p)) + ')">✉ ' + L('In Inbox ', 'Send to Inbox ') + esc(p) + '</button>');
     }
     if (btns.length) {
-      sections.push('<div><div class="drawer-sec-title">Team-Zuweisung (Shared Board)</div><div class="k-actions">' + btns.join('') + '</div></div>');
+      sections.push('<div><div class="drawer-sec-title">' + L('Team-Zuweisung (Shared Board)', 'Team Assignment (Shared Board)') + '</div><div class="k-actions">' + btns.join('') + '</div></div>');
     }
   }
   if (c.zoneConflicts && c.zoneConflicts.length > 0) {
     const me = state?.syncStatus?.person || null;
-    sections.push('<div><div class="drawer-sec-title" style="color:var(--yellow);">⚠ Zonen-Überschneidungen ohne Wartekante (' + c.zoneConflicts.length + ')</div>' +
+    sections.push('<div><div class="drawer-sec-title" style="color:var(--yellow);">⚠ ' + L('Zonen-Überschneidungen ohne Wartekante', 'Zone overlaps without wait edge') + ' (' + c.zoneConflicts.length + ')</div>' +
       c.zoneConflicts.map(z =>
         '<div class="dec-section" style="border-color:rgba(251,191,36,0.45);margin-bottom:6px;cursor:pointer;" onclick="openDrawer(\\'' + esc(z.id) + '\\')">' +
           '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px;">' +
             '<span class="id-tag">' + esc(z.displayId) + '</span>' +
-            (z.queue ? '<span class="person-tag' + (z.queue !== me ? ' patrick' : '') + '">' + esc(z.queue) + '</span>' : '') +
-            '<strong>' + esc(z.title) + '</strong>' +
+            (z.queue ? '<span class="person-tag' + (z.queue !== me ? ' other' : '') + '">' + esc(z.queue) + '</span>' : '') +
+            '<strong>' + esc(tx(z.title, c.id)) + '</strong>' +
           '</div>' +
-          '<div style="font-family:var(--mono);font-size:11px;color:var(--yellow);">Geteilte Dateien: ' + esc(z.sharedPaths.join(', ')) + '</div>' +
+          '<div style="font-family:var(--mono);font-size:11px;color:var(--yellow);">' + L('Geteilte Dateien: ', 'Shared files: ') + esc(z.sharedPaths.join(', ')) + '</div>' +
         '</div>'
       ).join('') +
     '</div>');
@@ -2225,30 +3681,36 @@ function renderDrawer() {
   if (c.type === 'change-request') {
     const btns = [];
     if (c.column === 'ready') btns.push('<button class="sm" onclick="pushFromBoard(\\'' + esc(c.id) + '\\', \\'implement\\')">Push → Impl</button>');
-    if (c.column === 'review') btns.push('<button class="sm" onclick="pushFromBoard(\\'' + esc(c.id) + '\\', \\'review\\')">Push → Review</button>');
-    if (c.crActions?.open) btns.push('<button class="sm" onclick="openCr(\\'' + esc(c.id) + '\\')">Open Worktree</button>');
-    if (c.crActions?.canUpdate) btns.push('<button class="sm" onclick="doRefreshCr(\\'' + esc(c.id) + '\\')">Refresh</button>');
+    if (c.column === 'review') {
+      const leadBusy = Boolean(c.reviewActivity?.leadReview?.active);
+      if (c.reviewActivity?.phase === 'ready_for_lead' && !leadBusy) {
+        btns.push('<button class="sm primary" onclick="pushFromBoard(\\'' + esc(c.id) + '\\', \\'lead-review\\')">Push → Lead-Review</button>');
+      }
+      btns.push('<button class="sm" onclick="pushFromBoard(\\'' + esc(c.id) + '\\', \\'review\\')">Push → 1. Review</button>');
+    }
+    if (c.crActions?.open) btns.push('<button class="sm" onclick="openCr(\\'' + esc(c.id) + '\\')">Open Review</button>');
+    if (c.crActions?.canUpdate) btns.push(refreshBtnHtml(c.id));
     if (c.crActions?.canAccept && c.crActions.acceptCmd) btns.push('<button class="sm primary" onclick="sendCmd(' + esc(JSON.stringify(c.crActions.acceptCmd)) + ', true)">Accept</button>');
-    if (c.crActions?.accepting && c.crActions.returnCmd) btns.push('<button class="sm warn" onclick="sendCmd(' + esc(JSON.stringify(c.crActions.returnCmd)) + ')">Return</button>');
+    if (c.crActions?.accepting && c.crActions.returnCmd) btns.push('<button class="sm warn" onclick="sendReturnCmd(' + esc(JSON.stringify(c.id)) + ', ' + esc(JSON.stringify(c.crActions.returnCmd)) + ', ' + esc(JSON.stringify(c.status)) + ', \\'\\')">Return</button>');
     if (btns.length) sections.push('<div class="k-actions">' + btns.join('') + '</div>');
   }
   if (c.openBlockers.length > 0) {
-    sections.push('<div><div class="drawer-sec-title">Wartet auf (' + c.openBlockers.length + ')</div>' +
-      c.openBlockers.map(b => '<span class="dep-chip" onclick="openDrawer(\\'' + esc(b.id) + '\\')"><span class="id-tag">' + esc(b.displayId) + '</span><span>' + esc(b.title) + '</span></span>').join('') +
+    sections.push('<div><div class="drawer-sec-title">' + L('Wartet auf', 'Waits on') + ' (' + c.openBlockers.length + ')</div>' +
+      c.openBlockers.map(b => '<span class="dep-chip" onclick="openDrawer(\\'' + esc(b.id) + '\\')"><span class="id-tag">' + esc(b.displayId) + '</span><span>' + esc(tx(b.title, c.id)) + '</span></span>').join('') +
     '</div>');
   }
   if (c.unblocks.length > 0) {
-    sections.push('<div><div class="drawer-sec-title">Entsperrt (' + c.unblocks.length + ')</div>' +
-      c.unblocks.map(u => '<span class="dep-chip" onclick="openDrawer(\\'' + esc(u.id) + '\\')"><span class="id-tag">' + esc(u.displayId) + '</span><span>' + esc(u.title) + '</span></span>').join('') +
+    sections.push('<div><div class="drawer-sec-title">' + L('Entsperrt', 'Unblocks') + ' (' + c.unblocks.length + ')</div>' +
+      c.unblocks.map(u => '<span class="dep-chip" onclick="openDrawer(\\'' + esc(u.id) + '\\')"><span class="id-tag">' + esc(u.displayId) + '</span><span>' + esc(tx(u.title, c.id)) + '</span></span>').join('') +
     '</div>');
   }
   if (c.children.length > 0) {
-    sections.push('<div><div class="drawer-sec-title">Unter-Items (' + c.childrenDone + '/' + c.childrenTotal + ' erledigt)</div>' +
+    sections.push('<div><div class="drawer-sec-title">' + L('Unter-Items', 'Child Items') + ' (' + c.childrenDone + '/' + c.childrenTotal + ' ' + L('erledigt', 'done') + ')</div>' +
       c.children.map(ch =>
         '<div class="item-row" onclick="openDrawer(\\'' + esc(ch.id) + '\\')">' +
           '<span class="badge ' + (ch.status === 'closed' ? 'ok' : 'warn') + '">' + esc(ch.status) + '</span>' +
           '<span class="id-tag">' + esc(ch.displayId) + '</span>' +
-          '<span style="flex:1">' + esc(ch.title) + '</span>' +
+          '<span style="flex:1">' + esc(tx(ch.title, c.id)) + '</span>' +
           (ch.assignee ? '<span class="badge cyan">' + esc(ch.assignee) + '</span>' : '') +
         '</div>'
       ).join('') +
@@ -2256,15 +3718,21 @@ function renderDrawer() {
   }
 
   const d = detailCache.get(c.id);
+  if (d && !d.loading && d.reviewReports) {
+    const revReportsHtml = reviewReportsSectionHtml(d, c);
+    if (revReportsHtml) {
+      sections.push('<div><div class="drawer-sec-title">' + L('Review-Berichte & Ergebnisse (Codex & Lead)', 'Review reports & verdicts (Codex & Lead)') + '</div>' + revReportsHtml + '</div>');
+    }
+  }
   if (!d || d.loading) {
-    sections.push('<div><div class="drawer-sec-title">Board-Details</div><div class="detail-box">Lade Beschreibung, Design &amp; Kommentare…</div></div>');
+    sections.push('<div><div class="drawer-sec-title">' + L('Board-Details', 'Board Details') + '</div><div class="detail-box">' + L('Lade Beschreibung, Design & Kommentare…', 'Loading description, design & comments…') + '</div></div>');
   } else if (d.error && !d.plain) {
-    sections.push('<div><div class="drawer-sec-title">Board-Details</div><div class="detail-box" style="color:var(--red)">' + esc(d.error) + '</div></div>');
+    sections.push('<div><div class="drawer-sec-title">' + L('Board-Details', 'Board Details') + '</div><div class="detail-box" style="color:var(--red)">' + esc(d.error) + '</div></div>');
   } else {
-    sections.push('<div><div class="drawer-sec-title">Board-Details (Beschreibung, Design, Kommentare)</div><div class="detail-box">' + esc(d.plain || '') + '</div></div>');
+    sections.push('<div><div class="drawer-sec-title">' + L('Board-Details (Beschreibung, Design, Kommentare)', 'Board Details (Description, Design, Comments)') + '</div><div class="detail-box">' + esc(tx(d.plain || '', c.id, true)) + '</div></div>');
   }
 
-  document.getElementById('drawerBody').innerHTML = sections.join('');
+  setHtmlIfChanged(document.getElementById('drawerBody'), sections.join(''), { keepScroll: true, keepDetails: true });
 }
 
 /* ==================== Entscheidungen (Structured Context + Inline Code) ==================== */
@@ -2377,7 +3845,7 @@ function stageDecisionAnswer(decId) {
   renderDecisions();
 }
 
-function sendSingleDecision(decId) {
+async function sendSingleDecision(decId) {
   const dec = (decisionsState?.decisions || []).find(x => x.id === decId);
   if (!dec) return;
   const txt = buildDecisionAnswerText(dec);
@@ -2385,10 +3853,15 @@ function sendSingleDecision(decId) {
     showToast('Bitte zuerst eine Option wählen oder eine Antwort eingeben.');
     return;
   }
-  void sendCmd('Meine Entscheidung zu ' + txt, false);
+  const fullText = 'Meine Entscheidung zu ' + txt;
+  const res = await sendCmd(fullText, false);
+  if (res) {
+    lastSentByDec.set(decId, { ...res, at: new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) });
+    if (activeTab === 'decisions') renderDecisions();
+  }
 }
 
-function sendStagedDecisions() {
+async function sendStagedDecisions() {
   if (stagedAnswers.size === 0) return;
   const lines = [...stagedAnswers.values()].map((a, i) => {
     const choice = a.optionKey ? ('Option ' + a.optionKey + ' (' + a.optionLabel + ')') : '';
@@ -2396,9 +3869,14 @@ function sendStagedDecisions() {
     return (i + 1) + '. ' + a.id + ': ' + choice + extra;
   });
   const payload = 'Meine Entscheidungen: ' + lines.join(' | ');
-  void sendCmd(payload, true);
-  stagedAnswers.clear();
-  renderDecisions();
+  const res = await sendCmd(payload, true);
+  if (res && res.ok) {
+    for (const id of stagedAnswers.keys()) {
+      lastSentByDec.set(id, { ...res, at: new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) });
+    }
+    stagedAnswers.clear();
+    renderDecisions();
+  }
 }
 
 function renderDecisionBodyHtml(d, mode) {
@@ -2411,52 +3889,60 @@ function renderDecisionBodyHtml(d, mode) {
     const chips = [];
     for (const b of d.blocks) {
       chips.push('<span class="dep-chip" style="border-color:rgba(248,113,113,0.45)" onclick="openCardInBoard(\\'' + esc(b.id) + '\\')">' +
-        '<span class="badge err">blockiert</span>' +
+        '<span class="badge err">' + L('blockiert', 'blocks') + '</span>' +
         '<span class="id-tag">' + esc(b.displayId) + '</span>' +
         '<span class="badge">P' + esc(b.priority) + '</span>' +
-        '<span>' + esc(b.title) + '</span>' +
+        '<span>' + esc(tx(b.title, d.id, true)) + '</span>' +
       '</span>');
     }
     if (d.foundIn) {
       chips.push('<span class="dep-chip" onclick="openCardInBoard(\\'' + esc(d.foundIn.id) + '\\')">' +
-        '<span class="badge cyan">gefunden in</span>' +
+        '<span class="badge cyan">' + L('gefunden in', 'found in') + '</span>' +
         '<span class="id-tag">' + esc(d.foundIn.displayId) + '</span>' +
-        '<span>' + esc(d.foundIn.title) + '</span>' +
+        '<span>' + esc(tx(d.foundIn.title, d.id, true)) + '</span>' +
       '</span>');
     }
     for (const w of d.waitsOn) {
       chips.push('<span class="dep-chip" onclick="openDecisionInTab(\\'' + esc(w.id) + '\\')">' +
-        '<span class="badge warn">wartet auf</span>' +
+        '<span class="badge warn">' + L('wartet auf', 'waits on') + '</span>' +
         '<span class="id-tag">' + esc(w.displayId) + '</span>' +
-        '<span>' + esc(w.title) + '</span>' +
+        '<span>' + esc(tx(w.title, d.id, true)) + '</span>' +
       '</span>');
     }
-    parts.push('<div><div class="drawer-sec-title">Tragweite &amp; betroffene Arbeit</div><div>' + chips.join('') + '</div></div>');
+    parts.push('<div><div class="drawer-sec-title">' + L('Tragweite & betroffene Arbeit', 'Impact & Affected Work') + '</div><div>' + chips.join('') + '</div></div>');
   }
 
   // 2. Question
-  parts.push('<div><div class="drawer-sec-title">Frage</div><div class="dec-question-box">' + formatProse(d.question) + '</div></div>');
+  parts.push('<div><div class="drawer-sec-title">' + L('Frage', 'Question') + '</div><div class="dec-question-box">' + formatProse(tx(d.question, d.id, true)) + '</div></div>');
+
+  // 2b. Recorded Decision (for decided / in_force rulings or partially approved co-decisions)
+  if (d.decisionText) {
+    const isFinal = d.status === 'in_force' || d.status === 'decided';
+    parts.push('<div><div class="drawer-sec-title">' + (isFinal ? L('✓ Beschlossene Entscheidung (', '✓ Decided Ruling (') + esc(d.status) + ')' : L('Zwischenstand / Freigabe', 'Interim Status / Approval')) + '</div><div class="dec-section decided-box">' + formatProse(tx(d.decisionText, d.id, true)) + '</div></div>');
+  }
 
   // 3. Recommendation (highlighted early if present)
   if (d.recommendation) {
-    parts.push('<div><div class="drawer-sec-title">Empfehlung</div><div class="dec-section rec-box">' + formatProse(d.recommendation) + '</div></div>');
+    parts.push('<div><div class="drawer-sec-title">' + L('Empfehlung', 'Recommendation') + '</div><div class="dec-section rec-box">' + formatProse(tx(d.recommendation, d.id, true)) + '</div></div>');
   }
 
   // 4. Options grid
   if (d.options && d.options.length > 0) {
     const gridStyle = mode === 'drawer' ? 'grid-template-columns:1fr;' : '';
-    parts.push('<div><div class="drawer-sec-title">Optionen im Vergleich (klicken zum Auswählen)</div>' +
+    parts.push('<div><div class="drawer-sec-title">' + L('Optionen im Vergleich (klicken zum Auswählen)', 'Options Compared (click to pick)') + '</div>' +
       '<div class="dec-options-grid" style="' + gridStyle + '">' +
         d.options.map(o => {
           const isPicked = picked?.key === o.key;
+          const optLabel = tx(o.label, d.id, true);
+          const optBody = o.body ? tx(o.body, d.id, true) : '';
           return '<div class="dec-opt-card' + (o.recommended ? ' rec' : '') + (isPicked ? ' picked' : '') + '" onclick="pickDecisionOption(\\'' + esc(d.id) + '\\', \\'' + esc(o.key) + '\\', ' + esc(JSON.stringify(o.label)) + ')">' +
             '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
               '<span class="badge ' + (isPicked ? 'lime' : 'cyan') + '">' + esc(o.key) + '</span>' +
-              '<strong style="flex:1">' + esc(o.label) + '</strong>' +
-              (o.recommended ? '<span class="badge lime">Empfohlen</span>' : '') +
-              (isPicked ? '<span class="badge ok">✓ Gewählt</span>' : '') +
+              '<strong style="flex:1">' + esc(optLabel) + '</strong>' +
+              (o.recommended ? '<span class="badge lime">' + L('Empfohlen', 'Recommended') + '</span>' : '') +
+              (isPicked ? '<span class="badge ok">' + L('✓ Gewählt', '✓ Selected') + '</span>' : '') +
             '</div>' +
-            (o.body ? '<div style="font-size:12px;color:#cbd5e1;line-height:1.48;">' + formatProse(o.body) + '</div>' : '') +
+            (optBody ? '<div style="font-size:12px;color:#cbd5e1;line-height:1.48;">' + formatProse(optBody) + '</div>' : '') +
           '</div>';
         }).join('') +
       '</div></div>');
@@ -2464,19 +3950,19 @@ function renderDecisionBodyHtml(d, mode) {
 
   // 5. Scenarios, Root Cause, Premises, Prior Rulings
   if (d.scenarios) {
-    parts.push('<div><div class="drawer-sec-title">Nutzer- &amp; Anwendungsfälle</div><div class="dec-section">' + formatProse(d.scenarios) + '</div></div>');
+    parts.push('<div><div class="drawer-sec-title">' + L('Nutzer- & Anwendungsfälle', 'User & Consumer Scenarios') + '</div><div class="dec-section">' + formatProse(tx(d.scenarios, d.id, true)) + '</div></div>');
   }
   if (d.rootCause) {
-    parts.push('<div><div class="drawer-sec-title">Ursache &amp; Zielzustand</div><div class="dec-section">' + formatProse(d.rootCause) + '</div></div>');
+    parts.push('<div><div class="drawer-sec-title">' + L('Ursache & Zielzustand', 'Root Cause & End State') + '</div><div class="dec-section">' + formatProse(tx(d.rootCause, d.id, true)) + '</div></div>');
   }
   if (d.premises) {
-    parts.push('<div><div class="drawer-sec-title">Ist-Stand &amp; Belege</div><div class="dec-section">' + formatProse(d.premises) + '</div></div>');
+    parts.push('<div><div class="drawer-sec-title">' + L('Ist-Stand & Belege', 'Premises & Evidence') + '</div><div class="dec-section">' + formatProse(tx(d.premises, d.id, true)) + '</div></div>');
   }
   if (d.priorRulings) {
-    parts.push('<div><div class="drawer-sec-title">Geltende Regeln &amp; vorherige Rulings</div><div class="dec-section">' + formatProse(d.priorRulings) + '</div></div>');
+    parts.push('<div><div class="drawer-sec-title">' + L('Geltende Regeln & vorherige Rulings', 'Prior Rulings & Current Authority') + '</div><div class="dec-section">' + formatProse(tx(d.priorRulings, d.id, true)) + '</div></div>');
   }
   for (const sec of d.otherSections || []) {
-    parts.push('<div><div class="drawer-sec-title">' + esc(sec.heading) + '</div><div class="dec-section">' + formatProse(sec.body) + '</div></div>');
+    parts.push('<div><div class="drawer-sec-title">' + esc(tx(sec.heading, d.id, true)) + '</div><div class="dec-section">' + formatProse(tx(sec.body, d.id, true)) + '</div></div>');
   }
 
   // 6. Clickable inline code & doc references
@@ -2496,28 +3982,49 @@ function renderDecisionBodyHtml(d, mode) {
   if (mode === 'tab') {
     if (d.canReply) {
       const curNote = noteByDec.get(d.id) || '';
+      const hasPty = !!state?.targetPty;
+      const sent = lastSentByDec.get(d.id) || null;
       const pickedHint = picked
-        ? '<span class="badge lime">Gewählt: Option ' + esc(picked.key) + ' (' + esc(picked.label) + ')</span>'
-        : '<span class="muted" style="font-size:12px;">Klicke oben eine Option an oder schreibe deine Entscheidung direkt ins Feld:</span>';
+        ? '<span class="badge lime">' + L('Gewählt: Option ', 'Selected: Option ') + esc(picked.key) + ' (' + esc(picked.label) + ')</span>'
+        : '<span class="muted" style="font-size:12px;">' + L('Klicke oben eine Option an oder schreibe deine Entscheidung direkt ins Feld:', 'Click an option above or type your decision below:') + '</span>';
+      const sendBtnLabel = hasPty ? L('An Lead senden ↵', 'Send to Lead ↵') : L('📋 Für Lead kopieren (⌘V)', '📋 Copy for Lead (⌘V)');
+      let sentBox = '';
+      if (sent) {
+        if (sent.mode === 'pty') {
+          sentBox = '<div class="dec-section decided-box" style="font-size:12px;">' +
+            '<strong>✓ ' + L('Direkt an ', 'Sent directly to ') + esc(sent.label) + L(' gesendet', '') + ' (' + esc(sent.at) + ')</strong>' +
+            '<div style="margin-top:4px;font-family:var(--mono);font-size:11px;color:#cbd5e1;white-space:pre-wrap;">' + esc(sent.text) + '</div>' +
+          '</div>';
+        } else if (sent.mode === 'clipboard') {
+          sentBox = '<div class="dec-section rec-box" style="font-size:12px;">' +
+            '<strong>📋 ' + L('In Zwischenablage kopiert', 'Copied to clipboard') + ' (' + esc(sent.at) + ') — ' + L('jetzt im Lead-Terminal mit ⌘V einfügen & Enter drücken', 'paste into Lead terminal and press Enter') + '</strong>' +
+            '<div class="muted" style="margin-top:3px;font-size:11px;">' + L('Direktversand braucht eine über <code>agents wrap</code> gestartete Lead-Session.', 'Direct send requires a Lead session started via <code>agents wrap</code>.') + '</div>' +
+            '<div style="margin-top:5px;font-family:var(--mono);font-size:11px;color:#e2e8f0;background:#0d1118;padding:6px 8px;border-radius:6px;white-space:pre-wrap;">' + esc(sent.text) + '</div>' +
+          '</div>';
+        } else {
+          sentBox = '<div class="err-banner" style="font-size:12px;">' + L('Fehler beim Senden: ', 'Send failed: ') + esc(sent.error || 'unbekannt') + '</div>';
+        }
+      }
       parts.push('<div class="dec-reply-bar">' +
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' + pickedHint +
-          '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + esc(d.id) + '</span>' +
+          '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + (hasPty ? L('● PTY aktiv · ', '● PTY active · ') : L('○ kein PTY (Zwischenablage) · ', '○ no PTY (clipboard) · ')) + esc(d.id) + '</span>' +
         '</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-          '<input type="text" style="flex:1;min-width:220px;" value="' + esc(curNote) + '" placeholder="Zusatz, Bedingung oder eigene Antwort…" oninput="noteByDec.set(\\'' + esc(d.id) + '\\', this.value)" />' +
-          '<button type="button" onclick="stageDecisionAnswer(\\'' + esc(d.id) + '\\')">Vormerken</button>' +
-          '<button type="button" class="primary" onclick="sendSingleDecision(\\'' + esc(d.id) + '\\')">An Lead senden ↵</button>' +
+          '<input type="text" style="flex:1;min-width:220px;" value="' + esc(curNote) + '" placeholder="' + esc(L('Zusatz, Bedingung oder eigene Antwort…', 'Additional note, constraint, or custom answer…')) + '" oninput="noteByDec.set(\\'' + esc(d.id) + '\\', this.value)" />' +
+          '<button type="button" onclick="stageDecisionAnswer(\\'' + esc(d.id) + '\\')">' + L('Vormerken', 'Stage') + '</button>' +
+          '<button type="button" class="primary" onclick="sendSingleDecision(\\'' + esc(d.id) + '\\')">' + sendBtnLabel + '</button>' +
         '</div>' +
+        sentBox +
       '</div>');
     } else {
       const statusMsg = d.status === 'decided'
-        ? 'Bereits entschieden — wartet auf Release-Runde (release-round).'
+        ? L('Bereits entschieden — wartet auf Release-Runde (release-round).', 'Already decided — awaiting release-round.')
         : d.status === 'in_force'
-          ? 'Geltendes Ruling (in_force) — wird in Planung/CRs umgesetzt.'
-          : ('Status: ' + d.status + ' (nicht offen zur Beantwortung).');
+          ? L('Geltendes Ruling (in_force) — wird in Planung/CRs umgesetzt.', 'Ruling in force — applied in planning/CRs.')
+          : ('Status: ' + d.status + ' (' + L('nicht offen zur Beantwortung', 'not open for reply') + ').');
       parts.push('<div class="dec-section" style="border-color:rgba(56,189,248,0.35);font-size:12px;color:var(--muted);">' +
         '<span class="badge cyan" style="margin-right:6px;">' + esc(d.status) + '</span>' +
-        (d.choiceAwaiting ? '<span class="badge warn" style="margin-right:6px;">ratify ausstehend</span>' : '') +
+        (d.choiceAwaiting ? '<span class="badge warn" style="margin-right:6px;">' + L('ratify ausstehend', 'ratify awaiting') + '</span>' : '') +
         esc(statusMsg) +
       '</div>');
     }
@@ -2546,18 +4053,26 @@ async function loadDecisionRaw(id) {
   if (drawerCardId === id) renderDrawer();
 }
 
-function filterDecisions(list) {
+function compareWaveKeys(a, b) {
+  if (a === 'none') return 1;
+  if (b === 'none') return -1;
+  return String(a).localeCompare(String(b), undefined, { numeric: true });
+}
+
+function filterDecisionsByScope(list) {
   const q = decFilter.q.trim().toLowerCase();
   return list.filter(d => {
-    if (decFilter.scope === 'open' && d.status !== 'open') return false;
-    if (decFilter.scope === 'blocking' && d.blocks.length === 0) return false;
+    const isDecided = d.status === 'in_force' || d.status === 'decided';
+    if (decFilter.scope === 'open' && isDecided) return false;
+    if (decFilter.scope === 'decided' && !isDecided) return false;
+    if (decFilter.scope === 'blocking' && (isDecided || d.blocks.length === 0)) return false;
     if (decFilter.scope.startsWith('queue:')) {
       const target = decFilter.scope.slice('queue:'.length);
-      if (d.queue !== target && d.forPerson !== target) return false;
+      if (isDecided || (d.queue !== target && d.forPerson !== target)) return false;
     }
     if (q) {
       const hay = [
-        d.id, d.displayId, d.title, d.question, d.premises || '',
+        d.id, d.displayId, d.title, txCache[uiLang].get(d.title) || '', d.question, txCache[uiLang].get(d.question) || '', d.premises || '', d.waveLabel || '', d.wave ? ('welle ' + d.wave + ' wave ' + d.wave) : '',
         ...(d.topics || []),
         ...(d.blocks || []).map(b => b.id + ' ' + b.title),
         ...(d.sourceRefs || []).map(r => r.path),
@@ -2568,20 +4083,58 @@ function filterDecisions(list) {
   });
 }
 
+function filterDecisions(list) {
+  const scoped = filterDecisionsByScope(list);
+  if (decFilter.wave === 'all') return scoped;
+  if (decFilter.wave === 'none') return scoped.filter(d => !d.wave);
+  return scoped.filter(d => d.wave === decFilter.wave);
+}
+
+function renderDecisionRowHtml(d) {
+  const isActive = d.id === selectedDecisionId;
+  const isStaged = stagedAnswers.has(d.id);
+  const isDecided = d.status === 'in_force' || d.status === 'decided';
+  const prioCls = d.priority <= 1 ? 'err' : (d.priority === 2 ? 'warn' : '');
+  const liveRefCount = (d.sourceRefs || []).filter(r => r.exists).length;
+  return '<div class="dec-row' + (isActive ? ' active' : '') + '" onclick="selectedDecisionId=\\'' + esc(d.id) + '\\';renderDecisions()">' +
+    '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">' +
+      '<span class="id-tag">' + esc(d.displayId) + '</span>' +
+      '<span class="badge ' + prioCls + '">P' + esc(d.priority) + '</span>' +
+      (isDecided ? '<span class="badge ok">✓ ' + esc(d.status) + '</span>' : '') +
+      (d.choiceAwaiting ? '<span class="badge warn">ratify</span>' : '') +
+      (d.wave && !decFilter.groupByWave ? '<span class="badge cyan">' + esc(waveChipLoc(d.wave)) + '</span>' : '') +
+      (d.inActiveRound ? '<span class="badge lime">' + L('Aktive Runde', 'Active Round') + '</span>' : '') +
+      (d.blocks.length > 0 ? '<span class="badge err">' + L('blockiert ', 'blocks ') + d.blocks.length + '</span>' : '') +
+      (d.queue ? '<span class="badge">' + esc(d.queue) + '</span>' : '') +
+      (d.forPerson ? '<span class="badge warn">for:' + esc(d.forPerson) + '</span>' : '') +
+      (isStaged ? '<span class="badge ok" style="margin-left:auto;">' + L('✓ vorgemerkt', '✓ staged') + '</span>' : '') +
+    '</div>' +
+    '<div style="font-weight:600;font-size:12.5px;line-height:1.35;">' + esc(tx(d.title)) + '</div>' +
+    '<div style="display:flex;gap:5px;flex-wrap:wrap;font-size:11px;color:var(--muted);">' +
+      (d.options.length > 0 ? '<span>' + d.options.length + ' ' + L('Optionen', 'options') + '</span>' : '') +
+      (liveRefCount > 0 ? '<span>· 📄 ' + liveRefCount + ' ' + L('Code-Belege', 'code refs') + '</span>' : '') +
+      (d.milestoneTitle ? '<span>· ' + esc(d.milestoneTitle.split(':')[0]) + '</span>' : '') +
+    '</div>' +
+  '</div>';
+}
+
 function renderDecisions() {
   const filterBar = document.getElementById('decFilterBar');
   if (filterBar) {
     const queues = decisionsState?.queues || [];
     const btns = [
-      { key: 'all', label: 'Alle' },
-      { key: 'open', label: 'Offen' + (decisionsState ? ' (' + decisionsState.counts.open + ')' : '') },
-      { key: 'blocking', label: 'Blockiert Arbeit' },
+      { key: 'open', label: L('Offen', 'Open') + (decisionsState ? ' (' + decisionsState.counts.open + ')' : '') },
+      { key: 'blocking', label: L('Blockiert', 'Blocking') },
       ...queues.map(q => ({ key: 'queue:' + q, label: q })),
+      { key: 'decided', label: L('Beschlossen', 'Decided') },
+      { key: 'all', label: L('Alle', 'All') },
     ];
     filterBar.innerHTML = btns.map(b =>
       '<button class="sm' + (decFilter.scope === b.key ? ' primary' : '') + '" onclick="decFilter.scope=' + esc(JSON.stringify(b.key)) + ';renderDecisions()">' + esc(b.label) + '</button>'
     ).join('');
   }
+  const grpBtn = document.getElementById('decGroupWaveBtn');
+  if (grpBtn) grpBtn.classList.toggle('primary', !!decFilter.groupByWave);
 
   const batchEl = document.getElementById('decBatchBanner');
   if (stagedAnswers.size > 0) {
@@ -2603,49 +4156,85 @@ function renderDecisions() {
     return;
   }
 
-  const filtered = filterDecisions(decisionsState.decisions || []);
-  document.getElementById('decCountMeta').textContent = filtered.length + ' / ' + decisionsState.counts.total + ' (' + decisionsState.counts.blocking + ' blockierend)';
+  const allDecisions = decisionsState.decisions || [];
+  const scoped = filterDecisionsByScope(allDecisions);
+
+  // Build live wave counts for the active scope (only show wave bar/grouping when any decision carries a wave label).
+  const hasWaves = scoped.some(d => Boolean(d.wave));
+  const waveCounts = new Map();
+  for (const d of scoped) {
+    const k = d.wave || 'none';
+    waveCounts.set(k, (waveCounts.get(k) || 0) + 1);
+  }
+  const waveKeys = [...waveCounts.keys()].sort(compareWaveKeys);
+  if (decFilter.wave !== 'all' && (!hasWaves || !waveCounts.has(decFilter.wave))) {
+    decFilter.wave = 'all';
+  }
+  const waveBarEl = document.getElementById('decWaveBar');
+  if (waveBarEl) {
+    if (!hasWaves) {
+      waveBarEl.innerHTML = '';
+      waveBarEl.style.display = 'none';
+    } else {
+      waveBarEl.style.display = 'flex';
+      const chips = [
+        '<button class="dec-wave-chip' + (decFilter.wave === 'all' ? ' active' : '') + '" onclick="decFilter.wave=\\'all\\';renderDecisions()">' + L('Alle Wellen', 'All Waves') + ' <span>(' + scoped.length + ')</span></button>',
+        ...waveKeys.map(k => {
+          const lbl = waveChipLoc(k);
+          return '<button class="dec-wave-chip' + (decFilter.wave === k ? ' active' : '') + '" onclick="decFilter.wave=\\'' + esc(k) + '\\';renderDecisions()">' + esc(lbl) + ' <span>(' + (waveCounts.get(k) || 0) + ')</span></button>';
+        }),
+      ];
+      waveBarEl.innerHTML = chips.join('');
+    }
+  }
+  if (grpBtn) grpBtn.style.display = hasWaves ? '' : 'none';
+
+  const filtered = filterDecisions(allDecisions);
+  const openTotal = typeof decisionsState.counts.open === 'number' ? decisionsState.counts.open : decisionsState.counts.total;
+  document.getElementById('decCountMeta').textContent = filtered.length + ' / ' + openTotal + ' ' + L('offen', 'open');
 
   if (filtered.length > 0 && (!selectedDecisionId || !filtered.some(d => d.id === selectedDecisionId))) {
     // Keep currently selected if it exists in full list, else pick first filtered.
-    if (!selectedDecisionId || !(decisionsState.decisions || []).some(d => d.id === selectedDecisionId)) {
+    if (!selectedDecisionId || !allDecisions.some(d => d.id === selectedDecisionId)) {
       selectedDecisionId = filtered[0].id;
     }
   }
 
-  document.getElementById('decList').innerHTML = filtered.length === 0
-    ? '<div class="muted" style="padding:10px;">Keine offenen Entscheidungen für diesen Filter.</div>'
-    : filtered.map(d => {
-      const isActive = d.id === selectedDecisionId;
-      const isStaged = stagedAnswers.has(d.id);
-      const prioCls = d.priority <= 1 ? 'err' : (d.priority === 2 ? 'warn' : '');
-      const liveRefCount = (d.sourceRefs || []).filter(r => r.exists).length;
-      return '<div class="dec-row' + (isActive ? ' active' : '') + '" onclick="selectedDecisionId=\\'' + esc(d.id) + '\\';renderDecisions()">' +
-        '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">' +
-          '<span class="id-tag">' + esc(d.displayId) + '</span>' +
-          '<span class="badge ' + prioCls + '">P' + esc(d.priority) + '</span>' +
-          (d.status !== 'open' ? '<span class="badge cyan">' + esc(d.status) + '</span>' : '') +
-          (d.choiceAwaiting ? '<span class="badge warn">ratify</span>' : '') +
-          (d.inActiveRound ? '<span class="badge lime">Aktive Runde</span>' : '') +
-          (d.blocks.length > 0 ? '<span class="badge err">blockiert ' + d.blocks.length + '</span>' : '') +
-          (d.forPerson ? '<span class="badge warn">for:' + esc(d.forPerson) + '</span>' : '') +
-          (isStaged ? '<span class="badge ok" style="margin-left:auto;">✓ vorgemerkt</span>' : '') +
-        '</div>' +
-        '<div style="font-weight:600;font-size:12.5px;line-height:1.35;">' + esc(d.title) + '</div>' +
-        '<div style="display:flex;gap:5px;flex-wrap:wrap;font-size:11px;color:var(--muted);">' +
-          (d.options.length > 0 ? '<span>' + d.options.length + ' Optionen</span>' : '') +
-          (liveRefCount > 0 ? '<span>· 📄 ' + liveRefCount + ' Code-Belege</span>' : '') +
-          (d.milestoneTitle ? '<span>· ' + esc(d.milestoneTitle.split(':')[0]) + '</span>' : '') +
-        '</div>' +
-      '</div>';
-    }).join('');
+  const listEl = document.getElementById('decList');
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<div class="muted" style="padding:10px;">' + L('Keine Entscheidungen für diesen Filter.', 'No decisions match this filter.') + '</div>';
+  } else if (hasWaves && decFilter.groupByWave && decFilter.wave === 'all') {
+    const groups = new Map();
+    for (const d of filtered) {
+      const k = d.wave || 'none';
+      if (!groups.has(k)) {
+        groups.set(k, { key: k, label: waveLabelLoc(d.wave, d.waveLabel), items: [] });
+      }
+      groups.get(k).items.push(d);
+    }
+    const sortedGroups = [...groups.values()].sort((a, b) => compareWaveKeys(a.key, b.key));
+    listEl.innerHTML = sortedGroups.map(g =>
+      '<div class="dec-wave-group-head">' +
+        '<span>' + esc(g.label) + '</span>' +
+        '<span class="badge">' + g.items.length + '</span>' +
+      '</div>' +
+      g.items.map(renderDecisionRowHtml).join('')
+    ).join('');
+  } else {
+    listEl.innerHTML = filtered.map(renderDecisionRowHtml).join('');
+  }
 
-  const cur = (decisionsState.decisions || []).find(d => d.id === selectedDecisionId) || filtered[0] || null;
+  const cur = allDecisions.find(d => d.id === selectedDecisionId) || filtered[0] || null;
   const pane = document.getElementById('decDetailPane');
   if (!cur) {
-    pane.innerHTML = '<div class="muted">Keine offene Entscheidung ausgewählt.</div>';
+    pane.innerHTML = '<div class="muted">' + L('Keine Entscheidung ausgewählt.', 'No decision selected.') + '</div>';
+    pane.dataset.renderedId = '';
     return;
   }
+
+  const sameItem = pane.dataset.renderedId === cur.id;
+  const prevScrollTop = sameItem ? pane.scrollTop : 0;
+  pane.dataset.renderedId = cur.id;
 
   pane.innerHTML =
     '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border);padding-bottom:10px;">' +
@@ -2653,25 +4242,30 @@ function renderDecisions() {
         '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">' +
           '<span class="id-tag">' + esc(cur.id) + '</span>' +
           '<span class="badge">P' + esc(cur.priority) + '</span>' +
-          '<span class="badge cyan">' + esc(cur.status) + '</span>' +
+          '<span class="badge ' + ((cur.status === 'in_force' || cur.status === 'decided') ? 'ok' : 'cyan') + '">' + esc(cur.status) + '</span>' +
+          (cur.wave ? '<span class="badge lime">' + esc(waveLabelLoc(cur.wave, cur.waveLabel)) + '</span>' : '') +
           (cur.queue ? '<span class="badge">queue:' + esc(cur.queue) + '</span>' : '') +
           (cur.forPerson ? '<span class="badge warn">for:' + esc(cur.forPerson) + '</span>' : '') +
-          (cur.milestoneTitle ? '<span class="badge lime">' + esc(cur.milestoneTitle.split(':')[0]) + '</span>' : '') +
-          cur.topics.map(t => '<span class="badge">#' + esc(t) + '</span>').join('') +
+          (cur.milestoneTitle ? '<span class="badge">' + esc(cur.milestoneTitle.split(':')[0]) + '</span>' : '') +
+          cur.topics.filter(t => !/^(?:welle|wave)-/i.test(t)).map(t => '<span class="badge">#' + esc(t) + '</span>').join('') +
         '</div>' +
-        '<div style="font-size:16px;font-weight:700;line-height:1.3;">' + esc(cur.title) + '</div>' +
+        '<div style="font-size:16px;font-weight:700;line-height:1.3;">' + esc(tx(cur.title, cur.id, true)) + '</div>' +
       '</div>' +
       '<div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0;">' +
+        origToggleBtnHtml(cur.id) +
         knownPeople().map(p =>
           '<button class="sm" onclick="assignItem(\\'' + esc(cur.id) + '\\', \\'route\\', ' + esc(JSON.stringify(p)) + ')">→ ' + esc(p) + '</button>'
         ).join('') +
-        '<button class="sm" onclick="openCardInBoard(\\'' + esc(cur.id) + '\\')">Im Board</button>' +
+        '<button class="sm" onclick="openCardInBoard(\\'' + esc(cur.id) + '\\')">' + L('Im Board', 'In Board') + '</button>' +
       '</div>' +
     '</div>' +
     renderDecisionBodyHtml(cur, 'tab');
+  pane.scrollTop = prevScrollTop;
 }
 
 /* ==================== Live SSE Auto-Refresh ==================== */
+
+let serverBootId = null;
 
 function connectLiveEvents() {
   const badge = document.getElementById('liveBadge');
@@ -2680,8 +4274,26 @@ function connectLiveEvents() {
     es.onopen = () => {
       if (badge) { badge.className = 'live-pill'; badge.textContent = '● Live'; }
     };
+    es.addEventListener('ready', ev => {
+      try {
+        const d = JSON.parse(ev.data);
+        if (d.bootId) {
+          if (serverBootId && serverBootId !== d.bootId) {
+            showToast('↻ Console-Server aktualisiert — bitte kurz neu laden (⌘R) für neue UI');
+          }
+          serverBootId = d.bootId;
+        }
+      } catch {}
+      void refreshActive(true);
+    });
     es.addEventListener('change', () => {
       void refreshActive(true);
+    });
+    es.addEventListener('queue', ev => {
+      try {
+        const nextQueue = JSON.parse(ev.data);
+        applyWorkingQueueUpdate(nextQueue);
+      } catch {}
     });
     es.onerror = () => {
       if (badge) { badge.className = 'live-pill off'; badge.textContent = '○ Reconnect…'; }
@@ -3497,6 +5109,8 @@ async function openCrReviewModal(id) {
   document.getElementById('crDiffBar').innerHTML = '';
   document.getElementById('crDiffScroll').innerHTML = '<div class="muted" style="padding:20px;">Lade Change Request…</div>';
 
+  const prevDone = (workingQueue?.recent || []).find(j => j.itemId === id && j.kind === 'refresh' && j.finishedAt);
+  crRev._lastReloadedRefreshId = prevDone ? prevDone.id : null;
   await loadCrOverview(id, null);
 }
 
@@ -3708,7 +5322,7 @@ async function returnCurrentCr() {
   const lines = [cr?.commands?.return || ('Rückgabe / Nachbesserung für CR ' + ov.id + ' (' + ov.title + '):')];
   if (overall) lines.push('Zusammenfassung: ' + overall);
   for (const n of notes) lines.push('- ' + n.path + ':' + n.line + ' (' + (n.side === 'left' ? 'Vorher' : 'Nachher') + '): ' + n.text);
-  await sendCmd(lines.join('\\n'), false, null, { paste: true });
+  await sendReturnCmd(ov.id, lines.join('\\n'), ov.status, overall || (notes[0] ? (notes[0].path + ':' + notes[0].line + ' ' + notes[0].text) : ''), { paste: true });
   closeCrReviewModal();
 }
 
@@ -3726,24 +5340,36 @@ function renderCrHeader() {
       ? '<span class="badge warn">⚠ ' + ov.branch.behindMainCount + ' hinter ' + esc(ov.branch.baseRef) + '</span>'
       : '<span class="badge ok">aktuell auf ' + esc(ov.branch.baseRef) + '</span>';
 
+  const crRevBadge = ov.reviewActivity?.phase === 'ready_for_lead'
+    ? '<span class="badge cyan">✓ 1. Review erledigt · bereit für Lead</span>'
+    : ov.reviewActivity?.phase === 'running'
+      ? '<span class="badge warn">⟳ 1. Review läuft</span>'
+      : ov.reviewActivity?.phase === 'abandoned'
+        ? '<span class="badge err">⚠ 1. Review ohne Bericht</span>'
+        : ov.reviewActivity?.phase === 'stale'
+          ? '<span class="badge warn">↺ 1. Review veraltet</span>'
+          : '';
+
   el.innerHTML =
     '<span class="id-tag">' + esc(ov.displayId) + '</span>' +
-    '<strong style="font-size:13.5px;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(ov.title) + '">' + esc(ov.title) + '</strong>' +
+    '<strong style="font-size:13.5px;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(ov.title) + '">' + esc(tx(ov.title, ov.id, true)) + '</strong>' +
     statusBadge +
+    crRevBadge +
     branchBadge +
     (ov.checkResult ? '<span class="badge ' + (ov.checkResult === 'pass' ? 'ok' : 'err') + '">Check: ' + esc(ov.checkResult) + '</span>' : '') +
-    '<span class="badge" style="font-family:var(--mono);"><span style="color:var(--green);">+' + ov.stats.additions + '</span> <span style="color:var(--red);">-' + ov.stats.deletions + '</span> · ' + ov.stats.fileCount + ' Dateien</span>' +
+    '<span class="badge" style="font-family:var(--mono);"><span style="color:var(--green);">+' + ov.stats.additions + '</span> <span style="color:var(--red);">-' + ov.stats.deletions + '</span> · ' + ov.stats.fileCount + ' ' + L('Dateien', 'files') + '</span>' +
     '<span class="spacer"></span>' +
+    origToggleBtnHtml(ov.id) +
     '<div class="seg-group">' +
-      '<button class="seg-btn ' + (crRev.viewMode === 'split' ? 'active-adopt' : '') + '" onclick="setCrViewMode(\\'split\\')" title="Vorher (A) und Nachher (B) nebeneinander">A | B</button>' +
-      '<button class="seg-btn ' + (crRev.viewMode === 'unified' ? 'active-adopt' : '') + '" onclick="setCrViewMode(\\'unified\\')" title="Kompakte Unified-Ansicht">Unified</button>' +
+      '<button class="seg-btn ' + (crRev.viewMode === 'split' ? 'active-adopt' : '') + '" onclick="setCrViewMode(\\'split\\')" title="' + esc(L('Vorher (A) und Nachher (B) nebeneinander', 'Side-by-side Before (A) and After (B)')) + '">A | B</button>' +
+      '<button class="seg-btn ' + (crRev.viewMode === 'unified' ? 'active-adopt' : '') + '" onclick="setCrViewMode(\\'unified\\')" title="' + esc(L('Kompakte Unified-Ansicht', 'Compact unified diff')) + '">Unified</button>' +
     '</div>' +
-    '<button class="sm ' + (crRev.fullFile ? 'primary' : '') + '" onclick="toggleCrFullFile()" title="Zwischen nur geänderten Abschnitten und ganzer Datei umschalten">' + (crRev.fullFile ? 'Ganze Datei' : 'Nur Änderungen') + '</button>' +
-    (ov.branch?.staleAgainstMain ? '<button class="sm warn" onclick="doRefreshCr(' + esc(JSON.stringify(ov.id)) + ')">↻ Refresh</button>' : '') +
-    '<button class="sm" onclick="openCrWorktree(' + esc(JSON.stringify(ov.id)) + ')" title="Worktree im Dateisystem öffnen & Pfad für VS Code kopieren">💻 Worktree</button>' +
-    '<button class="sm warn" onclick="returnCurrentCr()">↩ Rückgabe' + (notesCount ? ' (' + notesCount + ')' : '') + '</button>' +
+    '<button class="sm ' + (crRev.fullFile ? 'primary' : '') + '" onclick="toggleCrFullFile()" title="' + esc(L('Zwischen nur geänderten Abschnitten und ganzer Datei umschalten', 'Toggle between changed hunks and full file')) + '">' + (crRev.fullFile ? L('Ganze Datei', 'Full File') : L('Nur Änderungen', 'Hunks Only')) + '</button>' +
+    ((ov.branch?.staleAgainstMain || ov.checkResult === 'fail') ? refreshBtnHtml(ov.id, { cls: 'warn', icon: true }) : '') +
+    '<button class="sm" onclick="openCrWorktree(' + esc(JSON.stringify(ov.id)) + ')" title="' + esc(L('Worktree im Dateisystem öffnen & Pfad für VS Code kopieren', 'Open worktree folder & copy path for VS Code')) + '">💻 Worktree</button>' +
+    '<button class="sm warn" onclick="returnCurrentCr()">' + L('↩ Rückgabe', '↩ Return') + (notesCount ? ' (' + notesCount + ')' : '') + '</button>' +
     '<button class="sm primary" onclick="acceptCurrentCr()">✓ Accept</button>' +
-    '<button class="sm" onclick="closeCrReviewModal()" title="Schließen (Esc)">✕</button>';
+    '<button class="sm" onclick="closeCrReviewModal()" title="' + esc(L('Schließen (Esc)', 'Close (Esc)')) + '">✕</button>';
 }
 
 function renderCrSummary() {
@@ -3756,47 +5382,55 @@ function renderCrSummary() {
 
   const leftHtml =
     '<div style="display:grid;gap:6px;align-content:start;">' +
-      '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--lime);">Warum diese Änderung (Ziel &amp; Kontext)</div>' +
-      (ov.description ? '<div style="white-space:pre-wrap;color:#dbe4f0;">' + esc(ov.description) + '</div>' : '<div class="muted">Keine Beschreibung im CR hinterlegt.</div>') +
-      (ov.design ? '<div><strong style="font-size:11.5px;color:var(--muted);">Design:</strong><div style="white-space:pre-wrap;margin-top:2px;">' + esc(ov.design) + '</div></div>' : '') +
-      (ov.acceptance ? '<div><strong style="font-size:11.5px;color:var(--muted);">Akzeptanzkriterien:</strong><div style="white-space:pre-wrap;margin-top:2px;">' + esc(ov.acceptance) + '</div></div>' : '') +
+      '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--lime);">' + L('Warum diese Änderung (Ziel & Kontext)', 'Why this change (Goal & Context)') + '</div>' +
+      (ov.description ? '<div style="white-space:pre-wrap;color:#dbe4f0;">' + esc(tx(ov.description, ov.id, true)) + '</div>' : '<div class="muted">' + L('Keine Beschreibung im CR hinterlegt.', 'No description recorded on this CR.') + '</div>') +
+      (ov.design ? '<div><strong style="font-size:11.5px;color:var(--muted);">Design:</strong><div style="white-space:pre-wrap;margin-top:2px;">' + esc(tx(ov.design, ov.id, true)) + '</div></div>' : '') +
+      (ov.acceptance ? '<div><strong style="font-size:11.5px;color:var(--muted);">' + L('Akzeptanzkriterien:', 'Acceptance criteria:') + '</strong><div style="white-space:pre-wrap;margin-top:2px;">' + esc(tx(ov.acceptance, ov.id, true)) + '</div></div>' : '') +
     '</div>';
 
   const rightHtml =
     '<div style="display:grid;gap:8px;align-content:start;">' +
       '<div>' +
-        '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--lime);margin-bottom:4px;">Was wurde im Code geändert (' + bullets.length + ' Punkte)</div>' +
+        '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--lime);margin-bottom:4px;">' + L('Was wurde im Code geändert', 'What changed in code') + ' (' + bullets.length + ' ' + L('Punkte', 'items') + ')</div>' +
         (bullets.length
-          ? '<ul style="margin:0;padding-left:16px;display:grid;gap:3px;">' + bullets.map(b => '<li>' + esc(b) + '</li>').join('') + '</ul>'
-          : '<div class="muted">Keine Commit-Bullets gefunden.</div>') +
+          ? '<ul style="margin:0;padding-left:16px;display:grid;gap:3px;">' + bullets.map(b => '<li>' + esc(tx(b, ov.id, true)) + '</li>').join('') + '</ul>'
+          : '<div class="muted">' + L('Keine Commit-Bullets gefunden.', 'No commit bullets found.') + '</div>') +
       '</div>' +
       '<div>' +
-        '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--green);margin-bottom:4px;">Review- &amp; Test-Nachweise (' + comments.length + ')</div>' +
+        '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--green);margin-bottom:4px;">' + L('Review- & Test-Nachweise', 'Review & Test Evidence') + ' (' + comments.length + ')</div>' +
         (comments.length
           ? '<div style="display:grid;gap:5px;">' + comments.slice(0, 4).map(c => {
               const tag = c.kind === 'review' ? '<span class="badge ok">Review</span>'
-                : c.kind === 'verify' ? '<span class="badge ok">Verifiziert</span>'
+                : c.kind === 'verify' ? '<span class="badge ok">' + L('Verifiziert', 'Verified') + '</span>'
                 : c.kind === 'check' ? '<span class="badge">Handover/Check</span>'
-                : '<span class="badge">Notiz</span>';
+                : '<span class="badge">' + L('Notiz', 'Note') + '</span>';
               return '<div style="padding:6px 8px;border-radius:6px;background:#0d1118;border:1px solid var(--border);white-space:pre-wrap;font-size:11.5px;">' +
                 '<div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;">' + tag + '<span class="muted" style="font-family:var(--mono);font-size:10.5px;">' + esc(c.author) + ' · ' + esc((c.createdAt || '').slice(0, 16).replace('T', ' ')) + '</span></div>' +
-                esc(c.text) +
+                esc(tx(c.text, ov.id, true)) +
               '</div>';
             }).join('') + '</div>'
-          : '<div class="muted">Noch keine Review-/Handover-Kommentare vorhanden.</div>') +
+          : '<div class="muted">' + L('Noch keine Review-/Handover-Kommentare vorhanden.', 'No review/handover comments yet.') + '</div>') +
       '</div>' +
     '</div>';
 
-  el.innerHTML =
+  const qModalHtml = queueBoxHtml(ov.id);
+  const checkFailHtml = checkFailBoxHtml(ov);
+  const revModalHtml = ov.reviewActivity ? reviewActivityBoxHtml(ov, { detailed: true }) : '';
+  const summaryHtml =
     '<div class="cr-summary-bar" onclick="crRev.showSummary=!crRev.showSummary;renderCrSummary()">' +
       '<div style="display:flex;align-items:center;gap:8px;">' +
-        '<span>' + (crRev.showSummary ? '▾' : '▸') + ' Zusammenfassung: Was wurde geändert &amp; warum?</span>' +
-        '<span class="badge">' + bullets.length + ' Punkte</span>' +
-        (passCount ? '<span class="badge ok">' + passCount + ' Review-/Test-Belege</span>' : '') +
+        '<span>' + (crRev.showSummary ? '▾ ' : '▸ ') + L('Zusammenfassung: Was wurde geändert & warum?', 'Summary: What changed & why?') + '</span>' +
+        '<span class="badge">' + bullets.length + ' ' + L('Punkte', 'items') + '</span>' +
+        (passCount ? '<span class="badge ok">' + passCount + ' ' + L('Review-/Test-Belege', 'review/test proofs') + '</span>' : '') +
+        (ov.checkResult === 'fail' ? '<span class="badge err">✕ checks:fail</span>' : '') +
       '</div>' +
-      '<span class="muted" style="font-size:11px;">' + (crRev.showSummary ? 'Einklappen für mehr Code-Fläche' : 'Aufklappen') + '</span>' +
+      '<span class="muted" style="font-size:11px;">' + (crRev.showSummary ? L('Einklappen für mehr Code-Fläche', 'Collapse for more diff space') : L('Aufklappen', 'Expand')) + '</span>' +
     '</div>' +
+    (qModalHtml ? '<div style="padding:8px 14px 0;">' + qModalHtml + '</div>' : '') +
+    (revModalHtml ? '<div style="padding:8px 14px 0;">' + revModalHtml + '</div>' : '') +
+    (checkFailHtml ? '<div style="padding:8px 14px 0;">' + checkFailHtml + '</div>' : '') +
     (crRev.showSummary ? '<div class="cr-summary-grid">' + leftHtml + rightHtml + '</div>' : '');
+  setHtmlIfChanged(el, summaryHtml, { keepScroll: true, keepDetails: true });
 }
 
 function renderCrSidebar() {
@@ -4021,6 +5655,464 @@ function renderCrDiff() {
   scroll.innerHTML = '<table class="diff-tbl">' + bodyHtml + '</table>';
 }
 
+/* ==================== Visueller Workflow-Builder ==================== */
+
+const WF_ROLES = [
+  { id: 'lead', de: 'Lead', en: 'Lead' },
+  { id: 'implementer', de: 'Implementer', en: 'Implementer' },
+  { id: 'reviewer', de: 'Reviewer', en: 'Reviewer' },
+  { id: 'verifier', de: 'Verifier', en: 'Verifier' },
+  { id: 'planner', de: 'Planner', en: 'Planner' },
+  { id: 'human', de: 'Mensch (Accept / Gate)', en: 'Human (Accept / Gate)' },
+];
+
+const WF_ENGINES = [
+  { id: 'any', de: 'Beliebig', en: 'Any' },
+  { id: 'agy', de: 'AGY', en: 'AGY' },
+  { id: 'codex', de: 'Codex', en: 'Codex' },
+  { id: 'claude', de: 'Claude', en: 'Claude' },
+];
+
+function wfRoleLabel(role) {
+  const f = WF_ROLES.find(r => r.id === role);
+  return f ? L(f.de, f.en) : role;
+}
+
+function wfEngineLabel(engine, policy) {
+  const f = WF_ENGINES.find(e => e.id === engine);
+  const name = f ? L(f.de, f.en) : engine;
+  if (engine === 'any') return L('Engine: Beliebig', 'Engine: Any');
+  return name + ' · ' + (policy === 'strict' ? L('strikt', 'strict') : L('bevorzugt', 'preferred'));
+}
+
+function wfAccessLabel(access) {
+  if (access === 'read-only') return L('read-only (nur prüfen)', 'read-only (review only)');
+  if (access === 'human-gate') return L('Human Gate', 'Human Gate');
+  return L('read-write (Code/Board)', 'read-write (code/board)');
+}
+
+function wfAccessCls(access) {
+  if (access === 'read-only') return 'wf-access-ro';
+  if (access === 'human-gate') return 'wf-access-gate';
+  return 'wf-access-rw';
+}
+
+function matchLocalSessionForStep(step) {
+  if (step.role === 'human') return null;
+  const sessions = state?.board?.sessions ?? [];
+  if (!sessions.length) return null;
+  const matchesRole = (s) => {
+    const pulls = s.pulls || [];
+    if (step.role === 'lead') return s.role === 'lead' || s.role === 'solo';
+    if (step.role === 'implementer') return pulls.includes('implement') || s.role === 'implement' || s.role === 'build';
+    if (step.role === 'reviewer' || step.role === 'verifier') return pulls.includes('review') || s.role === 'review';
+    if (step.role === 'planner') return pulls.includes('plan') || s.role === 'lead';
+    return false;
+  };
+  const candidates = sessions.filter(matchesRole);
+  if (!candidates.length) return null;
+  if (step.engine !== 'any') {
+    const exact = candidates.find(s => String(s.tool || '').toLowerCase() === step.engine);
+    if (exact) return exact;
+    if (step.enginePolicy === 'strict') return null;
+  }
+  return candidates[0];
+}
+
+function currentWorkflow() {
+  if (!wfDoc || !Array.isArray(wfDoc.workflows) || !wfDoc.workflows.length) return null;
+  return wfDoc.workflows.find(w => w.id === selectedWfId) || wfDoc.workflows[0];
+}
+
+async function loadWorkflowsView(silent) {
+  try {
+    const res = await api('/api/workflows');
+    wfResp = res;
+    wfDoc = JSON.parse(JSON.stringify(res.doc));
+    wfDirty = false;
+    if (!selectedWfId || !wfDoc.workflows.some(w => w.id === selectedWfId)) {
+      selectedWfId = wfDoc.workflows[0]?.id || null;
+    }
+    const wf = currentWorkflow();
+    if (wf && (!selectedWfStepId || !wf.steps.some(s => s.id === selectedWfStepId))) {
+      selectedWfStepId = wf.steps[0]?.id || null;
+    }
+    const badge = document.getElementById('wfTabBadge');
+    if (badge) badge.textContent = String(wfDoc.workflows.length);
+    if (res.error && !silent) {
+      showToast(L('Warnung: ', 'Warning: ') + (res.relativePath || '.agents/workflows.json') + ': ' + res.error);
+    }
+    if (activeTab === 'workflows') renderWorkflows();
+  } catch (err) {
+    if (!silent) showToast(L('Workflows laden fehlgeschlagen: ', 'Failed to load workflows: ') + err.message);
+  }
+}
+
+function selectWorkflow(id) {
+  selectedWfId = id;
+  const wf = currentWorkflow();
+  selectedWfStepId = wf?.steps?.[0]?.id || null;
+  renderWorkflows();
+}
+
+function selectWfStep(stepId) {
+  selectedWfStepId = stepId;
+  renderWorkflows();
+}
+
+function markWfDirty() {
+  wfDirty = true;
+  renderWfToolbar();
+}
+
+function updateWfMeta(field, value) {
+  const wf = currentWorkflow();
+  if (!wf) return;
+  wf[field] = value;
+  wfDirty = true;
+  renderWfToolbar();
+  const titleEl = document.getElementById('wfCanvasTitle');
+  const subEl = document.getElementById('wfCanvasSub');
+  const appliesEl = document.getElementById('wfCanvasApplies');
+  if (titleEl) titleEl.textContent = wf.name || L('Unbenannter Workflow', 'Untitled workflow');
+  if (subEl) subEl.textContent = wf.description || '';
+  if (appliesEl) appliesEl.textContent = wf.appliesTo || '';
+}
+
+function updateWfStep(field, value) {
+  const wf = currentWorkflow();
+  if (!wf) return;
+  const st = wf.steps.find(s => s.id === selectedWfStepId);
+  if (!st) return;
+  if (field === 'onReturnStepId') {
+    st.onReturnStepId = value || null;
+    if (!st.onReturnStepId) st.onReturnLabel = null;
+    else if (!st.onReturnLabel) st.onReturnLabel = L('Return / Nachbesserung', 'Return / rework');
+  } else if (field === 'role') {
+    st.role = value;
+    if (value === 'human') st.access = 'human-gate';
+    else if (st.access === 'human-gate') st.access = (value === 'reviewer' || value === 'verifier') ? 'read-only' : 'read-write';
+  } else {
+    st[field] = value;
+  }
+  wfDirty = true;
+  const reRenderEditor = field === 'role' || field === 'engine' || field === 'enginePolicy' || field === 'access' || field === 'onReturnStepId';
+  renderWorkflows(!reRenderEditor);
+}
+
+function addWfStepAt(index) {
+  const wf = currentWorkflow();
+  if (!wf) return;
+  const baseId = 'step-' + (wf.steps.length + 1);
+  let id = baseId;
+  let n = 2;
+  while (wf.steps.some(s => s.id === id)) { id = baseId + '-' + (n++); }
+  const step = {
+    id,
+    title: L('Neuer Schritt', 'New step'),
+    role: 'reviewer',
+    engine: 'any',
+    enginePolicy: 'preferred',
+    access: 'read-only',
+    rule: '',
+    onReturnStepId: null,
+    onReturnLabel: null,
+  };
+  wf.steps.splice(index, 0, step);
+  selectedWfStepId = step.id;
+  wfDirty = true;
+  renderWorkflows();
+}
+
+function moveWfStep(delta) {
+  const wf = currentWorkflow();
+  if (!wf) return;
+  const idx = wf.steps.findIndex(s => s.id === selectedWfStepId);
+  const target = idx + delta;
+  if (idx < 0 || target < 0 || target >= wf.steps.length) return;
+  const [item] = wf.steps.splice(idx, 1);
+  wf.steps.splice(target, 0, item);
+  wfDirty = true;
+  renderWorkflows();
+}
+
+function deleteWfStep() {
+  const wf = currentWorkflow();
+  if (!wf || wf.steps.length <= 1) return;
+  const idx = wf.steps.findIndex(s => s.id === selectedWfStepId);
+  if (idx < 0) return;
+  const removedId = wf.steps[idx].id;
+  wf.steps.splice(idx, 1);
+  for (const s of wf.steps) {
+    if (s.onReturnStepId === removedId) {
+      s.onReturnStepId = null;
+      s.onReturnLabel = null;
+    }
+  }
+  selectedWfStepId = wf.steps[Math.min(idx, wf.steps.length - 1)]?.id || null;
+  wfDirty = true;
+  renderWorkflows();
+}
+
+function addNewWorkflow() {
+  if (!wfDoc) return;
+  const id = 'workflow-' + (wfDoc.workflows.length + 1) + '-' + Math.floor(Math.random() * 900 + 100);
+  const wf = {
+    id,
+    name: L('Neuer Workflow', 'New workflow'),
+    description: L('Gemeinsamer Team-Ablauf für Rollen & Engines.', 'Shared team workflow for roles & engines.'),
+    appliesTo: L('Benutzerdefiniert', 'Custom'),
+    updatedAt: new Date().toISOString(),
+    steps: [
+      { id: 'start', title: L('Umsetzung', 'Implementation'), role: 'implementer', engine: 'any', enginePolicy: 'preferred', access: 'read-write', rule: '', onReturnStepId: null, onReturnLabel: null },
+      { id: 'check', title: L('Prüfung', 'Review'), role: 'lead', engine: 'agy', enginePolicy: 'preferred', access: 'read-write', rule: '', onReturnStepId: 'start', onReturnLabel: L('Rückgabe', 'Return') },
+    ],
+  };
+  wfDoc.workflows.push(wf);
+  selectedWfId = wf.id;
+  selectedWfStepId = wf.steps[0].id;
+  wfDirty = true;
+  renderWorkflows();
+}
+
+function deleteCurrentWorkflow() {
+  if (!wfDoc || wfDoc.workflows.length <= 1) return;
+  const idx = wfDoc.workflows.findIndex(w => w.id === selectedWfId);
+  if (idx < 0) return;
+  wfDoc.workflows.splice(idx, 1);
+  selectedWfId = wfDoc.workflows[Math.min(idx, wfDoc.workflows.length - 1)]?.id || null;
+  selectedWfStepId = currentWorkflow()?.steps?.[0]?.id || null;
+  wfDirty = true;
+  renderWorkflows();
+}
+
+async function saveWorkflowsDoc() {
+  if (!wfDoc) return;
+  try {
+    const res = await api('/api/workflows', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(wfDoc),
+    });
+    if (!res || res.error || !res.doc) {
+      throw new Error(res?.error || L('Ungültige Antwort vom Server', 'Invalid server response'));
+    }
+    wfResp = res;
+    wfDoc = JSON.parse(JSON.stringify(res.doc));
+    wfDirty = false;
+    const badge = document.getElementById('wfTabBadge');
+    if (badge) badge.textContent = String(wfDoc.workflows.length);
+    renderWorkflows();
+    showToast(L('Gespeichert in ', 'Saved to ') + (res.relativePath || '.agents/workflows.json'));
+  } catch (err) {
+    showToast(L('Speichern fehlgeschlagen: ', 'Save failed: ') + err.message);
+  }
+}
+
+function copyWorkflowForLead() {
+  const wf = currentWorkflow();
+  if (!wf) return;
+  const lines = [
+    'Verbindlicher Workflow: ' + wf.name + (wf.appliesTo ? ' (' + wf.appliesTo + ')' : ''),
+    'Quelle: ' + (wfResp?.relativePath || '.agents/workflows.json'),
+    '',
+  ];
+  wf.steps.forEach((s, i) => {
+    const eng = s.engine === 'any' ? 'beliebig' : (s.engine + ' (' + s.enginePolicy + ')');
+    const ret = s.onReturnStepId ? (' | Return -> ' + (wf.steps.find(x => x.id === s.onReturnStepId)?.title || s.onReturnStepId)) : '';
+    lines.push((i + 1) + '. ' + s.title + ' [' + s.role + ' · ' + eng + ' · ' + s.access + ret + ']');
+    if (s.rule) lines.push('   Regel: ' + s.rule);
+  });
+  const txt = lines.join('\\n');
+  showToast(L('Workflow für Lead kopiert (⌘V)', 'Workflow copied for Lead (⌘V)'));
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).catch(() => {});
+  }
+}
+
+function drawWorkflowReturnArrows() {
+  const stage = document.getElementById('wfFlowStage');
+  const svg = document.getElementById('wfReturnSvg');
+  const wf = currentWorkflow();
+  if (!stage || !svg || !wf) return;
+  const stageRect = stage.getBoundingClientRect();
+  if (stageRect.width === 0 || stageRect.height === 0) return;
+
+  const returnSteps = wf.steps
+    .map((s, idx) => ({ step: s, fromIdx: idx, toIdx: wf.steps.findIndex(t => t.id === s.onReturnStepId) }))
+    .filter(x => x.toIdx >= 0 && x.toIdx !== x.fromIdx);
+
+  svg.setAttribute('width', String(Math.ceil(stage.scrollWidth)));
+  svg.setAttribute('height', String(Math.ceil(stage.scrollHeight)));
+
+  let defs = '<defs><marker id="wfRetHead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/></marker></defs>';
+  let paths = '';
+
+  returnSteps.forEach((r, lane) => {
+    const fromEl = stage.querySelector('[data-wf-step="' + r.step.id + '"]');
+    const toEl = stage.querySelector('[data-wf-step="' + wf.steps[r.toIdx].id + '"]');
+    if (!fromEl || !toEl) return;
+    const fr = fromEl.getBoundingClientRect();
+    const tr = toEl.getBoundingClientRect();
+    const xStart = fr.right - stageRect.left + stage.scrollLeft + 2;
+    const yStart = fr.top - stageRect.top + fr.height * 0.52;
+    const xEnd = tr.right - stageRect.left + stage.scrollLeft + 6;
+    const yEnd = tr.top - stageRect.top + tr.height * 0.48 + lane * 8;
+    const laneX = Math.max(xStart, xEnd) + 42 + lane * 56;
+    const d = 'M ' + xStart + ' ' + yStart +
+      ' C ' + laneX + ' ' + yStart + ', ' + laneX + ' ' + yEnd + ', ' + xEnd + ' ' + yEnd;
+    paths += '<path d="' + d + '" fill="none" stroke="rgba(248,113,113,0.85)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#wfRetHead)"/>';
+    const midY = (yStart + yEnd) / 2;
+    const label = r.step.onReturnLabel || L('Return', 'Return');
+    paths += '<g transform="translate(' + (laneX - 18) + ',' + midY + ')">' +
+      '<rect x="-4" y="-10" width="' + Math.min(180, Math.max(66, label.length * 6.5 + 16)) + '" height="20" rx="10" fill="#181f2b" stroke="rgba(248,113,113,0.6)"/>' +
+      '<text x="6" y="4" fill="#fca5a5" font-size="10.5" font-family="ui-monospace,monospace">↩ ' + esc(label.slice(0, 26)) + '</text>' +
+    '</g>';
+  });
+
+  svg.innerHTML = defs + paths;
+}
+
+function renderWfToolbar() {
+  const bar = document.getElementById('wfToolbar');
+  if (!bar || !wfDoc) return;
+  const wf = currentWorkflow();
+  bar.innerHTML =
+    '<div class="wf-pills">' +
+      wfDoc.workflows.map(w =>
+        '<button class="sm' + (wf && w.id === wf.id ? ' primary' : '') + '" onclick="selectWorkflow(\\'' + esc(w.id) + '\\')">' + esc(w.name) + ' <span style="opacity:0.7">(' + w.steps.length + ')</span></button>'
+      ).join('') +
+      '<button class="sm" onclick="addNewWorkflow()">+ ' + L('Neuer Workflow', 'New workflow') + '</button>' +
+    '</div>' +
+    '<span class="spacer"></span>' +
+    '<span class="badge ' + (wfDirty ? 'warn' : 'ok') + '">' +
+      (wfDirty ? L('● Ungespeichert', '● Unsaved changes') : ('✓ ' + esc(wfResp?.relativePath || '.agents/workflows.json'))) +
+    '</span>' +
+    '<button class="sm" onclick="copyWorkflowForLead()" title="' + esc(L('Aktiven Workflow als Text für Lead-Session kopieren', 'Copy active workflow summary for Lead session')) + '">📋 ' + L('Für Lead kopieren', 'Copy for Lead') + '</button>' +
+    (wfDirty ? '<button class="sm" onclick="loadWorkflowsView()">' + L('Verwerfen', 'Revert') + '</button>' : '') +
+    '<button class="sm primary" onclick="saveWorkflowsDoc()">' + L('Speichern', 'Save') + '</button>';
+}
+
+function renderWorkflows(preserveFocus) {
+  renderWfToolbar();
+  const canvas = document.getElementById('wfCanvasCard');
+  const editor = document.getElementById('wfEditorPane');
+  const wf = currentWorkflow();
+  if (!wf || !canvas || !editor) return;
+  if (!selectedWfStepId || !wf.steps.some(s => s.id === selectedWfStepId)) {
+    selectedWfStepId = wf.steps[0]?.id || null;
+  }
+
+  const nodesHtml = wf.steps.map((step, idx) => {
+    const active = step.id === selectedWfStepId;
+    const localMatch = matchLocalSessionForStep(step);
+    const liveHtml = localMatch
+      ? '<span class="wf-live-pill" title="' + esc(L('Nur lokale Anzeige auf deinem Rechner — wird nicht im Workflow gespeichert', 'Local display only on your machine — never saved into the workflow')) + '">● ' + L('lokal:', 'local:') + ' ' + esc(localMatch.tool || '?') + ' · ' + esc(localMatch.actor || localMatch.session) + '</span>'
+      : '';
+    const connHtml = idx < wf.steps.length - 1
+      ? '<div class="wf-conn">' +
+          '<div class="wf-conn-line"></div>' +
+          '<button class="wf-insert-btn" onclick="addWfStepAt(' + (idx + 1) + ')" title="' + esc(L('Neuen Schritt hier einfügen', 'Insert a step here')) + '">+ ' + L('Schritt', 'Step') + '</button>' +
+        '</div>'
+      : '';
+    return '<div class="wf-node' + (active ? ' active' : '') + '" data-wf-step="' + esc(step.id) + '" onclick="selectWfStep(\\'' + esc(step.id) + '\\')">' +
+      '<div class="wf-node-head">' +
+        '<span class="wf-step-num">' + (idx + 1) + '</span>' +
+        '<span class="wf-node-title">' + esc(step.title) + '</span>' +
+        '<span class="wf-role ' + esc(step.role) + '">' + esc(wfRoleLabel(step.role)) + '</span>' +
+      '</div>' +
+      '<div class="wf-node-badges">' +
+        '<span class="badge">' + esc(wfEngineLabel(step.engine, step.enginePolicy)) + '</span>' +
+        '<span class="badge ' + wfAccessCls(step.access) + '">' + esc(wfAccessLabel(step.access)) + '</span>' +
+        liveHtml +
+      '</div>' +
+      (step.rule ? '<div class="wf-node-rule">' + esc(step.rule) + '</div>' : '') +
+    '</div>' + connHtml;
+  }).join('');
+
+  canvas.innerHTML =
+    (wfResp?.error
+      ? '<div class="err-banner">⚠ ' + L('Fehler beim Laden von ', 'Failed to parse ') + '<code>' + esc(wfResp.relativePath || '.agents/workflows.json') + '</code>: ' + esc(wfResp.error) + ' — ' + L('zeige Standard-Vorlagen; Speichern überschreibt die Datei.', 'showing defaults; saving will overwrite the file.') + '</div>'
+      : '') +
+    '<div class="wf-canvas-head">' +
+      '<div>' +
+        '<div id="wfCanvasTitle" style="font-weight:700;font-size:15px;">' + esc(wf.name) + '</div>' +
+        '<div id="wfCanvasSub" class="muted" style="font-size:12px;margin-top:2px;">' + esc(wf.description || '') + '</div>' +
+      '</div>' +
+      '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
+        (wf.appliesTo ? '<span id="wfCanvasApplies" class="badge cyan">' + esc(wf.appliesTo) + '</span>' : '<span id="wfCanvasApplies"></span>') +
+        '<button class="sm" onclick="addWfStepAt(' + wf.steps.length + ')">+ ' + L('Schritt am Ende', 'Add step at end') + '</button>' +
+      '</div>' +
+    '</div>' +
+    '<div id="wfFlowStage" class="wf-flow-stage">' +
+      '<svg id="wfReturnSvg" class="wf-svg-overlay"></svg>' +
+      '<div class="wf-nodes-col">' + nodesHtml + '</div>' +
+    '</div>' +
+    '<div class="muted" style="font-size:11.5px;border-top:1px solid var(--border);padding-top:8px;">' +
+      L('Rollen-basiert & geteilt über ', 'Role-based & shared via ') + '<code>' + esc(wfResp?.relativePath || '.agents/workflows.json') + '</code> — ' +
+      L('keine maschinengebundenen Session-IDs. Grüne Badges zeigen nur deine aktuell passenden lokalen Sessions.', 'no machine-bound session IDs. Green badges only preview matching local sessions.') +
+    '</div>';
+
+  if (!preserveFocus) {
+    const st = wf.steps.find(s => s.id === selectedWfStepId);
+    const stIdx = wf.steps.findIndex(s => s.id === selectedWfStepId);
+    editor.innerHTML =
+      '<div class="wf-form-card">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+          '<strong style="font-size:13px;">' + L('Workflow-Einstellungen', 'Workflow settings') + '</strong>' +
+          (wfDoc.workflows.length > 1 ? '<button class="sm err" onclick="deleteCurrentWorkflow()">' + L('Workflow löschen', 'Delete workflow') + '</button>' : '') +
+        '</div>' +
+        '<div class="wf-field"><label>' + L('Name', 'Name') + '</label><input type="text" value="' + esc(wf.name) + '" oninput="updateWfMeta(\\'name\\', this.value)"/></div>' +
+        '<div class="wf-field"><label>' + L('Gilt für', 'Applies to') + '</label><input type="text" value="' + esc(wf.appliesTo || '') + '" oninput="updateWfMeta(\\'appliesTo\\', this.value)"/></div>' +
+        '<div class="wf-field"><label>' + L('Beschreibung', 'Description') + '</label><textarea oninput="updateWfMeta(\\'description\\', this.value)">' + esc(wf.description || '') + '</textarea></div>' +
+      '</div>' +
+      (st ? '<div class="wf-form-card">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">' +
+          '<strong style="font-size:13px;">' + L('Schritt ', 'Step ') + (stIdx + 1) + ': ' + esc(st.title) + '</strong>' +
+          '<div style="display:flex;gap:4px;">' +
+            '<button class="sm" ' + (stIdx <= 0 ? 'disabled' : '') + ' onclick="moveWfStep(-1)" title="' + esc(L('Nach oben', 'Move up')) + '">↑</button>' +
+            '<button class="sm" ' + (stIdx >= wf.steps.length - 1 ? 'disabled' : '') + ' onclick="moveWfStep(1)" title="' + esc(L('Nach unten', 'Move down')) + '">↓</button>' +
+            '<button class="sm err" ' + (wf.steps.length <= 1 ? 'disabled' : '') + ' onclick="deleteWfStep()">' + L('Entfernen', 'Remove') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="wf-field"><label>' + L('Schritt-Titel', 'Step title') + '</label><input type="text" value="' + esc(st.title) + '" oninput="updateWfStep(\\'title\\', this.value)"/></div>' +
+        '<div class="wf-field-row">' +
+          '<div class="wf-field"><label>' + L('Rolle', 'Role') + '</label><select onchange="updateWfStep(\\'role\\', this.value)">' +
+            WF_ROLES.map(r => '<option value="' + r.id + '"' + (st.role === r.id ? ' selected' : '') + '>' + esc(L(r.de, r.en)) + '</option>').join('') +
+          '</select></div>' +
+          '<div class="wf-field"><label>' + L('Modus / Rechte', 'Access mode') + '</label><select onchange="updateWfStep(\\'access\\', this.value)">' +
+            '<option value="read-write"' + (st.access === 'read-write' ? ' selected' : '') + '>read-write</option>' +
+            '<option value="read-only"' + (st.access === 'read-only' ? ' selected' : '') + '>read-only</option>' +
+            '<option value="human-gate"' + (st.access === 'human-gate' ? ' selected' : '') + '>human-gate</option>' +
+          '</select></div>' +
+        '</div>' +
+        '<div class="wf-field-row">' +
+          '<div class="wf-field"><label>' + L('Engine / Tool', 'Engine / tool') + '</label><select onchange="updateWfStep(\\'engine\\', this.value)">' +
+            WF_ENGINES.map(e => '<option value="' + e.id + '"' + (st.engine === e.id ? ' selected' : '') + '>' + esc(L(e.de, e.en)) + '</option>').join('') +
+          '</select></div>' +
+          '<div class="wf-field"><label>' + L('Engine-Bindung', 'Engine policy') + '</label><select onchange="updateWfStep(\\'enginePolicy\\', this.value)"' + (st.engine === 'any' ? ' disabled' : '') + '>' +
+            '<option value="preferred"' + (st.enginePolicy === 'preferred' ? ' selected' : '') + '>' + L('Bevorzugt (Fallback)', 'Preferred (fallback)') + '</option>' +
+            '<option value="strict"' + (st.enginePolicy === 'strict' ? ' selected' : '') + '>' + L('Strikt (nur diese)', 'Strict (required)') + '</option>' +
+          '</select></div>' +
+        '</div>' +
+        '<div class="wf-field"><label>' + L('Bei Return / Defekt zurück zu', 'On Return / defect jump to') + '</label><select onchange="updateWfStep(\\'onReturnStepId\\', this.value)">' +
+          '<option value="">' + L('— Kein Rücksprung —', '— No return jump —') + '</option>' +
+          wf.steps.filter(other => other.id !== st.id).map((other, oi) =>
+            '<option value="' + esc(other.id) + '"' + (st.onReturnStepId === other.id ? ' selected' : '') + '>' + L('Zurück zu: ', 'Jump back to: ') + esc(other.title) + '</option>'
+          ).join('') +
+        '</select></div>' +
+        (st.onReturnStepId ? '<div class="wf-field"><label>' + L('Pfeil-Beschriftung (Return)', 'Return arrow label') + '</label><input type="text" value="' + esc(st.onReturnLabel || '') + '" oninput="updateWfStep(\\'onReturnLabel\\', this.value)"/></div>' : '') +
+        '<div class="wf-field"><label>' + L('Arbeitsregel / Übergabe-Vertrag', 'Step rule / handover contract') + '</label><textarea oninput="updateWfStep(\\'rule\\', this.value)">' + esc(st.rule || '') + '</textarea></div>' +
+      '</div>' : '');
+  }
+
+  requestAnimationFrame(() => drawWorkflowReturnArrows());
+}
+
+window.addEventListener('resize', () => {
+  if (activeTab === 'workflows' && wfDoc) drawWorkflowReturnArrows();
+});
+
 document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape') {
     if (document.getElementById('confirmModalBackdrop')?.classList.contains('open')) resolveConfirmDialog(false);
@@ -4033,11 +6125,31 @@ document.addEventListener('keydown', ev => {
   }
 });
 
+applyUiChrome();
 setTab(activeTab);
 void loadState();
+void loadBoard(true);
 void loadConsolidation(true);
+void loadWorkflowsView(true);
 connectLiveEvents();
-setInterval(() => refreshActive(true), 60000);
+setInterval(() => {
+  if (!document.hidden) void refreshActive(true);
+}, 10000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void refreshActive(true);
+});
+setInterval(() => {
+  const hasRunningReview = (boardState?.cards || []).some(c =>
+    c.reviewActivity?.phase === 'running' || c.reviewActivity?.leadReview?.active
+  );
+  if (workingQueue?.active || (workingQueue?.pending || []).length > 0 || dispatchedReturns.size > 0 || hasRunningReview) {
+    renderWorkingQueue();
+    if (state) renderCrsOnly();
+    if (boardState && activeTab === 'board') renderBoard();
+    if (drawerCardId && boardState) renderDrawer();
+    if (crRev.open && crRev.overview) { renderCrHeader(); renderCrSummary(); }
+  }
+}, 2000);
 </script>
 </body>
 </html>`
@@ -4067,6 +6179,7 @@ export async function runWeb(opts: {
   const statePath = webStatePathForRepo(repoRoot)
 
   // SSE clients & debounced filesystem watchers for automatic live updates.
+  const bootId = `${process.pid}-${Date.now()}`
   const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>()
   const encoder = new TextEncoder()
   const broadcast = (event: string, payload: Record<string, unknown>) => {
@@ -4079,6 +6192,10 @@ export async function runWeb(opts: {
       }
     }
   }
+
+  setWorkingQueueListener((q) => {
+    broadcast('queue', q as unknown as Record<string, unknown>)
+  })
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
   let pendingReason = 'fs'
@@ -4110,6 +6227,12 @@ export async function runWeb(opts: {
       cw.on('error', () => {})
       watchers.push(cw)
     } catch {}
+    try {
+      const scratchItemsDir = ensureScratchItemsRoot(repoRoot)
+      const sw = watch(scratchItemsDir, { recursive: true }, () => scheduleBroadcast('scratch-items'))
+      sw.on('error', () => {})
+      watchers.push(sw)
+    } catch {}
   }
   startWatchers()
 
@@ -4132,7 +6255,7 @@ export async function runWeb(opts: {
         })
       }
       if (req.method === 'GET' && url.pathname === '/') {
-        return new Response(HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+        return new Response(HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
       }
       if (req.method === 'GET' && url.pathname === '/api/events') {
         let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null
@@ -4140,7 +6263,8 @@ export async function runWeb(opts: {
           start(controller) {
             controllerRef = controller
             sseClients.add(controller)
-            controller.enqueue(encoder.encode(`event: ready\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`))
+            controller.enqueue(encoder.encode(`event: ready\ndata: ${JSON.stringify({ at: new Date().toISOString(), bootId })}\n\n`))
+            controller.enqueue(encoder.encode(`event: queue\ndata: ${JSON.stringify(getWorkingQueueSnapshot())}\n\n`))
           },
           cancel() {
             if (controllerRef) sseClients.delete(controllerRef)
@@ -4153,6 +6277,9 @@ export async function runWeb(opts: {
             'Connection': 'keep-alive',
           },
         })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/queue') {
+        return Response.json(getWorkingQueueSnapshot())
       }
       if (req.method === 'GET' && url.pathname === '/api/state') {
         const sessionParam = url.searchParams.get('session') || opts.preferredSession || null
@@ -4178,6 +6305,31 @@ export async function runWeb(opts: {
           round: lastSnap?.round ?? null,
         })
         return Response.json(decs)
+      }
+      if (req.method === 'GET' && url.pathname === '/api/workflows') {
+        const wfs = await loadWorkflows(repoRoot)
+        return Response.json(wfs)
+      }
+      if (req.method === 'POST' && url.pathname === '/api/workflows') {
+        try {
+          const body = await req.json()
+          const saved = await saveWorkflows(repoRoot, body)
+          return Response.json(saved)
+        } catch (err) {
+          return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 400 })
+        }
+      }
+      if (req.method === 'GET' && url.pathname === '/api/translate/status') {
+        const leadTool = lastSnap?.role?.tool ?? null
+        return Response.json(getTranslationStatus(leadTool))
+      }
+      if (req.method === 'POST' && url.pathname === '/api/translate') {
+        const body = (await req.json().catch(() => ({}))) as { targetLang?: string; texts?: unknown; force?: boolean }
+        const targetLang: TargetLang = body.targetLang === 'en' ? 'en' : 'de'
+        const texts = Array.isArray(body.texts) ? body.texts.filter((t): t is string => typeof t === 'string') : []
+        const leadTool = lastSnap?.role?.tool ?? null
+        const res = await translateBatch({ targetLang, texts, preferredTool: leadTool, force: body.force === true })
+        return Response.json(res)
       }
       if (req.method === 'GET' && url.pathname === '/api/source') {
         const relPath = url.searchParams.get('path') || ''
@@ -4223,6 +6375,21 @@ export async function runWeb(opts: {
         if (pty) {
           const sent = await sendToPty(pty.socket, text, body.submit !== false, body.paste === true)
           if (sent.ok) {
+            const matchedSess = lastSnap?.board?.sessions.find(s => lastSnap?.ptyBySession[s.session]?.socket === pty!.socket) ?? null
+            if (body.submit !== false) {
+              const recorded = maybeRecordReviewDispatch(repoRoot, {
+                text,
+                prefix: lastSnap?.board?.prefix ?? null,
+                tool: matchedSess?.tool || pty.tool || '',
+                role: matchedSess?.role,
+                pulls: matchedSess?.pulls,
+                actor: matchedSess?.actor ?? null,
+                pid: pty.pid,
+              })
+              if (recorded) {
+                broadcast('change', { reason: recorded.kind, itemId: recorded.itemId, at: new Date().toISOString() })
+              }
+            }
             return Response.json({
               ok: true,
               mode: 'pty',
@@ -4236,6 +6403,18 @@ export async function runWeb(opts: {
         }
         const copied = await copyToClipboard(text)
         return Response.json({ ok: copied.ok, mode: 'clipboard', text, error: copied.error })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/review-report') {
+        const id = (url.searchParams.get('id') || '').trim()
+        if (!id || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || id.includes('..')) {
+          return Response.json({ ok: false, error: 'invalid item id' }, { status: 400 })
+        }
+        const reportPath = join(resolveItemScratchDir(repoRoot, id), 'codex-review.md')
+        if (!existsSync(reportPath)) {
+          return Response.json({ ok: false, error: 'Kein codex-review.md vorhanden.' }, { status: 404 })
+        }
+        const content = await Bun.file(reportPath).text()
+        return Response.json({ ok: true, id, path: reportPath, content })
       }
       if (req.method === 'GET' && url.pathname === '/api/cr/review-view') {
         const id = url.searchParams.get('id') || ''
@@ -4280,8 +6459,15 @@ export async function runWeb(opts: {
       if (req.method === 'POST' && url.pathname === '/api/cr/refresh') {
         const body = (await req.json()) as { id?: string; session?: string | null }
         if (!body.id) return Response.json({ ok: false, error: 'missing id' }, { status: 400 })
-        const res = await refreshCr(opts.cwd, body.id, body.session ?? opts.preferredSession ?? null)
-        return Response.json(res)
+        const { job, deduplicated } = enqueueRefreshCr(
+          opts.cwd,
+          body.id,
+          body.session ?? opts.preferredSession ?? null,
+          () => {
+            broadcast('change', { reason: `refresh:${body.id}`, at: new Date().toISOString() })
+          },
+        )
+        return Response.json({ ok: true, queued: true, deduplicated, job, queue: getWorkingQueueSnapshot() })
       }
       if (req.method === 'POST' && url.pathname === '/api/sync') {
         const body = (await req.json().catch(() => ({}))) as { session?: string | null }

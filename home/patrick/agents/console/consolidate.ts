@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { displayId, runBin, serialized } from './data.ts'
+import { displayId, envForSession, runBin, serialized } from './data.ts'
 import { extractZonePaths, pathsOverlap } from './kanban.ts'
 
 export type ImportItemCategory = 'new' | 'overlap' | 'duplicate' | 'ignored'
@@ -859,7 +859,7 @@ export async function switchToSharedBoard(opts: {
 
     // Guard 2: ensure no active items are currently held on this local board.
     if (existsSync(beadsDir)) {
-      const consoleRes = await runBin('board', ['console'], opts.cwd, undefined, 30_000)
+      const consoleRes = await runBin('board', ['console'], opts.cwd, envForSession(null), 30_000)
       if (consoleRes.exitCode === 0) {
         try {
           const parsed = JSON.parse(consoleRes.stdout) as { held?: unknown[] }
