@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, isAbsolute, relative, resolve } from 'node:path'
 
 import { displayId, fetchFullBoard } from './data.ts'
-import type { ConsoleBoard, ConsoleRound, FullBoardItem } from './data.ts'
+import type { ConsoleBoard, ConsoleRound, FullBoardData, FullBoardItem } from './data.ts'
 
 export type DecisionOption = {
   key: string
@@ -580,9 +580,12 @@ export async function fetchDecisionsSnapshot(opts: {
   cwd: string
   repoRoot: string
   consoleBoard?: ConsoleBoard | null
+  fullBoard?: FullBoardData | null
   round?: ConsoleRound | null
 }): Promise<DecisionsSnapshot> {
-  const fullRes = await fetchFullBoard(opts.cwd)
+  const fullRes = opts.fullBoard
+    ? { board: opts.consoleBoard ?? null, full: opts.fullBoard, error: null }
+    : await fetchFullBoard(opts.cwd)
   if (fullRes.error || !fullRes.full) {
     return {
       updatedAt: new Date().toISOString(),

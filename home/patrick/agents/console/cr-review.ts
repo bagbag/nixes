@@ -1,4 +1,4 @@
-import { displayId, readItemReviewActivity, runBin, serialized } from './data.ts'
+import { displayId, readItemReviewActivity, runBin, serializedRead } from './data.ts'
 import type { ItemReviewActivity } from './data.ts'
 
 export type CrCommitInfo = {
@@ -289,7 +289,7 @@ async function listChangedFiles(repoRoot: string, rangeSpec: string[]): Promise<
 }
 
 async function readBoardShowItem(cwd: string, id: string): Promise<Record<string, unknown>> {
-  const showRes = await serialized(() => runBin('board', ['show', id, '--full', '--comments', '--json'], cwd, undefined, 20_000))
+  const showRes = await serializedRead(() => runBin('board', ['show', id, '--full', '--comments', '--json'], cwd, undefined, 20_000))
   if (showRes.exitCode !== 0) return {}
   try {
     const parsed = JSON.parse(showRes.stdout)

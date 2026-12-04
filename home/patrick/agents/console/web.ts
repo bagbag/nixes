@@ -28,6 +28,7 @@ import {
   discoverPtys,
   getWatchPaths,
   getWorkingQueueSnapshot,
+  invalidateFullBoardCoalescing,
   isCrAccepting,
   isRoundOpen,
   maybeRecordReviewDispatch,
@@ -1742,7 +1743,9 @@ async function refreshActive(silent = false) {
     if (activeTab === 'board') await loadBoard(silent);
     else if (activeTab === 'decisions') await loadDecisions(silent);
     else if (activeTab === 'consolidate') await loadConsolidation(silent);
-    else {
+    else if (activeTab === 'workflows') {
+      // Workflows tab only needs state for local session badges.
+    } else {
       await loadBoard(true);
       if (decisionsState) await loadDecisions(true);
       await loadConsolidation(true);
@@ -1756,7 +1759,7 @@ async function refreshActive(silent = false) {
   }
 }
 
-function setTab(tab) {
+function setTab(tab, skipLoad = false) {
   activeTab = (tab === 'board' || tab === 'decisions' || tab === 'consolidate' || tab === 'workflows') ? tab : 'dashboard';
   if (location.hash !== '#' + activeTab) history.replaceState(null, '', '#' + activeTab);
   document.getElementById('view-dashboard').style.display = activeTab === 'dashboard' ? 'grid' : 'none';
@@ -1770,6 +1773,7 @@ function setTab(tab) {
   document.getElementById('tab-decisions').classList.toggle('active', activeTab === 'decisions');
   document.getElementById('tab-consolidate').classList.toggle('active', activeTab === 'consolidate');
   document.getElementById('tab-workflows').classList.toggle('active', activeTab === 'workflows');
+  if (skipLoad) return;
   if (activeTab === 'board') {
     if (!boardState) void loadBoard();
     else renderBoard();
@@ -4275,6 +4279,7 @@ function connectLiveEvents() {
       if (badge) { badge.className = 'live-pill'; badge.textContent = '● Live'; }
     };
     es.addEventListener('ready', ev => {
+      const isReconnect = serverBootId !== null;
       try {
         const d = JSON.parse(ev.data);
         if (d.bootId) {
@@ -4284,7 +4289,7 @@ function connectLiveEvents() {
           serverBootId = d.bootId;
         }
       } catch {}
-      void refreshActive(true);
+      if (isReconnect) void refreshActive(true);
     });
     es.addEventListener('change', () => {
       void refreshActive(true);
@@ -6126,15 +6131,13 @@ document.addEventListener('keydown', ev => {
 });
 
 applyUiChrome();
-setTab(activeTab);
-void loadState();
-void loadBoard(true);
-void loadConsolidation(true);
+setTab(activeTab, true);
+void refreshActive(false);
 void loadWorkflowsView(true);
 connectLiveEvents();
 setInterval(() => {
   if (!document.hidden) void refreshActive(true);
-}, 10000);
+}, 30000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void refreshActive(true);
 });
@@ -6175,6 +6178,18 @@ export async function runWeb(opts: {
   autoPort?: boolean
 }): Promise<number> {
   let lastSnap: ConsoleSnapshot | null = null
+  let lastSnapAt = 0
+  let snapCacheGen = 0
+  const SNAP_REUSE_TTL_MS = 10_000
+  const invalidateBoardCache = () => {
+    snapCacheGen++
+    lastSnapAt = 0
+    invalidateFullBoardCoalescing()
+  }
+  const reusableSnap = (forceFresh: boolean): ConsoleSnapshot | null => {
+    if (forceFresh || !lastSnap?.full) return null
+    return (Date.now() - lastSnapAt) < SNAP_REUSE_TTL_MS ? lastSnap : null
+  }
   const repoRoot = await resolveRepoRoot(opts.cwd)
   const statePath = webStatePathForRepo(repoRoot)
 
@@ -6200,6 +6215,7 @@ export async function runWeb(opts: {
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
   let pendingReason = 'fs'
   const scheduleBroadcast = (reason: string) => {
+    invalidateBoardCache()
     pendingReason = reason
     if (debounceTimer) clearTimeout(debounceTimer)
     debounceTimer = setTimeout(() => {
@@ -6283,25 +6299,32 @@ export async function runWeb(opts: {
       }
       if (req.method === 'GET' && url.pathname === '/api/state') {
         const sessionParam = url.searchParams.get('session') || opts.preferredSession || null
+        const gen = snapCacheGen
         const snap = await fetchSnapshot({ cwd: opts.cwd, preferredSession: sessionParam })
         lastSnap = snap
+        lastSnapAt = snapCacheGen === gen ? Date.now() : 0
         return Response.json(enrichSnapshot(snap))
       }
       if (req.method === 'GET' && url.pathname === '/api/board') {
+        const cached = reusableSnap(url.searchParams.get('fresh') === '1')
         const selectedPulls = lastSnap?.board?.sessions?.find(s => s.session === lastSnap?.selectedSessionId)?.pulls ?? []
         const kanban = await fetchKanbanSnapshot({
           cwd: opts.cwd,
-          consoleBoard: lastSnap?.board ?? null,
+          consoleBoard: cached?.board ?? lastSnap?.board ?? null,
+          fullBoard: cached?.full ?? null,
+          regSessions: cached?.regSessions ?? null,
           isRoundRole: lastSnap?.isRoundRole ?? false,
           selectedSessionPulls: selectedPulls,
         })
         return Response.json(kanban)
       }
       if (req.method === 'GET' && url.pathname === '/api/decisions') {
+        const cached = reusableSnap(url.searchParams.get('fresh') === '1')
         const decs = await fetchDecisionsSnapshot({
           cwd: opts.cwd,
           repoRoot,
-          consoleBoard: lastSnap?.board ?? null,
+          consoleBoard: cached?.board ?? lastSnap?.board ?? null,
+          fullBoard: cached?.full ?? null,
           round: lastSnap?.round ?? null,
         })
         return Response.json(decs)
@@ -6387,6 +6410,7 @@ export async function runWeb(opts: {
                 pid: pty.pid,
               })
               if (recorded) {
+                invalidateBoardCache()
                 broadcast('change', { reason: recorded.kind, itemId: recorded.itemId, at: new Date().toISOString() })
               }
             }
@@ -6453,7 +6477,10 @@ export async function runWeb(opts: {
         const body = (await req.json()) as { id?: string; session?: string | null }
         if (!body.id) return Response.json({ ok: false, error: 'missing id' }, { status: 400 })
         const res = await openCrReview(opts.cwd, body.id, body.session ?? opts.preferredSession ?? null)
-        if (res.ok && res.path) await copyToClipboard(res.path)
+        if (res.ok) {
+          invalidateBoardCache()
+          if (res.path) await copyToClipboard(res.path)
+        }
         return Response.json(res)
       }
       if (req.method === 'POST' && url.pathname === '/api/cr/refresh') {
@@ -6464,6 +6491,7 @@ export async function runWeb(opts: {
           body.id,
           body.session ?? opts.preferredSession ?? null,
           () => {
+            invalidateBoardCache()
             broadcast('change', { reason: `refresh:${body.id}`, at: new Date().toISOString() })
           },
         )
@@ -6472,6 +6500,7 @@ export async function runWeb(opts: {
       if (req.method === 'POST' && url.pathname === '/api/sync') {
         const body = (await req.json().catch(() => ({}))) as { session?: string | null }
         const res = await triggerBoardSync(opts.cwd, body.session ?? opts.preferredSession ?? null)
+        invalidateBoardCache()
         broadcast('change', { reason: 'sync', at: new Date().toISOString() })
         return Response.json(res, { status: res.ok ? 200 : 400 })
       }
@@ -6481,7 +6510,10 @@ export async function runWeb(opts: {
           return Response.json({ ok: false, error: 'missing id, mode (route|send), or person' }, { status: 400 })
         }
         const res = await assignBoardItem(opts.cwd, body.mode, body.person, body.id, body.session ?? opts.preferredSession ?? null)
-        if (res.ok) broadcast('change', { reason: 'assign', at: new Date().toISOString() })
+        if (res.ok) {
+          invalidateBoardCache()
+          broadcast('change', { reason: 'assign', at: new Date().toISOString() })
+        }
         return Response.json(res, { status: res.ok ? 200 : 400 })
       }
       if (req.method === 'GET' && url.pathname === '/api/consolidate/export') {
@@ -6514,6 +6546,7 @@ export async function runWeb(opts: {
           remote: body.remote,
         })
         if (res.ok) {
+          invalidateBoardCache()
           startWatchers()
           broadcast('change', { reason: 'switch-to-shared', at: new Date().toISOString() })
         }

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { displayId, envForSession, runBin, serialized } from './data.ts'
+import { displayId, envForSession, runBin, serializedRead, serializedWrite } from './data.ts'
 import { extractZonePaths, pathsOverlap } from './kanban.ts'
 
 export type ImportItemCategory = 'new' | 'overlap' | 'duplicate' | 'ignored'
@@ -243,7 +243,7 @@ export async function previewConsolidation(opts: {
     }
   }
 
-  const liveRes = await serialized(() =>
+  const liveRes = await serializedRead(() =>
     runBin('board', ['bd', 'list', '--all', '--limit', '0', '--json'], opts.cwd, undefined, 60_000),
   )
   if (liveRes.exitCode !== 0) {
@@ -787,7 +787,7 @@ export async function exportBoardJsonl(opts: {
   scope: 'open' | 'open_deferred'
   person: string | null
 }): Promise<{ ok: boolean; filename?: string; count?: number; content?: string; error?: string }> {
-  const res = await serialized(() =>
+  const res = await serializedRead(() =>
     runBin('board', ['bd', 'list', '--all', '--limit', '0', '--json'], opts.cwd, undefined, 60_000),
   )
   if (res.exitCode !== 0) {
@@ -845,7 +845,7 @@ export async function switchToSharedBoard(opts: {
     return { ok: false, error: `Ungültiger Git-Remote: '${remote}'` }
   }
 
-  return serialized(async () => {
+  return serializedWrite(async () => {
     const beadsDir = join(opts.repoRoot, '.beads')
     const sharedFile = join(beadsDir, 'board-shared.json')
 

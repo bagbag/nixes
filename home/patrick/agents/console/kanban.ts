@@ -770,6 +770,7 @@ export async function fetchKanbanSnapshot(opts: {
   cwd: string
   consoleBoard?: ConsoleBoard | null
   fullBoard?: FullBoardData | null
+  regSessions?: RegistrySession[] | null
   isRoundRole?: boolean
   selectedSessionPulls?: string[]
 }): Promise<KanbanSnapshot> {
@@ -777,8 +778,10 @@ export async function fetchKanbanSnapshot(opts: {
     ready: 0, in_progress: 0, review: 0, accept: 0, blocked: 0, deferred: 0, done: 0,
   }
   const [fullRes, regSessions, repoRoot] = await Promise.all([
-    fetchFullBoard(opts.cwd),
-    readRegistrySessions(opts.cwd),
+    opts.fullBoard
+      ? Promise.resolve({ board: opts.consoleBoard ?? null, full: opts.fullBoard, error: null })
+      : fetchFullBoard(opts.cwd),
+    opts.regSessions ? Promise.resolve(opts.regSessions) : readRegistrySessions(opts.cwd),
     resolveRepoRoot(opts.cwd),
   ])
   if (fullRes.error || !fullRes.full) {

@@ -19,11 +19,12 @@ import {
   resolveItemScratchDir,
   scratchRepoFolder,
   sendToPty,
+  serializedRead,
   skillPrefixForTool,
 } from '../data.ts'
-import type { ConsoleBoard, ConsoleSnapshot, FullBoardItem, PtyMeta, RegistrySession } from '../data.ts'
-import { buildKanbanSnapshot, classifyKanbanColumn, collectCrGitDiffZones, extractZonePaths, extractZonePathsWithSource } from '../kanban.ts'
-import { buildDecisionsSnapshot, extractSourceRefs, resolveWaveFromTopics } from '../decisions.ts'
+import type { ConsoleBoard, ConsoleSnapshot, FullBoardData, FullBoardItem, PtyMeta, RegistrySession } from '../data.ts'
+import { buildKanbanSnapshot, classifyKanbanColumn, collectCrGitDiffZones, extractZonePaths, extractZonePathsWithSource, fetchKanbanSnapshot } from '../kanban.ts'
+import { buildDecisionsSnapshot, extractSourceRefs, fetchDecisionsSnapshot, resolveWaveFromTopics } from '../decisions.ts'
 import { computeInlineWordDiff, parseUnifiedDiff } from '../cr-review.ts'
 import { detectLanguage } from '../translate.ts'
 import { defaultWorkflowsDocument, loadWorkflows, saveWorkflows, validateAndNormalizeWorkflowsDoc } from '../workflows.ts'
@@ -105,6 +106,27 @@ describe('data.ts', () => {
     const res = await first.promise
     expect(res.ok).toBe(true)
     expect(getWorkingQueueSnapshot().recent[0]?.itemId).toBe('p-dedup')
+  })
+
+  test('serializedRead is not blocked by an active WorkingQueue write job', async () => {
+    let releaseWrite!: () => void
+    const writeGate = new Promise<void>(r => { releaseWrite = r })
+    let writeStarted!: () => void
+    const writeStartedPromise = new Promise<void>(r => { writeStarted = r })
+
+    const writeJob = enqueueWorkingJob(
+      { kind: 'refresh', itemId: 'p-rw-decouple', label: 'Slow refresh', actor: 'lead1234' },
+      async () => {
+        writeStarted()
+        await writeGate
+        return { ok: true, output: 'done' }
+      },
+    )
+    await writeStartedPromise
+    const readVal = await serializedRead(async () => 'read-unblocked')
+    expect(readVal).toBe('read-unblocked')
+    releaseWrite()
+    expect((await writeJob.promise).ok).toBe(true)
   })
 
   test('scratchRepoFolder matches bin/scratch layout and tracks review dispatch lifecycle', () => {
@@ -340,6 +362,30 @@ describe('kanban.ts', () => {
       rmSync(repo, { recursive: true, force: true })
     }
   })
+
+  test('fetchKanbanSnapshot and fetchDecisionsSnapshot reuse provided fullBoard without spawning board', async () => {
+    const emptyDir = mkdtempSync(join(tmpdir(), 'agents-noboard-'))
+    try {
+      const fullBoard: FullBoardData = {
+        target: 'main',
+        person: 'alice',
+        syncInfo: { shared: false, remote: null, lastPullAt: null, lastWriteAt: null, storeBytes: null },
+        items: [
+          fullItem({ id: 'p-cr1', issue_type: 'change-request', status: 'open', title: 'Reused CR' }),
+          fullItem({ id: 'p-d1', issue_type: 'decision', status: 'open', title: 'Reused Decision', description: '## Question\nPick one.' }),
+        ],
+      }
+      const kanban = await fetchKanbanSnapshot({ cwd: emptyDir, fullBoard, regSessions: [] })
+      expect(kanban.error).toBeNull()
+      expect(kanban.cards.some(c => c.id === 'p-cr1')).toBe(true)
+
+      const decs = await fetchDecisionsSnapshot({ cwd: emptyDir, repoRoot: emptyDir, fullBoard })
+      expect(decs.error).toBeNull()
+      expect(decs.decisions.map(d => d.id)).toEqual(['p-d1'])
+    } finally {
+      rmSync(emptyDir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('decisions.ts', () => {
@@ -484,6 +530,7 @@ describe('web.ts enrichSnapshot', () => {
       role: { session: 's-1', role: 'lead', actor: 'aaaa1111', tool: 'codex' },
       board,
       full: null,
+      regSessions: [],
       round: null,
       roundError: null,
       suggestions: [{ kind: 'release', key: 'release', count: 2, isRecommended: true }],

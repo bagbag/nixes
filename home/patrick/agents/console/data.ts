@@ -251,6 +251,7 @@ export type ConsoleSnapshot = {
   role: ConsoleRole | null
   board: ConsoleBoard | null
   full: FullBoardData | null
+  regSessions: RegistrySession[]
   round: ConsoleRound | null
   roundError: string | null
   suggestions: ConsoleSuggestion[]
@@ -373,8 +374,10 @@ export function isCodexSessionAlive(sessionId: string): boolean | null {
   return existsSync(join(CODEX_LOCKS_DIR, `${sessionId}.lock`))
 }
 
-// Single-flight queue for embedded board/protocol commands so they never overlap.
-let cliTail: Promise<void> = Promise.resolve()
+// Separate single-flight queues: writes (WorkingQueue jobs) never block UI reads,
+// while reads stay serialized so polling never storms Dolt/bd.
+let readTail: Promise<void> = Promise.resolve()
+let writeTail: Promise<void> = Promise.resolve()
 
 let jobSeq = 0
 let activeQueueJob: WorkingQueueJob | null = null
@@ -407,9 +410,15 @@ function notifyWorkingQueue(): void {
   } catch {}
 }
 
-export function serialized<T>(fn: () => Promise<T>): Promise<T> {
-  const next = cliTail.then(fn, fn)
-  cliTail = next.then(() => undefined, () => undefined)
+export function serializedRead<T>(fn: () => Promise<T>): Promise<T> {
+  const next = readTail.then(fn, fn)
+  readTail = next.then(() => undefined, () => undefined)
+  return next
+}
+
+export function serializedWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const next = writeTail.then(fn, fn)
+  writeTail = next.then(() => undefined, () => undefined)
   return next
 }
 
@@ -465,7 +474,7 @@ export function enqueueWorkingJob<T extends { ok: boolean; output?: string; erro
   pendingQueueJobs.push(job)
   notifyWorkingQueue()
 
-  const promise = serialized(async () => {
+  const promise = serializedWrite(async () => {
     const idx = pendingQueueJobs.indexOf(job)
     if (idx >= 0) pendingQueueJobs.splice(idx, 1)
     job.status = 'running'
@@ -874,11 +883,20 @@ export function buildSuggestions(
   return proposed.map((one, i) => ({ ...one, isRecommended: i === 0 }))
 }
 
+const inFlightFullBoard = new Map<string, Promise<{ board: ConsoleBoard | null; full: FullBoardData | null; error: string | null }>>()
+
+export function invalidateFullBoardCoalescing(): void {
+  inFlightFullBoard.clear()
+}
+
 export async function fetchFullBoard(
   cwd: string,
   sessionId?: string | null,
 ): Promise<{ board: ConsoleBoard | null; full: FullBoardData | null; error: string | null }> {
-  return serialized(async () => {
+  const key = `${resolve(cwd)}\0${sessionId ?? ''}`
+  const existing = inFlightFullBoard.get(key)
+  if (existing) return existing
+  const promise = serializedRead(async () => {
     const res = await runBin('board', ['console', '--full'], cwd, envForSession(sessionId ?? null), 60_000)
     if (res.exitCode !== 0) {
       return {
@@ -900,14 +918,18 @@ export async function fetchFullBoard(
         error: `board console --full parse error: ${err instanceof Error ? err.message : String(err)}`,
       }
     }
+  }).finally(() => {
+    if (inFlightFullBoard.get(key) === promise) inFlightFullBoard.delete(key)
   })
+  inFlightFullBoard.set(key, promise)
+  return promise
 }
 
 export async function fetchSnapshot(opts: {
   cwd: string
   preferredSession?: string | null
 }): Promise<ConsoleSnapshot> {
-  return serialized(async () => {
+  return serializedRead(async () => {
     const cwd = resolve(opts.cwd)
     const repoRoot = await resolveRepoRoot(cwd)
     const errors: string[] = []
@@ -1021,6 +1043,7 @@ export async function fetchSnapshot(opts: {
       role,
       board,
       full,
+      regSessions,
       round,
       roundError,
       suggestions,
@@ -1057,7 +1080,7 @@ function extractReviewSummaryBlock(markdown: string): string {
 }
 
 export async function fetchItemDetails(cwd: string, id: string, sessionId: string | null): Promise<ItemDetail> {
-  return serialized(async () => {
+  return serializedRead(async () => {
     const [repoRoot, regSessions] = await Promise.all([resolveRepoRoot(cwd), readRegistrySessions(cwd)])
     const reg = sessionId ? regSessions.find(s => s.session === sessionId || s.actor === sessionId) ?? null : null
     const env = envForSession(reg?.session ?? sessionId, reg?.tool)
