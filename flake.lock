@@ -50,6 +50,26 @@
         "type": "github"
       }
     },
+    "agents": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796393832,
+        "narHash": "sha256-Afzx6jxKVIpJT+Bss9Cb/abRHk7GGhzyz5cRZOb+hSQ=",
+        "ref": "refs/heads/main",
+        "rev": "46cda4c0fa43bae9433ed70bf5688da55774a71a",
+        "revCount": 2,
+        "type": "git",
+        "url": "ssh://forgejo@forge.cloudful.de/patrick/agents.git"
+      },
+      "original": {
+        "type": "git",
+        "url": "ssh://forgejo@forge.cloudful.de/patrick/agents.git"
+      }
+    },
     "deploy-rs": {
       "inputs": {
         "flake-compat": "flake-compat_3",
@@ -434,6 +454,7 @@
     },
     "root": {
       "inputs": {
+        "agents": "agents",
         "disko": "disko",
         "flake-parts": "flake-parts",
         "nix-vscode-extensions": "nix-vscode-extensions",

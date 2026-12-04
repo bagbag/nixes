@@ -90,6 +90,7 @@ in
       settings = {
         user.name = "Patrick Hein";
         user.email = "bagbag98@googlemail.com";
+        agents.person = "patrick";
         credential.helper =
           if pkgs.stdenv.hostPlatform.isDarwin then
             "osxkeychain"

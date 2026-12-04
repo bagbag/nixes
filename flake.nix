@@ -27,6 +27,11 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.disko.follows = "disko";
     };
+
+    agents = {
+      url = "git+ssh://forgejo@forge.cloudful.de/patrick/agents.git";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -42,8 +47,7 @@
         ./hosts/macbook-pro/default.nix
         ./hosts/macbook-pro-nixvm/default.nix
         ./modules/flake-parts/workarounds.nix
-        ./modules/flake-parts/codex.nix
-        ./modules/flake-parts/agent-setup.nix
+        ./modules/flake-parts/agents.nix
       ];
     };
 }
