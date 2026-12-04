@@ -263,6 +263,7 @@ const HTML = `<!doctype html>
     --green: #4ade80;
     --yellow: #fbbf24;
     --amber: #fbbf24;
+    --warn: #fbbf24;
     --red: #f87171;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
@@ -637,6 +638,88 @@ const HTML = `<!doctype html>
   }
   .dec-section.decided-box {
     background: rgba(52,211,153,0.08); border-color: rgba(52,211,153,0.45);
+  }
+  .dec-section.awaiting-release-box {
+    background: rgba(251,191,36,0.10); border-color: rgba(251,191,36,0.55);
+  }
+  .release-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 8px 10px; border-radius: 8px;
+    background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.55);
+    font-size: 12px;
+  }
+  .dec-lifecycle-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 9px 11px; border-radius: 8px; font-size: 12px;
+  }
+  .dec-lifecycle-bar.awaiting {
+    background: rgba(251,191,36,0.11); border: 1px solid rgba(251,191,36,0.55);
+  }
+  .dec-lifecycle-bar.in-force {
+    background: rgba(52,211,153,0.09); border: 1px solid rgba(52,211,153,0.45);
+  }
+  .pipeline-bar {
+    display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap;
+    margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border);
+  }
+  .pipe-step {
+    flex: 1 1 112px; min-width: 102px; padding: 7px 9px; border-radius: 8px;
+    background: var(--panel-alt); border: 1px solid var(--border);
+    cursor: pointer; text-align: left; display: flex; flex-direction: column; gap: 2px;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .pipe-step:hover { border-color: #46536b; background: #1a2130; }
+  .pipe-step.hot-warn { border-color: rgba(251,191,36,0.65); background: rgba(251,191,36,0.10); }
+  .pipe-step.hot-lime { border-color: rgba(212,255,58,0.55); background: rgba(212,255,58,0.08); }
+  .pipe-step.hot-cyan { border-color: rgba(56,189,248,0.50); background: rgba(56,189,248,0.07); }
+  .pipe-step .pk { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  .pipe-step .pv { font-family: var(--mono); font-size: 16px; font-weight: 700; line-height: 1.2; }
+  .pipe-step .ps { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pipe-act {
+    margin-top: 4px; padding: 3px 7px; font-size: 10.5px; font-weight: 600;
+    border-radius: 5px; width: 100%; text-align: center;
+  }
+  .pipe-arrow { align-self: center; color: var(--muted); font-size: 12px; user-select: none; }
+  .inforce-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 8px 10px; border-radius: 8px;
+    background: rgba(52,211,153,0.10); border: 1px solid rgba(52,211,153,0.45);
+    font-size: 12px;
+  }
+  button.release-hot {
+    box-shadow: 0 0 0 1px rgba(251,191,36,0.7), 0 0 12px rgba(212,255,58,0.22);
+  }
+  .round-modal {
+    width: min(1340px, 95vw); height: min(88vh, 920px);
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+  }
+  .round-modal-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: #131823;
+  }
+  .round-modal-body {
+    flex: 1; min-height: 0;
+    display: grid; grid-template-columns: 310px minmax(0, 1fr);
+    overflow: hidden;
+  }
+  @media (max-width: 900px) {
+    .round-modal-body { grid-template-columns: 1fr; grid-template-rows: 200px minmax(0, 1fr); }
+  }
+  .round-modal-sidebar {
+    border-right: 1px solid var(--border); overflow-y: auto;
+    padding: 10px; display: grid; gap: 6px; align-content: start;
+    background: rgba(11,15,23,0.45);
+  }
+  .round-modal-detail {
+    overflow-y: auto; padding: 14px 18px; display: grid; gap: 12px; align-content: start;
+  }
+  .round-modal-foot {
+    padding: 10px 16px; border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    background: #131823;
   }
   .dec-wave-bar {
     display: flex; flex-wrap: wrap; gap: 4px; padding-top: 2px;
@@ -1079,7 +1162,7 @@ const HTML = `<!doctype html>
     <!-- Actions bar -->
     <div class="card">
       <div class="actions-bar">
-        <button class="primary" onclick="sendSkill('release-round', true)">Release Round</button>
+        <button id="releaseRoundBtn" class="primary" onclick="sendSkill('release-round', true)">Release Round</button>
         <button onclick="sendSkill('step-back')">Step Back</button>
         <button onclick="sendSkill('ground')">Ground</button>
         <button onclick="sendCmd('/compact')">Compact</button>
@@ -1099,6 +1182,7 @@ const HTML = `<!doctype html>
             <span class="card-title">Board</span>
             <span id="boardMeta" class="card-meta"></span>
           </div>
+          <div id="pipelineBox"></div>
           <div id="countsBox"></div>
           <div id="noticesBox" style="margin-top:6px;display:grid;gap:4px;"></div>
         </div>
@@ -1208,6 +1292,8 @@ const HTML = `<!doctype html>
         <div id="decFilterBar" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
         <div id="decWaveBar" class="dec-wave-bar"></div>
         <input id="decSearch" type="text" placeholder="Suche Frage, ID, Welle, CR, Datei…" oninput="decFilter.q=this.value;renderDecisions()" />
+        <div id="decReleaseBanner"></div>
+        <div id="decInForceBanner"></div>
         <div id="decBatchBanner"></div>
       </div>
       <div id="decList" class="dec-list"></div>
@@ -1248,6 +1334,18 @@ const HTML = `<!doctype html>
     </div>
     <div id="drawerBody" class="drawer-body"></div>
   </aside>
+
+  <!-- Proposed Round Decision Modal -->
+  <div id="roundModalBackdrop" class="modal-backdrop" onclick="if(event.target===this) closeProposedRoundModal()">
+    <div class="round-modal" role="dialog" aria-label="Fragerunde bearbeiten">
+      <div id="roundModalHead" class="round-modal-head"></div>
+      <div class="round-modal-body">
+        <aside id="roundModalList" class="round-modal-sidebar"></aside>
+        <section id="roundModalDetail" class="round-modal-detail"></section>
+      </div>
+      <div id="roundModalFoot" class="round-modal-foot"></div>
+    </div>
+  </div>
 
   <!-- Team & Board Consolidation Modal -->
   <div id="importModalBackdrop" class="modal-backdrop" onclick="if(event.target===this) closeImportModal()">
@@ -1698,7 +1796,9 @@ async function loadDecisions(silent = false) {
   try {
     decisionsState = await api('/api/decisions');
     updateDecisionsBadge();
-    if (activeTab === 'decisions') renderDecisions();
+    if (activeTab === 'dashboard' && state) render();
+    if (activeTab === 'decisions') renderDecisions({ force: !silent });
+    if (roundModalState.open) renderRoundModal(false);
     if (drawerCardId) renderDrawer();
   } catch (err) {
     if (!silent) showToast('Entscheidungen-Fehler: ' + err.message);
@@ -1747,7 +1847,7 @@ async function refreshActive(silent = false) {
       // Workflows tab only needs state for local session badges.
     } else {
       await loadBoard(true);
-      if (decisionsState) await loadDecisions(true);
+      await loadDecisions(true);
       await loadConsolidation(true);
     }
   } finally {
@@ -1815,17 +1915,109 @@ function updateBoardBadge() {
   }
 }
 
+function getAwaitingReleaseCount() {
+  const decidedItem = (state?.board?.counts || []).flatMap(g => g.items || []).find(i => i.key === 'decided');
+  const fromBoard = decidedItem ? ((decidedItem.ready || 0) + (decidedItem.held || 0) + (decidedItem.waiting || 0)) : 0;
+  const fromDec = typeof decisionsState?.counts?.awaitingRelease === 'number' ? decisionsState.counts.awaitingRelease : 0;
+  return Math.max(fromBoard, fromDec);
+}
+
+function updateReleaseRoundControls() {
+  const n = getAwaitingReleaseCount();
+  const spfx = state?.skillPrefix || '/';
+  const btn = document.getElementById('releaseRoundBtn');
+  if (btn) {
+    btn.textContent = n > 0 ? ('Release Round (' + n + ')') : 'Release Round';
+    btn.classList.toggle('release-hot', n > 0);
+    btn.title = n > 0
+      ? L(n + ' beschlossene Entscheidungen warten auf Freigabe (' + spfx + 'release-round)', n + ' decided records awaiting release (' + spfx + 'release-round)')
+      : L('Offene beschlossene Runde freigeben (' + spfx + 'release-round)', 'Release decided round (' + spfx + 'release-round)');
+  }
+}
+
+function openDecisionsScope(scope) {
+  decFilter.scope = scope;
+  decFilter.wave = 'all';
+  setTab('decisions');
+  if (decisionsState) renderDecisions({ force: true });
+}
+
+function sendPlanRuling(id, title) {
+  const cleanTitle = title ? (' (' + title + ')') : '';
+  void sendCmd('Plane die freigegebene Entscheidung ' + id + cleanTitle + ' auf dem Board (Change Request + Tasks nach Plan-Protokoll).', true);
+}
+
+function triggerPlanNext() {
+  const inForce = (decisionsState?.decisions || []).filter(d => d.status === 'in_force');
+  const sample = inForce.slice(0, 3).map(d => d.id).join(', ');
+  const hint = sample ? (' (u. a. ' + sample + (inForce.length > 3 ? ', …' : '') + ')') : '';
+  void sendCmd('Plane die nächsten freigegebenen Entscheidungen (in_force) aus agents board next' + hint + ' als ausführbare Change Requests + Tasks nach dem Plan-Protokoll.', true);
+}
+
+function triggerImplementerStart(mode = 'next') {
+  const targets = getPushTargets();
+  const { target } = pickWorkflowPushTarget('implement', targets);
+  const text = mode === 'watch'
+    ? 'Bleibe per agents board watch im Hintergrund im Loop und übernimm frei werdende Implementierungs-CRs deiner Rolle automatisch.'
+    : 'Prüfe agents board next, übernimm den nächsten freien Implementierungs-CR deiner Rolle und setze ihn nach dem Plan auf dem Board um.';
+  if (target) {
+    void sendCmd(text, true, target);
+    return;
+  }
+  showToast('⚠ Kein Implementer-Agent mit [implement] aktiv — starte eine Implementer-Session (z. B. claude) oder wähle unten unter Agent-Push.');
+  const panel = document.getElementById('agentPushPanel');
+  if (panel) {
+    panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    panel.style.boxShadow = '0 0 0 2px rgba(251,191,36,0.65)';
+    setTimeout(() => { panel.style.boxShadow = ''; }, 1600);
+  }
+}
+
+function triggerReviewerStart() {
+  const targets = getPushTargets();
+  const { target } = pickWorkflowPushTarget('review', targets);
+  const text = 'Prüfe agents board next und führe das nächste offene Review nach dem Review-Protokoll durch.';
+  if (target) {
+    void sendCmd(text, true, target);
+    return;
+  }
+  showToast('⚠ Kein Reviewer-Agent mit [review] aktiv — bitte Ziel unter Agent-Push prüfen.');
+}
+
+function getVisibleProposalLeads(sug) {
+  const leads = Array.isArray(sug?.leads) ? sug.leads : [];
+  if (leads.length === 0) return { openLeads: [], doneCount: 0, totalCount: 0 };
+  const allDecs = decisionsState?.decisions || [];
+  const hasDecSnapshot = Boolean(decisionsState && Array.isArray(decisionsState.decisions));
+  const decById = hasDecSnapshot ? new Map(allDecs.map(d => [d.id, d])) : null;
+  const openLeads = [];
+  let doneCount = 0;
+  for (const l of leads) {
+    const sentOk = Boolean(lastSentByDec.get(l.id)?.ok);
+    if (sentOk) { doneCount++; continue; }
+    if (decById) {
+      const dec = decById.get(l.id);
+      if (!dec || dec.status !== 'open') { doneCount++; continue; }
+    }
+    openLeads.push(l);
+  }
+  return { openLeads, doneCount, totalCount: leads.length };
+}
+
 function updateDecisionsBadge() {
   const el = document.getElementById('decTabBadge');
   if (!el) return;
+  const awaiting = getAwaitingReleaseCount();
   if (decisionsState?.counts) {
     const openCnt = typeof decisionsState.counts.open === 'number' ? decisionsState.counts.open : decisionsState.counts.total;
-    el.textContent = String(openCnt);
-    el.title = openCnt + ' offen · ' + (decisionsState.counts.decided || 0) + ' beschlossen · ' + decisionsState.counts.blocking + ' blockieren Arbeit';
+    const inForceCnt = typeof decisionsState.counts.inForce === 'number' ? decisionsState.counts.inForce : 0;
+    el.textContent = awaiting > 0 ? (openCnt + ' · ⏳' + awaiting) : String(openCnt);
+    el.title = openCnt + ' offen · ' + awaiting + ' warten auf Release · ' + inForceCnt + ' in Kraft · ' + decisionsState.counts.blocking + ' blockieren Arbeit';
   } else {
     const qGroup = (state?.board?.counts || []).flatMap(g => g.items || []).find(i => i.key === 'questions');
-    if (qGroup) el.textContent = String(qGroup.ready || 0);
+    if (qGroup) el.textContent = awaiting > 0 ? ((qGroup.ready || 0) + ' · ⏳' + awaiting) : String(qGroup.ready || 0);
   }
+  updateReleaseRoundControls();
 }
 
 let confirmDialogResolve = null;
@@ -2902,19 +3094,83 @@ function render() {
   const errs = [...(state.errors || []), ...(state.roundError ? [state.roundError] : [])];
   document.getElementById('errorsBox').innerHTML = errs.map(e => '<div class="err-banner">' + esc(e) + '</div>').join('');
 
-  // Board counts
+  // Board counts & pipeline
   const b = state.board;
   document.getElementById('boardMeta').textContent = b?.prefix ? (b.prefix + ' · ' + state.repoRoot) : state.cwd;
+  const pipeEl = document.getElementById('pipelineBox');
   if (!b || b.isMissing) {
+    if (pipeEl) pipeEl.innerHTML = '';
     document.getElementById('countsBox').innerHTML = '<div class="muted">Kein .beads-Board gefunden.</div>';
   } else {
+    const allCountItems = b.counts.flatMap(g => g.items || []);
+    const byKey = Object.fromEntries(allCountItems.map(it => [it.key, it]));
+    const qCnt = byKey.questions?.ready || 0;
+    const relCnt = getAwaitingReleaseCount();
+    const planReady = byKey.toPlan?.ready || 0;
+    const planInForce = typeof decisionsState?.counts?.inForce === 'number' ? decisionsState.counts.inForce : 0;
+    const implReady = byKey.toImplement?.ready || 0;
+    const implHeld = byKey.toImplement?.held || 0;
+    const implWait = byKey.toImplement?.waiting || 0;
+    const revCnt = byKey.toReview?.ready || 0;
+    const accCnt = byKey.toAccept?.ready || 0;
+    if (pipeEl) {
+      const implSub = implHeld > 0
+        ? (implHeld + ' ' + L('aktiv', 'active') + (implWait > 0 ? (' · ' + implWait + 'w') : ''))
+        : (implWait > 0 ? (implWait + ' ' + L('wartend', 'waiting')) : L('Im Board öffnen', 'Open in Board'));
+      pipeEl.innerHTML =
+        '<div class="pipeline-bar">' +
+          '<div class="pipe-step' + (qCnt > 0 ? ' hot-cyan' : '') + '" role="button" tabindex="0" onclick="openDecisionsScope(\\'open\\')">' +
+            '<span class="pk">' + L('Offene Fragen', 'Open Questions') + '</span>' +
+            '<span class="pv">' + qCnt + '</span>' +
+            '<span class="ps">' + L('Entscheidungen', 'Decisions') + '</span>' +
+          '</div>' +
+          '<span class="pipe-arrow">→</span>' +
+          '<div class="pipe-step' + (relCnt > 0 ? ' hot-warn' : '') + '" role="button" tabindex="0" onclick="openDecisionsScope(\\'awaiting_release\\')">' +
+            '<span class="pk">' + L('Wartet auf Release', 'Awaiting Release') + '</span>' +
+            '<span class="pv" style="' + (relCnt > 0 ? 'color:var(--warn);' : '') + '">' + relCnt + '</span>' +
+            '<span class="ps">' + (relCnt > 0 ? L('Bereit für Freigabe', 'Ready to release') : L('nichts offen', 'none pending')) + '</span>' +
+            (relCnt > 0 ? '<button type="button" class="pipe-act primary" onclick="event.stopPropagation();sendSkill(\\'release-round\\', true)">Release ↵</button>' : '') +
+          '</div>' +
+          '<span class="pipe-arrow">→</span>' +
+          '<div class="pipe-step' + (planReady > 0 || planInForce > 0 ? ' hot-cyan' : '') + '" role="button" tabindex="0" onclick="openDecisionsScope(\\'in_force\\')">' +
+            '<span class="pk">' + L('Zu planen', 'To Plan') + '</span>' +
+            '<span class="pv">' + (planReady > 0 ? planReady : planInForce) + '</span>' +
+            '<span class="ps">' + (planInForce > 0 ? (planInForce + ' ' + L('in Kraft', 'in force')) : L('Rulings → CRs', 'Rulings → CRs')) + '</span>' +
+            ((planReady > 0 || planInForce > 0) ? '<button type="button" class="pipe-act" onclick="event.stopPropagation();triggerPlanNext()">Planen ↵</button>' : '') +
+          '</div>' +
+          '<span class="pipe-arrow">→</span>' +
+          '<div class="pipe-step' + (implReady > 0 ? ' hot-lime' : (implHeld > 0 ? ' hot-cyan' : '')) + '" role="button" tabindex="0" onclick="setTab(\\'board\\')">' +
+            '<span class="pk">' + L('Implementieren', 'Implement') + '</span>' +
+            '<span class="pv" style="' + (implReady > 0 ? 'color:var(--lime);' : '') + '">' + implReady + '</span>' +
+            '<span class="ps">' + implSub + '</span>' +
+            (implReady > 0
+              ? '<button type="button" class="pipe-act primary" onclick="event.stopPropagation();triggerImplementerStart(\\'next\\')">Impl starten ↵</button>'
+              : (implWait > 0 ? '<button type="button" class="pipe-act" onclick="event.stopPropagation();triggerImplementerStart(\\'watch\\')">Watch ↵</button>' : '')) +
+          '</div>' +
+          '<span class="pipe-arrow">→</span>' +
+          '<div class="pipe-step' + (revCnt > 0 ? ' hot-lime' : '') + '" role="button" tabindex="0" onclick="setTab(\\'board\\')">' +
+            '<span class="pk">Review</span>' +
+            '<span class="pv" style="' + (revCnt > 0 ? 'color:var(--lime);' : '') + '">' + revCnt + '</span>' +
+            '<span class="ps">' + L('Im Board öffnen', 'Open in Board') + '</span>' +
+            (revCnt > 0 ? '<button type="button" class="pipe-act" onclick="event.stopPropagation();triggerReviewerStart()">Review ↵</button>' : '') +
+          '</div>' +
+          '<span class="pipe-arrow">→</span>' +
+          '<div class="pipe-step' + (accCnt > 0 ? ' hot-lime' : '') + '" role="button" tabindex="0" onclick="setTab(\\'board\\')">' +
+            '<span class="pk">Accept</span>' +
+            '<span class="pv" style="' + (accCnt > 0 ? 'color:var(--lime);' : '') + '">' + accCnt + '</span>' +
+            '<span class="ps">' + L('Bereit zum Landen', 'Ready to land') + '</span>' +
+          '</div>' +
+        '</div>';
+    }
     document.getElementById('countsBox').innerHTML = b.counts.map(g =>
       '<div class="count-row"><div class="count-group-label">' + esc(g.group) + '</div>' +
       g.items.map(it => {
-        const hi = it.ready > 0 && ['toAccept','toReview','decided'].includes(it.key);
+        const totalDec = it.key === 'decided' ? ((it.ready || 0) + (it.held || 0) + (it.waiting || 0)) : it.ready;
+        const hi = (totalDec > 0 && ['toAccept','toReview','decided'].includes(it.key));
         return '<div class="stat' + (hi ? ' hi' : '') + '"><div class="k">' + esc(it.label) + '</div><div class="v">' + esc(it.text) + '</div></div>';
       }).join('') + '</div>'
     ).join('');
+    updateReleaseRoundControls();
     const notes = [];
     if (b.sync) notes.push('<span class="badge warn">sync: ' + esc(b.sync) + '</span>');
     if (b.queues) notes.push('<span class="badge">' + esc(b.queues) + '</span>');
@@ -3005,29 +3261,52 @@ function render() {
       parts.push('<div style="margin-top:10px;font-family:var(--mono);font-size:11.5px;color:var(--muted);">' +
         r.log.map(l => '<div>' + esc(l.at) + ' ' + esc(l.text) + '</div>').join('') + '</div>');
     }
-    document.getElementById('roundBox').innerHTML = parts.join('');
+    setHtmlIfChanged(document.getElementById('roundBox'), parts.join(''), { keepScroll: true, keepDetails: true });
   } else {
     document.getElementById('roundTitle').textContent = 'Vorgeschlagene Runden';
-    document.getElementById('roundMeta').textContent = (r.suggestions?.length || 0) + ' Vorschläge';
-    if (!r.suggestions || r.suggestions.length === 0) {
-      document.getElementById('roundBox').innerHTML = '<div class="muted">Keine offene Runde und kein gespeicherter Vorschlag.</div>';
+    const rawSuggestions = r.suggestions || [];
+    const visibleItems = [];
+    for (const s of rawSuggestions) {
+      if (s.kind === 'round') {
+        const { openLeads, doneCount, totalCount } = getVisibleProposalLeads(s);
+        if (totalCount > 0 && openLeads.length === 0) continue;
+        visibleItems.push({ s, openLeads, doneCount, totalCount });
+      } else {
+        visibleItems.push({ s, openLeads: [], doneCount: 0, totalCount: 0 });
+      }
+    }
+    const hiddenDoneCount = rawSuggestions.length - visibleItems.length;
+    document.getElementById('roundMeta').textContent = visibleItems.length + ' Vorschläge' + (hiddenDoneCount > 0 ? (' · ' + hiddenDoneCount + ' erledigt') : '');
+    if (visibleItems.length === 0) {
+      const emptyMsg = hiddenDoneCount > 0
+        ? '✓ Alle vorgeschlagenen Runden wurden bereits beantwortet / an den Lead gesendet.'
+        : 'Keine offene Runde und kein gespeicherter Vorschlag.';
+      setHtmlIfChanged(document.getElementById('roundBox'), '<div class="muted">' + emptyMsg + '</div>');
     } else {
-      document.getElementById('roundBox').innerHTML = r.suggestions.map(s => {
+      const nextRoundHtml = visibleItems.map(({ s, openLeads, doneCount, totalCount }) => {
         if (s.kind === 'round') {
           return '<div class="proposal' + (s.isRecommended ? ' rec' : '') + '">' +
             '<div class="proposal-top">' +
-              '<div class="proposal-title">' + (s.isRecommended ? '<span class="badge lime" style="margin-right:6px;">Empfohlen</span>' : '') + esc(s.headline) + '</div>' +
-              '<button class="' + (s.isRecommended ? 'primary' : '') + ' sm" onclick="sendCmd(' + esc(JSON.stringify(s.command)) + ')">Start ' + esc(s.number) + '</button>' +
+              '<div class="proposal-title">' +
+                (s.isRecommended ? '<span class="badge lime" style="margin-right:6px;">Empfohlen</span>' : '') +
+                (doneCount > 0 ? '<span class="badge ok" style="margin-right:6px;">✓ ' + doneCount + '/' + totalCount + ' erledigt</span>' : '') +
+                esc(s.headline) +
+              '</div>' +
+              '<div style="display:flex;gap:5px;flex-shrink:0;">' +
+                '<button class="' + (s.isRecommended ? 'primary' : '') + ' sm" onclick="openProposedRoundModal(' + Number(s.number) + ')">Start ' + esc(s.number) + '</button>' +
+                '<button class="sm" title="' + esc(s.command) + ' direkt im Lead-Terminal starten" onclick="sendCmd(' + esc(JSON.stringify(s.command)) + ', true)">Terminal</button>' +
+              '</div>' +
             '</div>' +
             (s.summary ? '<div class="proposal-summary">' + esc(s.summary) + '</div>' : '') +
             (s.why ? '<div class="proposal-why">' + esc(s.why) + '</div>' : '') +
-            (s.leads?.length ? '<div class="leads">' + s.leads.map(l =>
-              '<div style="cursor:pointer" onclick="toggleDetail(\\'' + esc(l.id) + '\\')"><span class="id-tag">' + esc(l.displayId) + '</span> ' + esc(l.title) + '</div>' + detailHtml(l.id)
+            (openLeads.length ? '<div class="leads">' + openLeads.map(l =>
+              '<div style="cursor:pointer" onclick="openProposedRoundModal(' + Number(s.number) + ', \\'' + esc(l.id) + '\\')"><span class="id-tag">' + esc(l.displayId) + '</span> ' + esc(l.title) + '</div>'
             ).join('') + '</div>' : '') +
           '</div>';
         }
         return '<div class="proposal"><div class="proposal-top"><div class="proposal-title">' + esc(s.command) + '</div><button class="primary sm" onclick="sendCmd(' + esc(JSON.stringify(s.command)) + ', true)">Ausführen</button></div></div>';
       }).join('');
+      setHtmlIfChanged(document.getElementById('roundBox'), nextRoundHtml, { keepScroll: true, keepDetails: true });
     }
   }
 
@@ -3157,9 +3436,16 @@ function checkFailBoxHtml(item) {
 
 function setHtmlIfChanged(el, nextHtml, opts = {}) {
   if (!el) return false;
+  const active = document.activeElement;
+  const activeInside = !!(active && el.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA'));
+  if (opts.skipWhileFocused && activeInside) return false;
   if (el._lastHtml === nextHtml) return false;
   const keepScroll = Boolean(opts.keepScroll);
   const keepDetails = Boolean(opts.keepDetails);
+  const preserveFocus = Boolean(opts.preserveFocus) && activeInside;
+  const focusKey = preserveFocus ? (active.getAttribute('data-focus-key') || active.id || null) : null;
+  const selStart = preserveFocus && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+  const selEnd = preserveFocus && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
   const prevTop = keepScroll ? el.scrollTop : 0;
   const prevLeft = keepScroll ? el.scrollLeft : 0;
   const openDetailsIdx = [];
@@ -3179,6 +3465,15 @@ function setHtmlIfChanged(el, nextHtml, opts = {}) {
   if (keepScroll) {
     el.scrollTop = prevTop;
     el.scrollLeft = prevLeft;
+  }
+  if (focusKey) {
+    const target = el.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]') || (document.getElementById(focusKey) && el.contains(document.getElementById(focusKey)) ? document.getElementById(focusKey) : null);
+    if (target) {
+      target.focus({ preventScroll: true });
+      if (selStart !== null && typeof target.setSelectionRange === 'function') {
+        try { target.setSelectionRange(selStart, selEnd ?? selStart); } catch {}
+      }
+    }
   }
   return true;
 }
@@ -3758,14 +4053,16 @@ async function toggleSourceSnippet(scopeId, path, startLine, endLine) {
   const fullKey = scopeId + '::' + sKey;
   if (openSourceSnippets.has(fullKey)) {
     openSourceSnippets.delete(fullKey);
-    if (activeTab === 'decisions') renderDecisions();
+    if (activeTab === 'decisions') renderDecisions({ force: true });
+    if (roundModalState.open) renderRoundModal(true);
     if (drawerCardId) renderDrawer();
     return;
   }
   openSourceSnippets.add(fullKey);
   if (!sourceCache.has(sKey)) {
     sourceCache.set(sKey, { loading: true });
-    if (activeTab === 'decisions') renderDecisions();
+    if (activeTab === 'decisions') renderDecisions({ force: true });
+    if (roundModalState.open) renderRoundModal(true);
     if (drawerCardId) renderDrawer();
     try {
       const qs = new URLSearchParams({ path });
@@ -3777,7 +4074,8 @@ async function toggleSourceSnippet(scopeId, path, startLine, endLine) {
       sourceCache.set(sKey, { ok: false, error: err.message });
     }
   }
-  if (activeTab === 'decisions') renderDecisions();
+  if (activeTab === 'decisions') renderDecisions({ force: true });
+  if (roundModalState.open) renderRoundModal(true);
   if (drawerCardId) renderDrawer();
 }
 
@@ -3806,8 +4104,11 @@ function renderSourceViewerHtml(scopeId, ref) {
 }
 
 function pickDecisionOption(decId, key, label) {
+  const dec = (decisionsState?.decisions || []).find(x => x.id === decId);
+  if (dec && !dec.canReply) return;
   pickedOptionByDec.set(decId, { key, label });
-  if (activeTab === 'decisions') renderDecisions();
+  if (activeTab === 'decisions') renderDecisions({ force: true });
+  if (roundModalState.open) renderRoundModal(true);
   if (drawerCardId) renderDrawer();
 }
 
@@ -3841,12 +4142,19 @@ function stageDecisionAnswer(decId) {
     note,
   });
   showToast('✓ Antwort für ' + dec.displayId + ' vorgemerkt (' + stagedAnswers.size + ' im Paket)');
+  if (roundModalState.open) {
+    const ids = roundModalState.ids || [];
+    const rIdx = ids.indexOf(decId);
+    const nextId = ids.slice(rIdx + 1).find(id => !stagedAnswers.has(id)) || ids.find(id => !stagedAnswers.has(id));
+    if (nextId) roundModalState.selectedId = nextId;
+    renderRoundModal(true);
+  }
   // Auto-advance to the next un-staged decision in the current filtered list.
   const visible = filterDecisions(decisionsState?.decisions || []);
   const idx = visible.findIndex(x => x.id === decId);
   const next = visible.slice(idx + 1).find(x => !stagedAnswers.has(x.id)) || visible.find(x => !stagedAnswers.has(x.id));
   if (next) selectedDecisionId = next.id;
-  renderDecisions();
+  if (activeTab === 'decisions') renderDecisions({ force: true });
 }
 
 async function sendSingleDecision(decId) {
@@ -3861,13 +4169,31 @@ async function sendSingleDecision(decId) {
   const res = await sendCmd(fullText, false);
   if (res) {
     lastSentByDec.set(decId, { ...res, at: new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) });
-    if (activeTab === 'decisions') renderDecisions();
+    if (res.ok) stagedAnswers.delete(decId);
+    if (activeTab === 'decisions') renderDecisions({ force: true });
+    if (state) render();
+    if (roundModalState.open) {
+      const remaining = (roundModalState.ids || []).filter(id => !lastSentByDec.get(id)?.ok);
+      if (res.ok && remaining.length === 0) {
+        const num = roundModalState.proposalNumber;
+        closeProposedRoundModal();
+        showToast('✓ Fragerunde #' + num + ' abgeschlossen & an Lead gesendet');
+      } else {
+        if (res.ok && remaining.length > 0 && !remaining.includes(roundModalState.selectedId)) {
+          roundModalState.selectedId = remaining[0];
+        }
+        renderRoundModal(true);
+      }
+    }
   }
 }
 
-async function sendStagedDecisions() {
-  if (stagedAnswers.size === 0) return;
-  const lines = [...stagedAnswers.values()].map((a, i) => {
+async function sendStagedDecisions(onlyIds = null) {
+  const entries = onlyIds
+    ? onlyIds.map(id => stagedAnswers.get(id)).filter(Boolean)
+    : [...stagedAnswers.values()];
+  if (entries.length === 0) return false;
+  const lines = entries.map((a, i) => {
     const choice = a.optionKey ? ('Option ' + a.optionKey + ' (' + a.optionLabel + ')') : '';
     const extra = a.note ? (choice ? ' — ' + a.note : a.note) : '';
     return (i + 1) + '. ' + a.id + ': ' + choice + extra;
@@ -3875,12 +4201,16 @@ async function sendStagedDecisions() {
   const payload = 'Meine Entscheidungen: ' + lines.join(' | ');
   const res = await sendCmd(payload, true);
   if (res && res.ok) {
-    for (const id of stagedAnswers.keys()) {
-      lastSentByDec.set(id, { ...res, at: new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) });
+    for (const a of entries) {
+      lastSentByDec.set(a.id, { ...res, at: new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) });
+      stagedAnswers.delete(a.id);
     }
-    stagedAnswers.clear();
-    renderDecisions();
+    if (activeTab === 'decisions') renderDecisions({ force: true });
+    if (state) render();
+    if (roundModalState.open) renderRoundModal(true);
+    return true;
   }
+  return false;
 }
 
 function renderDecisionBodyHtml(d, mode) {
@@ -3919,10 +4249,35 @@ function renderDecisionBodyHtml(d, mode) {
   // 2. Question
   parts.push('<div><div class="drawer-sec-title">' + L('Frage', 'Question') + '</div><div class="dec-question-box">' + formatProse(tx(d.question, d.id, true)) + '</div></div>');
 
-  // 2b. Recorded Decision (for decided / in_force rulings or partially approved co-decisions)
+  // 2b. Recorded Decision + Lifecycle action bar (decided -> release-round, in_force -> plan)
+  const spfx = state?.skillPrefix || '/';
+  if (d.status === 'decided') {
+    const awaitingTotal = getAwaitingReleaseCount();
+    parts.push('<div class="dec-lifecycle-bar awaiting">' +
+      '<div><strong>⏳ ' + L('Beschlossen — wartet auf Freigabe', 'Decided — awaiting release') + '</strong>' +
+      '<div class="muted" style="font-size:11.5px;margin-top:2px;">' + L('Geht erst nach ' + spfx + 'release-round in Kraft (in_force) und in die Planung.', 'Enters force and planning only after ' + spfx + 'release-round.') + '</div></div>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+        '<button type="button" class="sm primary" onclick="sendSkill(\\'release-round\\', true)">' + L('Alle freigeben (' + spfx + 'release-round' + (awaitingTotal > 0 ? (' · ' + awaitingTotal) : '') + ')', 'Release all (' + spfx + 'release-round' + (awaitingTotal > 0 ? (' · ' + awaitingTotal) : '') + ')') + '</button>' +
+        '<button type="button" class="sm" onclick="sendSkill(\\'release-round ' + esc(d.id) + '\\', true)">' + L('Nur diese freigeben', 'Release only this') + '</button>' +
+      '</div>' +
+    '</div>');
+  } else if (d.status === 'in_force') {
+    parts.push('<div class="dec-lifecycle-bar in-force">' +
+      '<div><strong>✓ ' + L('Freigegeben (in_force) — bereit für Planung', 'Released (in_force) — ready to plan') + '</strong>' +
+      '<div class="muted" style="font-size:11.5px;margin-top:2px;">' + L('Entscheidung gilt verbindlich; kann jetzt als Change Request + Tasks geplant werden.', 'Ruling is in force; ready to be planned into a Change Request and tasks.') + '</div></div>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+        '<button type="button" class="sm primary" onclick="sendPlanRuling(' + esc(JSON.stringify(d.id)) + ', ' + esc(JSON.stringify(d.title || '')) + ')">' + L('Planung anstoßen ↵', 'Start planning ↵') + '</button>' +
+      '</div>' +
+    '</div>');
+  }
   if (d.decisionText) {
-    const isFinal = d.status === 'in_force' || d.status === 'decided';
-    parts.push('<div><div class="drawer-sec-title">' + (isFinal ? L('✓ Beschlossene Entscheidung (', '✓ Decided Ruling (') + esc(d.status) + ')' : L('Zwischenstand / Freigabe', 'Interim Status / Approval')) + '</div><div class="dec-section decided-box">' + formatProse(tx(d.decisionText, d.id, true)) + '</div></div>');
+    const isAwaiting = d.status === 'decided';
+    const isInForce = d.status === 'in_force';
+    const boxCls = isAwaiting ? 'dec-section awaiting-release-box' : 'dec-section decided-box';
+    const heading = isAwaiting
+      ? L('⏳ Beschlossene Entscheidung (wartet auf ' + spfx + 'release-round)', '⏳ Decided Ruling (awaiting ' + spfx + 'release-round)')
+      : (isInForce ? L('✓ Freigegebene Entscheidung (in_force)', '✓ Released Ruling (in_force)') : L('Zwischenstand / Freigabe', 'Interim Status / Approval'));
+    parts.push('<div><div class="drawer-sec-title">' + heading + '</div><div class="' + boxCls + '">' + formatProse(tx(d.decisionText, d.id, true)) + '</div></div>');
   }
 
   // 3. Recommendation (highlighted early if present)
@@ -3933,13 +4288,19 @@ function renderDecisionBodyHtml(d, mode) {
   // 4. Options grid
   if (d.options && d.options.length > 0) {
     const gridStyle = mode === 'drawer' ? 'grid-template-columns:1fr;' : '';
-    parts.push('<div><div class="drawer-sec-title">' + L('Optionen im Vergleich (klicken zum Auswählen)', 'Options Compared (click to pick)') + '</div>' +
+    const optHeading = d.canReply
+      ? L('Optionen im Vergleich (klicken zum Auswählen)', 'Options Compared (click to pick)')
+      : L('Optionen im Vergleich', 'Options Compared');
+    parts.push('<div><div class="drawer-sec-title">' + optHeading + '</div>' +
       '<div class="dec-options-grid" style="' + gridStyle + '">' +
         d.options.map(o => {
-          const isPicked = picked?.key === o.key;
+          const isPicked = d.canReply && picked?.key === o.key;
           const optLabel = tx(o.label, d.id, true);
           const optBody = o.body ? tx(o.body, d.id, true) : '';
-          return '<div class="dec-opt-card' + (o.recommended ? ' rec' : '') + (isPicked ? ' picked' : '') + '" onclick="pickDecisionOption(\\'' + esc(d.id) + '\\', \\'' + esc(o.key) + '\\', ' + esc(JSON.stringify(o.label)) + ')">' +
+          const clickAttr = d.canReply
+            ? ' onclick="pickDecisionOption(\\'' + esc(d.id) + '\\', \\'' + esc(o.key) + '\\', ' + esc(JSON.stringify(o.label)) + ')"'
+            : ' style="cursor:default;"';
+          return '<div class="dec-opt-card' + (o.recommended ? ' rec' : '') + (isPicked ? ' picked' : '') + '"' + clickAttr + '>' +
             '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
               '<span class="badge ' + (isPicked ? 'lime' : 'cyan') + '">' + esc(o.key) + '</span>' +
               '<strong style="flex:1">' + esc(optLabel) + '</strong>' +
@@ -3982,8 +4343,8 @@ function renderDecisionBodyHtml(d, mode) {
     '</div>');
   }
 
-  // 7. Reply bar (only in full Entscheidungen tab and only for open unanswered questions)
-  if (mode === 'tab') {
+  // 7. Reply bar (in full Entscheidungen tab and proposed-round modal, only for open unanswered questions)
+  if (mode === 'tab' || mode === 'round-modal') {
     if (d.canReply) {
       const curNote = noteByDec.get(d.id) || '';
       const hasPty = !!state?.targetPty;
@@ -4001,7 +4362,7 @@ function renderDecisionBodyHtml(d, mode) {
           '</div>';
         } else if (sent.mode === 'clipboard') {
           sentBox = '<div class="dec-section rec-box" style="font-size:12px;">' +
-            '<strong>📋 ' + L('In Zwischenablage kopiert', 'Copied to clipboard') + ' (' + esc(sent.at) + ') — ' + L('jetzt im Lead-Terminal mit ⌘V einfügen & Enter drücken', 'paste into Lead terminal and press Enter') + '</strong>' +
+            '<strong>📋 ' + L('In Zwischenablage kopiert', 'Copied to clipboard') + ' (' + esc(sent.at) + ') — ' + L('jetzt im Lead-Terminal mit ⌘V einfügen &amp; Enter drücken', 'paste into Lead terminal and press Enter') + '</strong>' +
             '<div class="muted" style="margin-top:3px;font-size:11px;">' + L('Direktversand braucht eine über <code>agents wrap</code> gestartete Lead-Session.', 'Direct send requires a Lead session started via <code>agents wrap</code>.') + '</div>' +
             '<div style="margin-top:5px;font-family:var(--mono);font-size:11px;color:#e2e8f0;background:#0d1118;padding:6px 8px;border-radius:6px;white-space:pre-wrap;">' + esc(sent.text) + '</div>' +
           '</div>';
@@ -4014,7 +4375,7 @@ function renderDecisionBodyHtml(d, mode) {
           '<span class="muted" style="font-family:var(--mono);font-size:11px;">' + (hasPty ? L('● PTY aktiv · ', '● PTY active · ') : L('○ kein PTY (Zwischenablage) · ', '○ no PTY (clipboard) · ')) + esc(d.id) + '</span>' +
         '</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-          '<input type="text" style="flex:1;min-width:220px;" value="' + esc(curNote) + '" placeholder="' + esc(L('Zusatz, Bedingung oder eigene Antwort…', 'Additional note, constraint, or custom answer…')) + '" oninput="noteByDec.set(\\'' + esc(d.id) + '\\', this.value)" />' +
+          '<input type="text" data-focus-key="dec-note-' + esc(mode) + '-' + esc(d.id) + '" style="flex:1;min-width:220px;" value="' + esc(curNote) + '" placeholder="' + esc(L('Zusatz, Bedingung oder eigene Antwort…', 'Additional note, constraint, or custom answer…')) + '" oninput="noteByDec.set(\\'' + esc(d.id) + '\\', this.value)" />' +
           '<button type="button" onclick="stageDecisionAnswer(\\'' + esc(d.id) + '\\')">' + L('Vormerken', 'Stage') + '</button>' +
           '<button type="button" class="primary" onclick="sendSingleDecision(\\'' + esc(d.id) + '\\')">' + sendBtnLabel + '</button>' +
         '</div>' +
@@ -4022,7 +4383,7 @@ function renderDecisionBodyHtml(d, mode) {
       '</div>');
     } else {
       const statusMsg = d.status === 'decided'
-        ? L('Bereits entschieden — wartet auf Release-Runde (release-round).', 'Already decided — awaiting release-round.')
+        ? L('Bereits entschieden — wartet auf Release-Runde (' + spfx + 'release-round).', 'Already decided — awaiting ' + spfx + 'release-round.')
         : d.status === 'in_force'
           ? L('Geltendes Ruling (in_force) — wird in Planung/CRs umgesetzt.', 'Ruling in force — applied in planning/CRs.')
           : ('Status: ' + d.status + ' (' + L('nicht offen zur Beantwortung', 'not open for reply') + ').');
@@ -4046,15 +4407,17 @@ function renderDecisionBodyHtml(d, mode) {
 
 async function loadDecisionRaw(id) {
   detailCache.set(id, { loading: true });
-  if (activeTab === 'decisions') renderDecisions();
+  if (activeTab === 'decisions') renderDecisions({ force: true });
+  if (roundModalState.open) renderRoundModal(true);
   try {
     const res = await api('/api/item/' + encodeURIComponent(id) + (selectedSession ? '?session=' + encodeURIComponent(selectedSession) : ''));
     detailCache.set(id, res);
   } catch (err) {
     detailCache.set(id, { error: err.message });
   }
-  if (activeTab === 'decisions') renderDecisions();
-  if (drawerCardId === id) renderDrawer();
+  if (activeTab === 'decisions') renderDecisions({ force: true });
+  if (roundModalState.open) renderRoundModal(true);
+  if (drawerCardId) renderDrawer();
 }
 
 function compareWaveKeys(a, b) {
@@ -4068,6 +4431,8 @@ function filterDecisionsByScope(list) {
   return list.filter(d => {
     const isDecided = d.status === 'in_force' || d.status === 'decided';
     if (decFilter.scope === 'open' && isDecided) return false;
+    if (decFilter.scope === 'awaiting_release' && d.status !== 'decided') return false;
+    if (decFilter.scope === 'in_force' && d.status !== 'in_force') return false;
     if (decFilter.scope === 'decided' && !isDecided) return false;
     if (decFilter.scope === 'blocking' && (isDecided || d.blocks.length === 0)) return false;
     if (decFilter.scope.startsWith('queue:')) {
@@ -4097,14 +4462,16 @@ function filterDecisions(list) {
 function renderDecisionRowHtml(d) {
   const isActive = d.id === selectedDecisionId;
   const isStaged = stagedAnswers.has(d.id);
-  const isDecided = d.status === 'in_force' || d.status === 'decided';
+  const statusBadge = d.status === 'decided'
+    ? '<span class="badge warn">⏳ ' + L('Wartet auf Release', 'Awaiting Release') + '</span>'
+    : (d.status === 'in_force' ? '<span class="badge ok">✓ ' + L('In Kraft', 'In Force') + '</span>' : '');
   const prioCls = d.priority <= 1 ? 'err' : (d.priority === 2 ? 'warn' : '');
   const liveRefCount = (d.sourceRefs || []).filter(r => r.exists).length;
-  return '<div class="dec-row' + (isActive ? ' active' : '') + '" onclick="selectedDecisionId=\\'' + esc(d.id) + '\\';renderDecisions()">' +
+  return '<div class="dec-row' + (isActive ? ' active' : '') + '" onclick="selectedDecisionId=\\'' + esc(d.id) + '\\';renderDecisions({force:true})">' +
     '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">' +
       '<span class="id-tag">' + esc(d.displayId) + '</span>' +
       '<span class="badge ' + prioCls + '">P' + esc(d.priority) + '</span>' +
-      (isDecided ? '<span class="badge ok">✓ ' + esc(d.status) + '</span>' : '') +
+      statusBadge +
       (d.choiceAwaiting ? '<span class="badge warn">ratify</span>' : '') +
       (d.wave && !decFilter.groupByWave ? '<span class="badge cyan">' + esc(waveChipLoc(d.wave)) + '</span>' : '') +
       (d.inActiveRound ? '<span class="badge lime">' + L('Aktive Runde', 'Active Round') + '</span>' : '') +
@@ -4122,7 +4489,11 @@ function renderDecisionRowHtml(d) {
   '</div>';
 }
 
-function renderDecisions() {
+function renderDecisions(opts = {}) {
+  const forcePane = Boolean(opts.force);
+  const awaitingCnt = getAwaitingReleaseCount();
+  const inForceCnt = typeof decisionsState?.counts?.inForce === 'number' ? decisionsState.counts.inForce : 0;
+  const spfx = state?.skillPrefix || '/';
   const filterBar = document.getElementById('decFilterBar');
   if (filterBar) {
     const queues = decisionsState?.queues || [];
@@ -4130,33 +4501,62 @@ function renderDecisions() {
       { key: 'open', label: L('Offen', 'Open') + (decisionsState ? ' (' + decisionsState.counts.open + ')' : '') },
       { key: 'blocking', label: L('Blockiert', 'Blocking') },
       ...queues.map(q => ({ key: 'queue:' + q, label: q })),
-      { key: 'decided', label: L('Beschlossen', 'Decided') },
+      { key: 'awaiting_release', label: L('Wartet auf Release', 'Awaiting Release') + (awaitingCnt > 0 ? (' (' + awaitingCnt + ')') : ''), cls: (awaitingCnt > 0 && decFilter.scope !== 'awaiting_release') ? ' warn' : '' },
+      { key: 'in_force', label: L('In Kraft', 'In Force') + (inForceCnt > 0 ? (' (' + inForceCnt + ')') : '') },
       { key: 'all', label: L('Alle', 'All') },
     ];
-    filterBar.innerHTML = btns.map(b =>
-      '<button class="sm' + (decFilter.scope === b.key ? ' primary' : '') + '" onclick="decFilter.scope=' + esc(JSON.stringify(b.key)) + ';renderDecisions()">' + esc(b.label) + '</button>'
-    ).join('');
+    setHtmlIfChanged(filterBar, btns.map(b =>
+      '<button class="sm' + (decFilter.scope === b.key ? ' primary' : (b.cls || '')) + '" onclick="decFilter.scope=' + esc(JSON.stringify(b.key)) + ';renderDecisions({force:true})">' + esc(b.label) + '</button>'
+    ).join(''));
   }
   const grpBtn = document.getElementById('decGroupWaveBtn');
   if (grpBtn) grpBtn.classList.toggle('primary', !!decFilter.groupByWave);
 
-  const batchEl = document.getElementById('decBatchBanner');
-  if (stagedAnswers.size > 0) {
-    batchEl.innerHTML = '<div class="batch-banner">' +
-      '<strong>' + stagedAnswers.size + ' vorgemerkt</strong>' +
-      '<button class="sm primary" onclick="sendStagedDecisions()">Alle an Lead senden ↵</button>' +
-      '<button class="sm" onclick="stagedAnswers.clear();renderDecisions()">Leeren</button>' +
-    '</div>';
-  } else {
-    batchEl.innerHTML = '';
+  const relBannerEl = document.getElementById('decReleaseBanner');
+  if (relBannerEl) {
+    const nextRelHtml = awaitingCnt > 0
+      ? '<div class="release-banner">' +
+          '<span><strong>⏳ ' + awaitingCnt + ' ' + L(awaitingCnt === 1 ? 'Entscheidung wartet auf Freigabe' : 'Entscheidungen warten auf Freigabe', awaitingCnt === 1 ? 'decision awaits release' : 'decisions await release') + '</strong></span>' +
+          '<div style="display:flex;gap:5px;flex-wrap:wrap;">' +
+            '<button type="button" class="sm primary" onclick="sendSkill(\\'release-round\\', true)">' + L('Alle ' + awaitingCnt + ' freigeben (' + spfx + 'release-round)', 'Release all ' + awaitingCnt + ' (' + spfx + 'release-round)') + '</button>' +
+            (decFilter.scope !== 'awaiting_release' ? '<button type="button" class="sm" onclick="decFilter.scope=\\'awaiting_release\\';renderDecisions({force:true})">' + L('Anzeigen', 'Show') + '</button>' : '') +
+          '</div>' +
+        '</div>'
+      : '';
+    setHtmlIfChanged(relBannerEl, nextRelHtml);
   }
+  const inForceBannerEl = document.getElementById('decInForceBanner');
+  if (inForceBannerEl) {
+    const showInForceBanner = inForceCnt > 0 && (decFilter.scope === 'in_force' || awaitingCnt === 0);
+    const nextInForceHtml = showInForceBanner
+      ? '<div class="inforce-banner">' +
+          '<span><strong>✓ ' + inForceCnt + ' ' + L(inForceCnt === 1 ? 'freigegebene Entscheidung (in_force) bereit zur Planung' : 'freigegebene Entscheidungen (in_force) bereit zur Planung', inForceCnt === 1 ? 'released ruling ready to plan' : 'released rulings ready to plan') + '</strong></span>' +
+          '<div style="display:flex;gap:5px;flex-wrap:wrap;">' +
+            '<button type="button" class="sm primary" onclick="triggerPlanNext()">' + L('Nächste planen ↵', 'Plan next ↵') + '</button>' +
+            (decFilter.scope !== 'in_force' ? '<button type="button" class="sm" onclick="decFilter.scope=\\'in_force\\';renderDecisions({force:true})">' + L('Anzeigen', 'Show') + '</button>' : '') +
+          '</div>' +
+        '</div>'
+      : '';
+    setHtmlIfChanged(inForceBannerEl, nextInForceHtml);
+  }
+  updateReleaseRoundControls();
+
+  const batchEl = document.getElementById('decBatchBanner');
+  const nextBatchHtml = stagedAnswers.size > 0
+    ? '<div class="batch-banner">' +
+        '<strong>' + stagedAnswers.size + ' vorgemerkt</strong>' +
+        '<button class="sm primary" onclick="sendStagedDecisions()">Alle an Lead senden ↵</button>' +
+        '<button class="sm" onclick="stagedAnswers.clear();renderDecisions({force:true})">Leeren</button>' +
+      '</div>'
+    : '';
+  setHtmlIfChanged(batchEl, nextBatchHtml);
 
   if (!decisionsState) {
-    document.getElementById('decList').innerHTML = '<div class="muted" style="padding:8px;">Lade Entscheidungen…</div>';
+    setHtmlIfChanged(document.getElementById('decList'), '<div class="muted" style="padding:8px;">Lade Entscheidungen…</div>');
     return;
   }
   if (decisionsState.error) {
-    document.getElementById('decList').innerHTML = '<div class="err-banner">' + esc(decisionsState.error) + '</div>';
+    setHtmlIfChanged(document.getElementById('decList'), '<div class="err-banner">' + esc(decisionsState.error) + '</div>');
     return;
   }
 
@@ -4177,18 +4577,18 @@ function renderDecisions() {
   const waveBarEl = document.getElementById('decWaveBar');
   if (waveBarEl) {
     if (!hasWaves) {
-      waveBarEl.innerHTML = '';
+      setHtmlIfChanged(waveBarEl, '');
       waveBarEl.style.display = 'none';
     } else {
       waveBarEl.style.display = 'flex';
       const chips = [
-        '<button class="dec-wave-chip' + (decFilter.wave === 'all' ? ' active' : '') + '" onclick="decFilter.wave=\\'all\\';renderDecisions()">' + L('Alle Wellen', 'All Waves') + ' <span>(' + scoped.length + ')</span></button>',
+        '<button class="dec-wave-chip' + (decFilter.wave === 'all' ? ' active' : '') + '" onclick="decFilter.wave=\\'all\\';renderDecisions({force:true})">' + L('Alle Wellen', 'All Waves') + ' <span>(' + scoped.length + ')</span></button>',
         ...waveKeys.map(k => {
           const lbl = waveChipLoc(k);
-          return '<button class="dec-wave-chip' + (decFilter.wave === k ? ' active' : '') + '" onclick="decFilter.wave=\\'' + esc(k) + '\\';renderDecisions()">' + esc(lbl) + ' <span>(' + (waveCounts.get(k) || 0) + ')</span></button>';
+          return '<button class="dec-wave-chip' + (decFilter.wave === k ? ' active' : '') + '" onclick="decFilter.wave=\\'' + esc(k) + '\\';renderDecisions({force:true})">' + esc(lbl) + ' <span>(' + (waveCounts.get(k) || 0) + ')</span></button>';
         }),
       ];
-      waveBarEl.innerHTML = chips.join('');
+      setHtmlIfChanged(waveBarEl, chips.join(''));
     }
   }
   if (grpBtn) grpBtn.style.display = hasWaves ? '' : 'none';
@@ -4205,8 +4605,9 @@ function renderDecisions() {
   }
 
   const listEl = document.getElementById('decList');
+  let nextListHtml = '';
   if (filtered.length === 0) {
-    listEl.innerHTML = '<div class="muted" style="padding:10px;">' + L('Keine Entscheidungen für diesen Filter.', 'No decisions match this filter.') + '</div>';
+    nextListHtml = '<div class="muted" style="padding:10px;">' + L('Keine Entscheidungen für diesen Filter.', 'No decisions match this filter.') + '</div>';
   } else if (hasWaves && decFilter.groupByWave && decFilter.wave === 'all') {
     const groups = new Map();
     for (const d of filtered) {
@@ -4217,7 +4618,7 @@ function renderDecisions() {
       groups.get(k).items.push(d);
     }
     const sortedGroups = [...groups.values()].sort((a, b) => compareWaveKeys(a.key, b.key));
-    listEl.innerHTML = sortedGroups.map(g =>
+    nextListHtml = sortedGroups.map(g =>
       '<div class="dec-wave-group-head">' +
         '<span>' + esc(g.label) + '</span>' +
         '<span class="badge">' + g.items.length + '</span>' +
@@ -4225,46 +4626,255 @@ function renderDecisions() {
       g.items.map(renderDecisionRowHtml).join('')
     ).join('');
   } else {
-    listEl.innerHTML = filtered.map(renderDecisionRowHtml).join('');
+    nextListHtml = filtered.map(renderDecisionRowHtml).join('');
   }
+  setHtmlIfChanged(listEl, nextListHtml, { keepScroll: true });
 
   const cur = allDecisions.find(d => d.id === selectedDecisionId) || filtered[0] || null;
   const pane = document.getElementById('decDetailPane');
   if (!cur) {
-    pane.innerHTML = '<div class="muted">' + L('Keine Entscheidung ausgewählt.', 'No decision selected.') + '</div>';
+    setHtmlIfChanged(pane, '<div class="muted">' + L('Keine Entscheidung ausgewählt.', 'No decision selected.') + '</div>');
     pane.dataset.renderedId = '';
     return;
   }
 
   const sameItem = pane.dataset.renderedId === cur.id;
-  const prevScrollTop = sameItem ? pane.scrollTop : 0;
   pane.dataset.renderedId = cur.id;
 
-  pane.innerHTML =
-    '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border);padding-bottom:10px;">' +
-      '<div style="display:grid;gap:6px;">' +
-        '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">' +
-          '<span class="id-tag">' + esc(cur.id) + '</span>' +
-          '<span class="badge">P' + esc(cur.priority) + '</span>' +
-          '<span class="badge ' + ((cur.status === 'in_force' || cur.status === 'decided') ? 'ok' : 'cyan') + '">' + esc(cur.status) + '</span>' +
-          (cur.wave ? '<span class="badge lime">' + esc(waveLabelLoc(cur.wave, cur.waveLabel)) + '</span>' : '') +
-          (cur.queue ? '<span class="badge">queue:' + esc(cur.queue) + '</span>' : '') +
-          (cur.forPerson ? '<span class="badge warn">for:' + esc(cur.forPerson) + '</span>' : '') +
-          (cur.milestoneTitle ? '<span class="badge">' + esc(cur.milestoneTitle.split(':')[0]) + '</span>' : '') +
-          cur.topics.filter(t => !/^(?:welle|wave)-/i.test(t)).map(t => '<span class="badge">#' + esc(t) + '</span>').join('') +
-        '</div>' +
-        '<div style="font-size:16px;font-weight:700;line-height:1.3;">' + esc(tx(cur.title, cur.id, true)) + '</div>' +
+  const nextPaneHtml = renderDecisionHeaderHtml(cur, 'tab') + renderDecisionBodyHtml(cur, 'tab');
+  setHtmlIfChanged(pane, nextPaneHtml, {
+    keepScroll: sameItem,
+    keepDetails: sameItem,
+    preserveFocus: true,
+    skipWhileFocused: sameItem && !forcePane,
+  });
+}
+
+function renderDecisionHeaderHtml(cur, mode) {
+  return '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border);padding-bottom:10px;">' +
+    '<div style="display:grid;gap:6px;">' +
+      '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">' +
+        '<span class="id-tag">' + esc(cur.id) + '</span>' +
+        '<span class="badge">P' + esc(cur.priority) + '</span>' +
+        '<span class="badge ' + (cur.status === 'decided' ? 'warn' : (cur.status === 'in_force' ? 'ok' : 'cyan')) + '">' + esc(cur.status === 'decided' ? L('⏳ Wartet auf Release', '⏳ Awaiting Release') : (cur.status === 'in_force' ? L('✓ In Kraft', '✓ In Force') : cur.status)) + '</span>' +
+        (cur.wave ? '<span class="badge lime">' + esc(waveLabelLoc(cur.wave, cur.waveLabel)) + '</span>' : '') +
+        (cur.queue ? '<span class="badge">queue:' + esc(cur.queue) + '</span>' : '') +
+        (cur.forPerson ? '<span class="badge warn">for:' + esc(cur.forPerson) + '</span>' : '') +
+        (cur.milestoneTitle ? '<span class="badge">' + esc(cur.milestoneTitle.split(':')[0]) + '</span>' : '') +
+        (cur.topics || []).filter(t => !/^(?:welle|wave)-/i.test(t)).map(t => '<span class="badge">#' + esc(t) + '</span>').join('') +
       '</div>' +
-      '<div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0;">' +
-        origToggleBtnHtml(cur.id) +
-        knownPeople().map(p =>
-          '<button class="sm" onclick="assignItem(\\'' + esc(cur.id) + '\\', \\'route\\', ' + esc(JSON.stringify(p)) + ')">→ ' + esc(p) + '</button>'
-        ).join('') +
-        '<button class="sm" onclick="openCardInBoard(\\'' + esc(cur.id) + '\\')">' + L('Im Board', 'In Board') + '</button>' +
-      '</div>' +
+      '<div style="font-size:16px;font-weight:700;line-height:1.3;">' + esc(tx(cur.title, cur.id, true)) + '</div>' +
     '</div>' +
-    renderDecisionBodyHtml(cur, 'tab');
-  pane.scrollTop = prevScrollTop;
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0;">' +
+      origToggleBtnHtml(cur.id) +
+      knownPeople().map(p =>
+        '<button class="sm" onclick="assignItem(\\'' + esc(cur.id) + '\\', \\'route\\', ' + esc(JSON.stringify(p)) + ')">→ ' + esc(p) + '</button>'
+      ).join('') +
+      (mode === 'tab' ? '<button class="sm" onclick="openCardInBoard(\\'' + esc(cur.id) + '\\')">' + L('Im Board', 'In Board') + '</button>' : '') +
+    '</div>' +
+  '</div>';
+}
+
+/* ==================== Proposed Round Modal ==================== */
+
+const roundModalState = {
+  open: false,
+  proposalNumber: null,
+  headline: '',
+  summary: '',
+  why: '',
+  command: '',
+  isRecommended: false,
+  ids: [],
+  leadFallbacks: {},
+  selectedId: null,
+};
+
+async function openProposedRoundModal(proposalNumber, focusId = null) {
+  const sug = (state?.round?.suggestions || []).find(s => s.kind === 'round' && Number(s.number) === Number(proposalNumber));
+  if (!sug) {
+    showToast('Vorgeschlagene Runde #' + proposalNumber + ' nicht gefunden.');
+    return;
+  }
+  const { openLeads } = getVisibleProposalLeads(sug);
+  const leads = openLeads.length > 0 ? openLeads : (sug.leads || []);
+  roundModalState.open = true;
+  roundModalState.proposalNumber = Number(sug.number);
+  roundModalState.headline = sug.headline || ('Runde ' + sug.number);
+  roundModalState.summary = sug.summary || '';
+  roundModalState.why = sug.why || '';
+  roundModalState.command = sug.command || ((state?.skillPrefix || '/') + 'start-round ' + sug.number);
+  roundModalState.isRecommended = Boolean(sug.isRecommended);
+  roundModalState.ids = leads.map(l => l.id);
+  roundModalState.leadFallbacks = Object.fromEntries(leads.map(l => [l.id, l]));
+  roundModalState.selectedId = (focusId && roundModalState.ids.includes(focusId)) ? focusId : (roundModalState.ids[0] || null);
+  document.getElementById('roundModalBackdrop')?.classList.add('open');
+  renderRoundModal(true);
+  if (!decisionsState) {
+    await loadDecisions(true);
+  }
+  renderRoundModal(true);
+}
+
+function closeProposedRoundModal() {
+  roundModalState.open = false;
+  document.getElementById('roundModalBackdrop')?.classList.remove('open');
+}
+
+function selectRoundModalQuestion(id) {
+  roundModalState.selectedId = id;
+  renderRoundModal(true);
+}
+
+function stepRoundModal(delta) {
+  const ids = roundModalState.ids || [];
+  if (ids.length === 0) return;
+  const idx = Math.max(0, ids.indexOf(roundModalState.selectedId));
+  const nextIdx = Math.min(ids.length - 1, Math.max(0, idx + delta));
+  roundModalState.selectedId = ids[nextIdx];
+  renderRoundModal(true);
+}
+
+async function sendRoundModalAnswers() {
+  const ids = roundModalState.ids || [];
+  // Auto-stage any picked/noted items in this round that weren't explicitly staged yet
+  const allDecs = decisionsState?.decisions || [];
+  const decById = new Map(allDecs.map(d => [d.id, d]));
+  for (const id of ids) {
+    if (!stagedAnswers.has(id)) {
+      const dec = decById.get(id);
+      const picked = pickedOptionByDec.get(id) || null;
+      const note = (noteByDec.get(id) || '').trim();
+      if (dec && dec.canReply && (picked || note)) {
+        stagedAnswers.set(id, {
+          id: dec.id,
+          displayId: dec.displayId,
+          title: dec.title,
+          optionKey: picked?.key ?? null,
+          optionLabel: picked?.label ?? null,
+          note,
+        });
+      }
+    }
+  }
+  const readyIds = ids.filter(id => stagedAnswers.has(id) && decById.get(id)?.canReply);
+  if (readyIds.length === 0) {
+    showToast('Bitte zuerst mindestens eine Option wählen oder eine Antwort eingeben.');
+    return;
+  }
+  const ok = await sendStagedDecisions(readyIds);
+  if (ok) {
+    const remaining = ids.filter(id => !lastSentByDec.get(id)?.ok);
+    if (remaining.length === 0) {
+      const num = roundModalState.proposalNumber;
+      closeProposedRoundModal();
+      if (state) render();
+      showToast('✓ Fragerunde #' + num + ' abgeschlossen & an Lead gesendet');
+    } else {
+      roundModalState.selectedId = remaining[0];
+      renderRoundModal(true);
+    }
+  }
+}
+
+function renderRoundModal(forcePane = false) {
+  if (!roundModalState.open) return;
+  const ids = roundModalState.ids || [];
+  const allDecs = decisionsState?.decisions || [];
+  const decById = new Map(allDecs.map(d => [d.id, d]));
+  const stagedInRound = ids.filter(id => {
+    const dec = decById.get(id);
+    return Boolean(dec?.canReply) && (stagedAnswers.has(id) || pickedOptionByDec.has(id) || (noteByDec.get(id) || '').trim().length > 0);
+  }).length;
+
+  const headEl = document.getElementById('roundModalHead');
+  const nextHeadHtml =
+    '<div style="display:grid;gap:4px;min-width:0;flex:1;">' +
+      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+        '<span class="badge lime">' + L('Fragerunde #', 'Round #') + esc(roundModalState.proposalNumber) + '</span>' +
+        (roundModalState.isRecommended ? '<span class="badge cyan">' + L('Empfohlen', 'Recommended') + '</span>' : '') +
+        '<span class="badge">' + stagedInRound + ' / ' + ids.length + ' ' + L('beantwortet / gewählt', 'answered / picked') + '</span>' +
+      '</div>' +
+      '<div style="font-size:15.5px;font-weight:700;line-height:1.3;">' + esc(roundModalState.headline) + '</div>' +
+      (roundModalState.summary ? '<div class="muted" style="font-size:12px;">' + esc(roundModalState.summary) + '</div>' : '') +
+    '</div>' +
+    '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;flex-shrink:0;">' +
+      '<button type="button" class="sm" onclick="sendCmd(' + esc(JSON.stringify(roundModalState.command)) + ', true);closeProposedRoundModal()">' + L('Im Lead starten (', 'Start in Lead (') + esc(roundModalState.command) + ')</button>' +
+      '<button type="button" class="sm" onclick="closeProposedRoundModal()" title="Schließen (Esc)">✕</button>' +
+    '</div>';
+  setHtmlIfChanged(headEl, nextHeadHtml);
+
+  const listEl = document.getElementById('roundModalList');
+  let nextListHtml = '';
+  if (ids.length === 0) {
+    nextListHtml = '<div class="muted" style="padding:8px;">' + L('Diese Runde enthält keine konkreten Frage-IDs — nutze „Im Lead starten“.', 'No specific question IDs in this proposal — use "Start in Lead".') + '</div>';
+  } else {
+    nextListHtml = ids.map((id, idx) => {
+      const d = decById.get(id);
+      const fb = roundModalState.leadFallbacks[id] || { id, displayId: id, title: id };
+      const isActive = roundModalState.selectedId === id;
+      const isStaged = stagedAnswers.has(id);
+      const picked = pickedOptionByDec.get(id);
+      const sent = lastSentByDec.get(id);
+      const prioCls = d && d.priority <= 1 ? 'err' : (d && d.priority === 2 ? 'warn' : '');
+      const stateChip = sent?.ok
+        ? '<span class="badge ok" style="margin-left:auto;">✓ ' + L('gesendet', 'sent') + '</span>'
+        : (isStaged
+          ? '<span class="badge ok" style="margin-left:auto;">✓ ' + L('vorgemerkt', 'staged') + '</span>'
+          : (picked ? '<span class="badge lime" style="margin-left:auto;">Opt. ' + esc(picked.key) + '</span>' : ''));
+      return '<div class="dec-row' + (isActive ? ' active' : '') + '" onclick="selectRoundModalQuestion(\\'' + esc(id) + '\\')">' +
+        '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">' +
+          '<span class="badge">' + (idx + 1) + '</span>' +
+          '<span class="id-tag">' + esc(d?.displayId || fb.displayId || id) + '</span>' +
+          (d ? '<span class="badge ' + prioCls + '">P' + esc(d.priority) + '</span>' : '') +
+          (d && d.blocks.length > 0 ? '<span class="badge err">' + L('blockiert ', 'blocks ') + d.blocks.length + '</span>' : '') +
+          stateChip +
+        '</div>' +
+        '<div style="font-weight:600;font-size:12.5px;line-height:1.35;">' + esc(tx(d?.title || fb.title || id)) + '</div>' +
+        (d && d.options.length > 0 ? '<div class="muted" style="font-size:11px;">' + d.options.length + ' ' + L('Optionen', 'options') + '</div>' : '') +
+      '</div>';
+    }).join('');
+  }
+  setHtmlIfChanged(listEl, nextListHtml, { keepScroll: true });
+
+  const curId = roundModalState.selectedId || ids[0] || null;
+  const cur = curId ? decById.get(curId) : null;
+  const detailEl = document.getElementById('roundModalDetail');
+  if (!curId) {
+    setHtmlIfChanged(detailEl, '<div class="muted">' + L('Keine Frage in dieser Runde ausgewählt.', 'No question selected in this round.') + '</div>');
+  } else if (!decisionsState) {
+    setHtmlIfChanged(detailEl, '<div class="muted">' + L('Lade Entscheidungs-Kontext…', 'Loading decision context…') + '</div>');
+  } else if (!cur) {
+    const fb = roundModalState.leadFallbacks[curId] || { id: curId, title: curId };
+    setHtmlIfChanged(detailEl,
+      '<div class="dec-section"><strong>' + esc(fb.title) + '</strong>' +
+      '<div class="muted" style="margin-top:6px;">' + L('Diese Frage ist nicht mehr offen im Entscheidungs-Snapshot (evtl. bereits beschlossen/geschlossen).', 'This item is no longer open in the decisions snapshot.') + '</div>' +
+      '<div style="margin-top:8px;"><button class="sm" onclick="closeProposedRoundModal();openCardInBoard(\\'' + esc(curId) + '\\')">' + L('Im Board öffnen', 'Open in Board') + '</button></div></div>');
+  } else {
+    const sameItem = detailEl.dataset.renderedId === cur.id;
+    detailEl.dataset.renderedId = cur.id;
+    const nextDetailHtml = renderDecisionHeaderHtml(cur, 'round-modal') + renderDecisionBodyHtml(cur, 'round-modal');
+    setHtmlIfChanged(detailEl, nextDetailHtml, {
+      keepScroll: sameItem,
+      keepDetails: sameItem,
+      preserveFocus: true,
+      skipWhileFocused: sameItem && !forcePane,
+    });
+  }
+
+  const curIdx = curId ? ids.indexOf(curId) : -1;
+  const footEl = document.getElementById('roundModalFoot');
+  const nextFootHtml =
+    '<div style="display:flex;align-items:center;gap:6px;">' +
+      '<button type="button" class="sm" ' + (curIdx <= 0 ? 'disabled' : '') + ' onclick="stepRoundModal(-1)">← ' + L('Vorherige', 'Previous') + '</button>' +
+      '<span class="muted" style="font-family:var(--mono);font-size:11.5px;">' + (curIdx >= 0 ? (L('Frage ', 'Question ') + (curIdx + 1) + ' / ' + ids.length) : '') + '</span>' +
+      '<button type="button" class="sm" ' + (curIdx < 0 || curIdx >= ids.length - 1 ? 'disabled' : '') + ' onclick="stepRoundModal(1)">' + L('Nächste', 'Next') + ' →</button>' +
+    '</div>' +
+    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+      (curId ? '<button type="button" class="sm" onclick="closeProposedRoundModal();openDecisionInTab(\\'' + esc(curId) + '\\')">' + L('Im Entscheidungs-Tab öffnen', 'Open in Decisions tab') + '</button>' : '') +
+      '<button type="button" class="primary" ' + (stagedInRound === 0 ? 'disabled' : '') + ' onclick="sendRoundModalAnswers()">' + L('Alle ' + stagedInRound + ' Antworten dieser Runde an Lead senden ↵', 'Send all ' + stagedInRound + ' answers to Lead ↵') + '</button>' +
+    '</div>';
+  setHtmlIfChanged(footEl, nextFootHtml);
 }
 
 /* ==================== Live SSE Auto-Refresh ==================== */
@@ -6121,6 +6731,7 @@ window.addEventListener('resize', () => {
 document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape') {
     if (document.getElementById('confirmModalBackdrop')?.classList.contains('open')) resolveConfirmDialog(false);
+    else if (roundModalState.open) closeProposedRoundModal();
     else if (crRev.open) {
       if (crRev.activeCommentTarget) { crRev.activeCommentTarget = null; renderCrDiff(); }
       else closeCrReviewModal();

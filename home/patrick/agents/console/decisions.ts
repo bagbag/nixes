@@ -87,6 +87,7 @@ export type DecisionsSnapshot = {
     total: number
     open: number
     decided: number
+    awaitingRelease: number
     inForce: number
     blocking: number
     inActiveRound: number
@@ -351,8 +352,8 @@ export function resolveWaveFromTopics(topics: string[]): { key: string | null; l
 }
 
 function statusSortRank(status: string): number {
-  if (status === 'open') return 0
-  if (status === 'decided') return 1
+  if (status === 'decided') return 0
+  if (status === 'open') return 1
   if (status === 'in_force') return 2
   return 3
 }
@@ -535,8 +536,8 @@ export function buildDecisionsSnapshot(opts: {
   }
 
   decisions.sort((a, b) =>
-    statusSortRank(a.status) - statusSortRank(b.status)
-    || Number(b.inActiveRound) - Number(a.inActiveRound)
+    Number(b.inActiveRound) - Number(a.inActiveRound)
+    || statusSortRank(a.status) - statusSortRank(b.status)
     || Number(b.blocks.length > 0) - Number(a.blocks.length > 0)
     || b.blocks.length - a.blocks.length
     || a.priority - b.priority
@@ -568,6 +569,7 @@ export function buildDecisionsSnapshot(opts: {
       total: decisions.length,
       open: decisions.filter(d => d.status === 'open').length,
       decided: decisions.filter(d => d.status === 'decided').length,
+      awaitingRelease: decisions.filter(d => d.status === 'decided').length,
       inForce: decisions.filter(d => d.status === 'in_force').length,
       blocking: decisions.filter(d => d.blocks.length > 0).length,
       inActiveRound: decisions.filter(d => d.inActiveRound).length,
@@ -593,7 +595,7 @@ export async function fetchDecisionsSnapshot(opts: {
       decisions: [],
       queues: [],
       waves: [],
-      counts: { total: 0, open: 0, decided: 0, inForce: 0, blocking: 0, inActiveRound: 0 },
+      counts: { total: 0, open: 0, decided: 0, awaitingRelease: 0, inForce: 0, blocking: 0, inActiveRound: 0 },
       error: fullRes.error ?? 'Kein Board gefunden.',
     }
   }

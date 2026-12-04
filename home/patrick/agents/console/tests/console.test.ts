@@ -422,11 +422,14 @@ describe('decisions.ts', () => {
         ],
       })
       expect(snap.counts.open).toBe(1)
+      expect(snap.counts.awaitingRelease).toBe(1)
       expect(snap.counts.decided).toBe(1)
       expect(snap.counts.inForce).toBe(1)
-      expect(snap.decisions[0]!.id).toBe('p-q1')
-      expect(snap.decisions[0]!.canReply).toBe(true)
-      expect(snap.decisions[0]!.sourceRefs.some(r => r.path === 'home/pkg/mod.nix' && r.exists)).toBe(true)
+      // 0.6.0 lifecycle sort: awaiting-release (decided) before open before in_force
+      expect(snap.decisions.map(d => d.id)).toEqual(['p-d1', 'p-q1', 'p-r1'])
+      const q1 = snap.decisions.find(d => d.id === 'p-q1')!
+      expect(q1.canReply).toBe(true)
+      expect(q1.sourceRefs.some(r => r.path === 'home/pkg/mod.nix' && r.exists)).toBe(true)
       expect(snap.decisions.find(d => d.id === 'p-d1')?.canReply).toBe(false)
       expect(snap.decisions.find(d => d.id === 'p-d1')?.choiceAwaiting).toBe(true)
       expect(snap.decisions.find(d => d.id === 'p-r1')?.canReply).toBe(false)
