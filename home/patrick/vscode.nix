@@ -99,6 +99,7 @@
         "files.trimFinalNewlines" = true;
         "files.watcherExclude" = {
           "**/.beads/**" = true;
+          "**/.board/**" = true;
           "**/.scratch/**" = true;
           "**/.pnpm-store/**" = true;
         };
@@ -119,6 +120,7 @@
         "scm.defaultViewMode" = "tree";
         "search.exclude" = {
           "**/.beads" = true;
+          "**/.board" = true;
           "**/.scratch" = true;
           "**/.pnpm-store" = true;
         };
