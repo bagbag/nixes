@@ -57,11 +57,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796998329,
-        "narHash": "sha256-AAjoK7qw6FVUk4iTOWhD5QgbOnS5vwo5v5RtkrpOghs=",
+        "lastModified": 1797123779,
+        "narHash": "sha256-9U8PtyYLViyQjPv//sfnMWBVHwkL41qf1HvNj+kMtNQ=",
         "ref": "refs/heads/main",
-        "rev": "042796f94eddb6bd663f5e415119e7513becad40",
-        "revCount": 42,
+        "rev": "bf2cddc998e2b5e6d1dd112db407ce95e9e7c02e",
+        "revCount": 45,
         "type": "git",
         "url": "ssh://forgejo@forge.cloudful.de/patrick/agents.git"
       },
@@ -232,11 +232,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796790674,
-        "narHash": "sha256-QaGnMLLsQ5OAAZmbvCPVN3gzJbgQKctlXnc/ObujPvY=",
+        "lastModified": 1797038586,
+        "narHash": "sha256-BAeblF1vhRSieACIPO/f7nRQf3Sg+SjUnzUfTohkbkg=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "24e60be4c1e46ad242ef55631be1eabcb5f4065e",
+        "rev": "0b24159c6be524bdfa9f757e679c3d3f35cae85e",
         "type": "github"
       },
       "original": {
@@ -253,11 +253,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796864769,
-        "narHash": "sha256-XcOK2DSuA0mAGNEpVyW9cffzc0SqEN7YtWn+FU0zV3A=",
+        "lastModified": 1797049287,
+        "narHash": "sha256-/yr7V0tJzNGnTlTKwgC9R4iTCGrxPJGntqD9C9vg/Qw=",
         "owner": "nix-darwin",
         "repo": "nix-darwin",
-        "rev": "6aeca6d08f214472307be8f701f398307e2d0567",
+        "rev": "7204741c725648d4b954553c856139a7569a379f",
         "type": "github"
       },
       "original": {
@@ -310,11 +310,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796911154,
-        "narHash": "sha256-ux8kt1p5AjA9OFT4oFe++igpNt+45tNx1NR4XtCb9xc=",
+        "lastModified": 1797085304,
+        "narHash": "sha256-610q1xEx3qhA7zS9fHoA6fFZYQXsH7Z+xQqKq8WFIiw=",
         "owner": "nix-community",
         "repo": "nix-vscode-extensions",
-        "rev": "b77704e6b5445e40ebf7c6a6e5f710981401c26c",
+        "rev": "7ad8230bdaaf3d3b832006b679c01c127a4754df",
         "type": "github"
       },
       "original": {
@@ -330,11 +330,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796906369,
-        "narHash": "sha256-vEeIESsXzY8A7cbv5ZdZ47ManqEcfrxcX6qUUvoxqQU=",
+        "lastModified": 1797081500,
+        "narHash": "sha256-9IrIkP24q8lL2Qz/8d5hYRzlhDS9XdkPXGpvbwTc368=",
         "owner": "NixOS",
         "repo": "nixos-hardware",
-        "rev": "0837393fc236f9decb96b58db40e637cef852410",
+        "rev": "30df15cf202a5afb53eb10139ae6b8dc7ab2c920",
         "type": "github"
       },
       "original": {
@@ -415,11 +415,11 @@
         "sleepless": "sleepless"
       },
       "locked": {
-        "lastModified": 1796938196,
-        "narHash": "sha256-H57IFEHlvcTRLIQqEUwG0GMnSZCWFXN5n0Su1P6dMGc=",
+        "lastModified": 1797106102,
+        "narHash": "sha256-OIoIC5frU3OaLWWtrQHcoC2X7Kb5jIowQaHvqD7Vs64=",
         "owner": "bagbag",
         "repo": "nstdl",
-        "rev": "5f615d27f59b87faf7706116b584098c725275ee",
+        "rev": "8857e9336f4c0eea878c9f9f0f762cbe5dfe8d59",
         "type": "github"
       },
       "original": {
