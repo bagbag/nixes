@@ -58,5 +58,32 @@
         mode = "0600";
       };
     };
+    # Nix config snippet (`extra-access-tokens = github.com=<zero-scope PAT>`)
+    # included via `!include` in `/etc/nix/nix.conf` so both `patrick` (flake
+    # evaluation) and `root` (`darwin-rebuild` / `nixos-rebuild`) get 5000/hr
+    # GitHub API rate limits without placing any token in `/nix/store`.
+    items.nix-access-tokens = {
+      rekeyFile = inputs.self.outPath + "/secrets/nix-access-tokens.age";
+      access.macbook-pro = {
+        owner = "patrick";
+        mode = "0400";
+      };
+      access.nixbook-air = {
+        owner = "patrick";
+        mode = "0400";
+      };
+      access.nixmobil = {
+        owner = "patrick";
+        mode = "0400";
+      };
+      access.nixstation = {
+        owner = "patrick";
+        mode = "0400";
+      };
+      access.macbook-pro-nixvm = {
+        owner = "patrick";
+        mode = "0400";
+      };
+    };
   };
 }

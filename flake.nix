@@ -46,6 +46,7 @@
         ./hosts/nixbook-air/default.nix
         ./hosts/macbook-pro/default.nix
         ./hosts/macbook-pro-nixvm/default.nix
+        ./modules/flake-parts/hosts.nix
         ./modules/flake-parts/workarounds.nix
         ./modules/flake-parts/agents.nix
       ];

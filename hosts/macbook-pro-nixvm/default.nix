@@ -39,9 +39,7 @@
       };
     };
     extraModules = [
-      (inputs.self.outPath + "/hosts/macbook-pro-nixvm/desktop.nix")
       (inputs.self.outPath + "/hosts/macbook-pro-nixvm/hardware-configuration.nix")
-      (inputs.self.outPath + "/hosts/macbook-pro-nixvm/secrets.nix")
       (inputs.self.outPath + "/hosts/macbook-pro-nixvm/virtfs.nix")
     ];
   };

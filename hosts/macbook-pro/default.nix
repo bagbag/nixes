@@ -44,16 +44,11 @@
     extraModules = [
       { nixpkgs.overlays = [ inputs.nix-vscode-extensions.overlays.default ]; }
       {
-        system.configurationRevision = inputs.self.rev or inputs.self.dirtyRev or null;
-        environment.variables.NH_FLAKE = "/etc/nix-darwin";
-      }
-      {
         home-manager.users.patrick.imports = [
           (inputs.self.outPath + "/home/patrick")
         ];
       }
       (inputs.self.outPath + "/hosts/macbook-pro/linux-builder.nix")
-      (inputs.self.outPath + "/hosts/macbook-pro/system.nix")
     ];
   };
 }

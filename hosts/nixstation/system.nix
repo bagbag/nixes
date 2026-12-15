@@ -1,13 +1,5 @@
-{ config, pkgs, ... }:
+{ pkgs, ... }:
 {
-  nstdl.accounts.users.patrick.hashedPasswordFile = config.age.secrets.patrick-password-hash.path;
-
-  services.displayManager.autoLogin = {
-    enable = true;
-    user = "patrick";
-  };
-  security.pam.services.gdm-password.enableGnomeKeyring = true;
-
   boot.kernelParams = [ "usbcore.autosuspend=-1" ];
   services.pipewire.wireplumber.extraConfig."10-disable-spdif-suspend" = {
     "monitor.alsa.rules" = [

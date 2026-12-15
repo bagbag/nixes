@@ -1,13 +1,4 @@
-{ config, ... }:
 {
-  nstdl.accounts.users.patrick.hashedPasswordFile = config.age.secrets.patrick-password-hash.path;
-
-  services.displayManager.autoLogin = {
-    enable = true;
-    user = "patrick";
-  };
-  security.pam.services.gdm-password.enableGnomeKeyring = true;
-
   home-manager.users.patrick.services.syncthing = {
     enable = true;
     overrideDevices = true;
