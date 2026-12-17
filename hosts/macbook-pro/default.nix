@@ -49,6 +49,7 @@
         ];
       }
       (inputs.self.outPath + "/hosts/macbook-pro/linux-builder.nix")
+      (inputs.self.outPath + "/hosts/macbook-pro/omlx.nix")
     ];
   };
 }
