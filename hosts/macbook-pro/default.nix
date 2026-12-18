@@ -44,9 +44,12 @@
     extraModules = [
       { nixpkgs.overlays = [ inputs.nix-vscode-extensions.overlays.default ]; }
       {
-        home-manager.users.patrick.imports = [
-          (inputs.self.outPath + "/home/patrick")
-        ];
+        home-manager.users.patrick = {
+          imports = [
+            (inputs.self.outPath + "/home/patrick")
+          ];
+          home.sessionPath = [ "$HOME/.omlx/bin" ];
+        };
       }
       (inputs.self.outPath + "/hosts/macbook-pro/linux-builder.nix")
     ];
